@@ -413,8 +413,13 @@ impl ShadowRunner {
         }
     }
 
-    /// Fustionne le fichier testé avec succès vers le projet réel
+    /// Fusionne le fichier testé avec succès vers le projet réel (en ignorant les artefacts .ide/)
     pub fn merge_to_workspace(&self, target_rel_path: &str) -> Result<(), String> {
+        let norm = target_rel_path.replace('\\', "/");
+        let trimmed = norm.trim_start_matches("./");
+        if trimmed == ".ide" || trimmed.starts_with(".ide/") {
+            return Ok(());
+        }
         let src = self.shadow_path.join(target_rel_path);
         let dst = self.workspace_root.join(target_rel_path);
 

@@ -965,6 +965,8 @@ dependencies = [
  "cron_pulse",
  "dotenv_shield",
  "earnest-office",
+ "earnest-pdf",
+ "earnest-svg",
  "js-syntax-check",
  "json-repair",
  "lettre",
@@ -1012,6 +1014,14 @@ dependencies = [
  "serde_json",
  "zip",
 ]
+
+[[package]]
+name = "earnest-pdf"
+version = "0.1.0"
+
+[[package]]
+name = "earnest-svg"
+version = "0.1.0"
 
 [[package]]
 name = "email-encoding"

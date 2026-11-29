@@ -392,6 +392,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "dotenv_shield"
+version = "0.1.0"
+
+[[package]]
 name = "downcast-rs"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -405,6 +409,7 @@ dependencies = [
  "chrono",
  "clap",
  "context-trimmer",
+ "dotenv_shield",
  "ignore",
  "json-repair",
  "kv-wal-engine",
@@ -420,6 +425,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "shell-guard",
  "similar",
  "stream-cleaner",
  "symbol-index",
@@ -430,6 +436,7 @@ dependencies = [
  "urlencoding",
  "uuid",
  "walkdir",
+ "web-reader",
 ]
 
 [[package]]
@@ -1046,6 +1053,9 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 [[package]]
 name = "log-sanitizer"
 version = "0.1.0"
+dependencies = [
+ "dotenv_shield",
+]
 
 [[package]]
 name = "loop-detector"
@@ -1652,6 +1662,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "shell-guard"
+version = "0.1.0"
+
+[[package]]
 name = "shell-words"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2145,6 +2159,10 @@ checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
 dependencies = [
  "unicode-ident",
 ]
+
+[[package]]
+name = "web-reader"
+version = "0.1.0"
 
 [[package]]
 name = "web-sys"

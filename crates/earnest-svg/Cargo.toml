@@ -1,0 +1,7 @@
+[package]
+name = "earnest-svg"
+version = "0.1.0"
+edition = "2021"
+description = "Zero-dependency structured SVG generator (charts & diagrams) for Earnest"
+
+[dependencies]

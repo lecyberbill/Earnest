@@ -168,6 +168,8 @@ impl<'a> ReActEngine<'a> {
                     | "create_docx"
                     | "create_xlsx"
                     | "create_pptx"
+                    | "create_pdf"
+                    | "create_svg"
                     | "send_email"
             )
         {
@@ -178,6 +180,43 @@ impl<'a> ReActEngine<'a> {
             .to_string();
         }
         match name {
+            "create_svg" => {
+                let raw_path = args["path"].as_str().unwrap_or("graphic.svg");
+                let mut out_path = Self::resolve_output_dir(self.output_dir.as_deref());
+                let p = std::path::Path::new(raw_path);
+                if p.is_absolute() {
+                    out_path = p.to_path_buf();
+                } else {
+                    out_path = out_path.join(p);
+                }
+                match parse_svg_spec(args) {
+                    Ok(spec) => match earnest_svg::create_svg(&out_path, &spec) {
+                        Ok(bytes) => serde_json::json!({"status": "ok", "path": out_path.display().to_string(), "bytes": bytes}).to_string(),
+                        Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                    },
+                    Err(e) => serde_json::json!({"status": "error", "error": format!("Paramètres SvgSpec invalides: {}", e)}).to_string(),
+                }
+            }
+            "create_pdf" => {
+                let raw_path = args["path"].as_str().unwrap_or("document.pdf");
+                let mut out_path = Self::resolve_output_dir(self.output_dir.as_deref());
+                let p = std::path::Path::new(raw_path);
+                if p.is_absolute() {
+                    out_path = p.to_path_buf();
+                } else {
+                    out_path = out_path.join(p);
+                }
+                if let Some(parent) = out_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                match parse_pdf_spec(args) {
+                    Ok(spec) => match earnest_pdf::create_pdf(&out_path, &spec) {
+                        Ok(bytes) => serde_json::json!({"status": "ok", "path": out_path.display().to_string(), "bytes": bytes}).to_string(),
+                        Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                    },
+                    Err(e) => serde_json::json!({"status": "error", "error": format!("Paramètres PdfSpec invalides: {}", e)}).to_string(),
+                }
+            }
             "create_docx" => {
                 let raw_path = args["path"].as_str().unwrap_or("rapport.docx");
                 let mut out_path = Self::resolve_output_dir(self.output_dir.as_deref());
@@ -383,10 +422,10 @@ impl<'a> ReActEngine<'a> {
                 let file_path = args["file_path"].as_str();
                 if let Some(fp) = file_path {
                     let lower = fp.to_ascii_lowercase();
-                    if lower.ends_with(".docx") || lower.ends_with(".xlsx") || lower.ends_with(".pptx") {
+                    if lower.ends_with(".docx") || lower.ends_with(".xlsx") || lower.ends_with(".pptx") || lower.ends_with(".pdf") {
                         return serde_json::json!({
                             "status": "error",
-                            "error": "create_artifact écrit du texte brut. Utilise les outils natifs create_docx, create_xlsx ou create_pptx pour générer un vrai fichier Office."
+                            "error": "create_artifact écrit du texte brut. Utilise les outils natifs create_docx, create_xlsx, create_pptx ou create_pdf pour générer un vrai fichier."
                         }).to_string();
                     }
                 }
@@ -491,7 +530,7 @@ impl<'a> ReActEngine<'a> {
             "Tu es Earnest, un système agentique autonome propulsé par un moteur Rust natif ultra-robuste. \
 Date et heure actuelles : {}. \
 Tu résous la tâche pas à pas (ReAct). Tu disposes d'un accès complet à Internet et au web via 'web_search' et 'web_fetch'. \
-Utilise également les autres outils mis à disposition (read_file, edit_file, list_dir, grep_search, workspace_map, symbol_search, terminal_exec, create_artifact, create_docx, create_xlsx, create_pptx, check_js_syntax, store_memory, recall_memory, list_skills, read_skill) quand nécessaire. \
+Utilise également les autres outils mis à disposition (read_file, edit_file, list_dir, grep_search, workspace_map, symbol_search, terminal_exec, create_artifact, create_docx, create_xlsx, create_pptx, create_pdf, create_svg, check_js_syntax, store_memory, recall_memory, list_skills, read_skill) quand nécessaire. \
 {} \
 Environnement réel capturé : {}. \
 Dossier de sortie des livrables : {}. Sauf indication contraire explicite dans la consigne, écris tous les fichiers livrables et scripts générés dans ce dossier (jamais dans target\\release ou un dossier système). \
@@ -1333,4 +1372,219 @@ fn format_tool_observation(fn_name: &str, fn_args: &Value, tool_output: &str) ->
         "Résultat de l'outil '{}' (arguments soumis: {}) : {}",
         fn_name, args_preview, tool_output
     )
+}
+
+fn json_str_array(val: &Value) -> Vec<String> {
+    val.as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_pdf_spec(args: &Value) -> Result<earnest_pdf::PdfSpec, String> {
+    let title = args["title"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "champ 'title' requis".to_string())?
+        .to_string();
+    let subtitle = args["subtitle"].as_str().map(str::to_string);
+    let author = args["author"].as_str().map(str::to_string);
+    let mut sections = Vec::new();
+    if let Some(arr) = args["sections"].as_array() {
+        for s in arr {
+            let heading = s["heading"].as_str().map(str::to_string);
+            let level = s["level"].as_u64().unwrap_or(1).min(3) as u8;
+            let paragraphs = json_str_array(&s["paragraphs"]);
+            let bullets = json_str_array(&s["bullets"]);
+            let table = s.get("table").filter(|t| t.is_object()).map(|t| {
+                let headers = json_str_array(&t["headers"]);
+                let rows = t["rows"]
+                    .as_array()
+                    .map(|r| r.iter().map(json_str_array).collect())
+                    .unwrap_or_default();
+                earnest_pdf::PdfTable { headers, rows }
+            });
+            sections.push(earnest_pdf::PdfSection {
+                heading,
+                level,
+                paragraphs,
+                bullets,
+                table,
+            });
+        }
+    }
+    Ok(earnest_pdf::PdfSpec {
+        title,
+        subtitle,
+        author,
+        sections,
+    })
+}
+
+fn json_f64_array(val: &Value) -> Vec<f64> {
+    val.as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok())))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_chart_spec(args: &Value) -> Result<earnest_svg::ChartSpec, String> {
+    let mut labels = json_str_array(&args["labels"]);
+    let mut series = Vec::new();
+
+    if let Some(arr) = args["series"].as_array() {
+        for (idx, s) in arr.iter().enumerate() {
+            let name = s["name"]
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("Série {}", idx + 1));
+            let values = json_f64_array(&s["values"]);
+            if !values.is_empty() {
+                series.push(earnest_svg::ChartSeries { name, values });
+            }
+        }
+    }
+
+    if series.is_empty() {
+        let direct_vals = json_f64_array(&args["values"]);
+        if !direct_vals.is_empty() {
+            series.push(earnest_svg::ChartSeries {
+                name: args["series_name"].as_str().unwrap_or("Valeurs").to_string(),
+                values: direct_vals,
+            });
+        }
+    }
+
+    // Tolérance pour les petits modèles qui envoient `items: [{ label, value }]`
+    if (labels.is_empty() || series.is_empty()) && args["items"].is_array() {
+        if let Some(items) = args["items"].as_array() {
+            let mut item_labels = Vec::with_capacity(items.len());
+            let mut item_vals = Vec::with_capacity(items.len());
+            for item in items {
+                if let (Some(l), Some(v)) = (item["label"].as_str(), item["value"].as_f64()) {
+                    item_labels.push(l.to_string());
+                    item_vals.push(v);
+                }
+            }
+            if !item_labels.is_empty() {
+                labels = item_labels;
+                series = vec![earnest_svg::ChartSeries {
+                    name: "Valeurs".to_string(),
+                    values: item_vals,
+                }];
+            }
+        }
+    }
+
+    if labels.is_empty() || series.is_empty() {
+        return Err("champs 'labels' et 'values' (ou 'series' / 'items') requis".to_string());
+    }
+
+    let unit = args["unit"].as_str().map(str::to_string);
+    Ok(earnest_svg::ChartSpec { labels, series, unit })
+}
+
+fn parse_diagram_spec(args: &Value) -> Result<earnest_svg::DiagramSpec, String> {
+    let direction = match args["direction"].as_str().unwrap_or("lr").to_ascii_lowercase().as_str() {
+        "tb" | "td" | "vertical" | "top-to-bottom" => earnest_svg::DiagramDirection::TopToBottom,
+        _ => earnest_svg::DiagramDirection::LeftToRight,
+    };
+
+    let mut nodes = Vec::new();
+    if let Some(arr) = args["nodes"].as_array() {
+        for (idx, n) in arr.iter().enumerate() {
+            if let Some(text) = n.as_str() {
+                nodes.push(earnest_svg::DiagramNode {
+                    id: text.to_string(),
+                    label: text.to_string(),
+                    sublabel: None,
+                    color: None,
+                });
+            } else if n.is_object() {
+                let label = n["label"]
+                    .as_str()
+                    .or_else(|| n["name"].as_str())
+                    .or_else(|| n["id"].as_str())
+                    .unwrap_or("Nœud")
+                    .to_string();
+                let id = n["id"]
+                    .as_str()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("n{}", idx + 1));
+                nodes.push(earnest_svg::DiagramNode {
+                    id,
+                    label,
+                    sublabel: n["sublabel"].as_str().map(str::to_string),
+                    color: n["color"].as_str().map(str::to_string),
+                });
+            }
+        }
+    }
+    if nodes.is_empty() {
+        return Err("champ 'nodes' requis pour un diagramme".to_string());
+    }
+
+    let mut edges = Vec::new();
+    if let Some(arr) = args["edges"].as_array() {
+        for e in arr {
+            if let (Some(from), Some(to)) = (e["from"].as_str(), e["to"].as_str()) {
+                edges.push(earnest_svg::DiagramEdge {
+                    from: from.to_string(),
+                    to: to.to_string(),
+                    label: e["label"].as_str().map(str::to_string),
+                });
+            }
+        }
+    }
+
+    Ok(earnest_svg::DiagramSpec { direction, nodes, edges })
+}
+
+fn parse_svg_spec(args: &Value) -> Result<earnest_svg::SvgSpec, String> {
+    let title = args["title"].as_str().map(str::to_string);
+    let subtitle = args["subtitle"].as_str().map(str::to_string);
+    let theme = match args["theme"].as_str().unwrap_or("dark").to_ascii_lowercase().as_str() {
+        "light" | "clair" => earnest_svg::SvgTheme::Light,
+        _ => earnest_svg::SvgTheme::Dark,
+    };
+
+    let kind_raw = args["kind"]
+        .as_str()
+        .unwrap_or_else(|| {
+            if args["nodes"].is_array() {
+                "diagram"
+            } else {
+                "bar"
+            }
+        })
+        .to_ascii_lowercase();
+
+    let content = match kind_raw.as_str() {
+        "bar" | "bars" | "barres" => earnest_svg::SvgContent::Bar(parse_chart_spec(args)?),
+        "line" | "lines" | "courbe" | "courbes" => earnest_svg::SvgContent::Line(parse_chart_spec(args)?),
+        "pie" | "donut" | "camembert" => earnest_svg::SvgContent::Pie(parse_chart_spec(args)?),
+        "diagram" | "diagramme" | "flow" | "flowchart" | "architecture" => {
+            earnest_svg::SvgContent::Diagram(parse_diagram_spec(args)?)
+        }
+        other => {
+            return Err(format!(
+                "kind '{}' non supporté (attendu: bar, line, pie, diagram)",
+                other
+            ))
+        }
+    };
+
+    Ok(earnest_svg::SvgSpec {
+        title,
+        subtitle,
+        theme,
+        content,
+    })
 }

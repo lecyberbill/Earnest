@@ -1,0 +1,13 @@
+[package]
+name = "earnest-pdf"
+version = "0.1.0"
+edition = "2021"
+description = "Generateur de fichiers PDF 1.4 valides (A4 595x842 pt), zero dependance externe."
+license = "MIT"
+publish = false
+
+[dependencies]
+
+[lib]
+name = "earnest_pdf"
+path = "src/lib.rs"

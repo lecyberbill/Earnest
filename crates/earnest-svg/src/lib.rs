@@ -1,0 +1,99 @@
+#![forbid(unsafe_code)]
+//! `earnest-svg` — génération de graphiques et diagrammes SVG propres, zéro dépendance externe.
+
+mod charts;
+mod diagram;
+pub mod xml;
+
+pub use xml::{escape_xml, SvgTheme};
+
+/// Série numérique pour un graphique en barres ou en courbes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChartSeries {
+    pub name: String,
+    pub values: Vec<f64>,
+}
+
+/// Spécification d'un graphique (`bar`, `line` ou `pie`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ChartSpec {
+    pub labels: Vec<String>,
+    pub series: Vec<ChartSeries>,
+    pub unit: Option<String>,
+}
+
+/// Direction de mise en page d'un diagramme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DiagramDirection {
+    #[default]
+    LeftToRight,
+    TopToBottom,
+}
+
+/// Nœud d'un diagramme d'architecture ou de flux.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiagramNode {
+    pub id: String,
+    pub label: String,
+    pub sublabel: Option<String>,
+    pub color: Option<String>,
+}
+
+/// Flèche reliant deux nœuds d'un diagramme.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiagramEdge {
+    pub from: String,
+    pub to: String,
+    pub label: Option<String>,
+}
+
+/// Spécification d'un diagramme boîtes/flèches.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DiagramSpec {
+    pub direction: DiagramDirection,
+    pub nodes: Vec<DiagramNode>,
+    pub edges: Vec<DiagramEdge>,
+}
+
+/// Contenu structuré d'un SVG.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SvgContent {
+    Bar(ChartSpec),
+    Line(ChartSpec),
+    Pie(ChartSpec),
+    Diagram(DiagramSpec),
+}
+
+/// Description complète du SVG à générer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SvgSpec {
+    pub title: Option<String>,
+    pub subtitle: Option<String>,
+    pub theme: SvgTheme,
+    pub content: SvgContent,
+}
+
+/// Rend le document SVG en mémoire.
+pub fn render_svg(spec: &SvgSpec) -> Result<String, String> {
+    let title = spec.title.as_deref();
+    let subtitle = spec.subtitle.as_deref();
+    match &spec.content {
+        SvgContent::Bar(c) => charts::render_bar_chart(c, title, subtitle, spec.theme),
+        SvgContent::Line(c) => charts::render_line_chart(c, title, subtitle, spec.theme),
+        SvgContent::Pie(c) => charts::render_pie_chart(c, title, subtitle, spec.theme),
+        SvgContent::Diagram(d) => diagram::render_diagram(d, title, subtitle, spec.theme),
+    }
+}
+
+/// Génère et écrit un fichier `.svg` sur disque. Retourne le nombre d'octets écrits.
+pub fn create_svg(path: &std::path::Path, spec: &SvgSpec) -> Result<u64, String> {
+    let svg = render_svg(spec)?;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
+    std::fs::write(path, svg.as_bytes())
+        .map_err(|err| format!("écriture impossible de {} : {err}", path.display()))?;
+    Ok(svg.len() as u64)
+}

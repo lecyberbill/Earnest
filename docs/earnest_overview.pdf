@@ -1,0 +1,103 @@
+%PDF-1.4
+%âãÏÓ
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [6 0 R ] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding >>
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R >> >> /Contents 7 0 R >>
+endobj
+7 0 obj
+<< /Length 5130 >>
+stream
+BT /F2 20.00 Tf 0.100 0.110 0.130 rg 1 0 0 1 56.70 752.00 Tm (Earnest — Aperçu Architecture & Capacités) Tj ET
+BT /F3 12.50 Tf 0.420 0.440 0.480 rg 1 0 0 1 56.70 733.50 Tm (Généré nativement par earnest-pdf \(PDF 1.4, zéro dépendance\)) Tj ET
+BT /F1 9.00 Tf 0.420 0.440 0.480 rg 1 0 0 1 56.70 718.00 Tm (Auteur : Équipe Earnest) Tj ET
+0.800 0.810 0.850 RG 0.50 w 56.70 710.00 m 538.30 710.00 l S
+BT /F2 13.50 Tf 0.100 0.110 0.130 rg 1 0 0 1 56.70 676.50 Tm (1. Présentation générale) Tj ET
+BT /F1 10.50 Tf 0.100 0.110 0.130 rg 1 0 0 1 56.70 657.50 Tm (Earnest est une plateforme d'agents autonomes conçue en Rust, capable d'orchestrer des outils) Tj ET
+BT /F1 10.50 Tf 0.100 0.110 0.130 rg 1 0 0 1 56.70 643.50 Tm (locaux, des serveurs MCP et de générer des documents natifs \(.docx, .xlsx, .pptx et désormais .pdf\).) Tj ET
+BT /F1 10.50 Tf 0.100 0.110 0.130 rg 1 0 0 1 56.70 625.50 Tm (Ce document teste l'encodage WinAnsiEncoding \(é è ê à ç ù ô î û ë ï ü, €\), l'échappement des) Tj ET
+BT /F1 10.50 Tf 0.100 0.110 0.130 rg 1 0 0 1 56.70 611.50 Tm (caractères spéciaux \(parenthèses \(a\), \(b\) et antislash \\\), le word-wrap et la pagination A4.) Tj ET
+BT /F1 10.50 Tf 0.100 0.110 0.130 rg 1 0 0 1 58.70 593.50 Tm (•) Tj ET
+BT /F1 10.50 Tf 0.100 0.110 0.130 rg 1 0 0 1 68.70 593.50 Tm (Zéro dépendance externe dans earnest-pdf \(invariant C8\)) Tj ET
+BT /F1 10.50 Tf 0.100 0.110 0.130 rg 1 0 0 1 58.70 577.50 Tm (•) Tj ET
+BT /F1 10.50 Tf 0.100 0.110 0.130 rg 1 0 0 1 68.70 577.50 Tm (Interdiction formelle du code unsafe : #![forbid\(unsafe_code\)] \(invariant C9\)) Tj ET
+BT /F1 10.50 Tf 0.100 0.110 0.130 rg 1 0 0 1 58.70 561.50 Tm (•) Tj ET
+BT /F1 10.50 Tf 0.100 0.110 0.130 rg 1 0 0 1 68.70 561.50 Tm (Table xref exacte calculée en octets réels sur le buffer final) Tj ET
+BT /F1 10.50 Tf 0.100 0.110 0.130 rg 1 0 0 1 58.70 545.50 Tm (•) Tj ET
+BT /F1 10.50 Tf 0.100 0.110 0.130 rg 1 0 0 1 68.70 545.50 Tm (Pieds de page automatiques « Page X / N » sur chaque page) Tj ET
+BT /F2 13.50 Tf 0.100 0.110 0.130 rg 1 0 0 1 56.70 516.50 Tm (2. Récapitulatif des modules) Tj ET
+BT /F1 10.50 Tf 0.100 0.110 0.130 rg 1 0 0 1 56.70 497.50 Tm (Le crate earnest-pdf est structuré en quatre modules compacts et testés :) Tj ET
+0.160 0.320 0.530 rg 56.70 467.00 481.60 17.00 re f
+BT /F2 9.00 Tf 1.000 1.000 1.000 rg 1 0 0 1 60.70 472.00 Tm (Module) Tj ET
+BT /F2 9.00 Tf 1.000 1.000 1.000 rg 1 0 0 1 221.23 472.00 Tm (Rôle principal) Tj ET
+BT /F2 9.00 Tf 1.000 1.000 1.000 rg 1 0 0 1 381.77 472.00 Tm (Budget / Contrainte) Tj ET
+0.620 0.640 0.680 RG 0.60 w 56.70 467.00 481.60 17.00 re S
+0.620 0.640 0.680 RG 0.60 w 217.23 467.00 m 217.23 484.00 l S
+0.620 0.640 0.680 RG 0.60 w 377.77 467.00 m 377.77 484.00 l S
+0.941 0.949 0.969 rg 56.70 439.00 481.60 28.00 re f
+BT /F1 9.00 Tf 0.100 0.110 0.130 rg 1 0 0 1 60.70 455.00 Tm (src/lib.rs) Tj ET
+BT /F1 9.00 Tf 0.100 0.110 0.130 rg 1 0 0 1 221.23 455.00 Tm (API publique \(PdfSpec, PdfSection,) Tj ET
+BT /F1 9.00 Tf 0.100 0.110 0.130 rg 1 0 0 1 221.23 444.00 Tm (PdfTable, create_pdf\)) Tj ET
+BT /F1 9.00 Tf 0.100 0.110 0.130 rg 1 0 0 1 381.77 455.00 Tm (0 € / 0 dep) Tj ET
+0.620 0.640 0.680 RG 0.60 w 56.70 439.00 481.60 28.00 re S
+0.620 0.640 0.680 RG 0.60 w 217.23 439.00 m 217.23 467.00 l S
+0.620 0.640 0.680 RG 0.60 w 377.77 439.00 m 377.77 467.00 l S
+BT /F1 9.00 Tf 0.100 0.110 0.130 rg 1 0 0 1 60.70 427.00 Tm (src/fonts.rs) Tj ET
+BT /F1 9.00 Tf 0.100 0.110 0.130 rg 1 0 0 1 221.23 427.00 Tm (Encodage WinAnsiEncoding &) Tj ET
+BT /F1 9.00 Tf 0.100 0.110 0.130 rg 1 0 0 1 221.23 416.00 Tm (métriques AFM Helvetica) Tj ET
+BT /F1 9.00 Tf 0.100 0.110 0.130 rg 1 0 0 1 381.77 427.00 Tm (Accents + € \(0x80\)) Tj ET
+0.620 0.640 0.680 RG 0.60 w 56.70 411.00 481.60 28.00 re S
+0.620 0.640 0.680 RG 0.60 w 217.23 411.00 m 217.23 439.00 l S
+0.620 0.640 0.680 RG 0.60 w 377.77 411.00 m 377.77 439.00 l S
+0.941 0.949 0.969 rg 56.70 383.00 481.60 28.00 re f
+BT /F1 9.00 Tf 0.100 0.110 0.130 rg 1 0 0 1 60.70 399.00 Tm (src/layout.rs) Tj ET
+BT /F1 9.00 Tf 0.100 0.110 0.130 rg 1 0 0 1 221.23 399.00 Tm (Composition A4 \(595x842 pt\),) Tj ET
+BT /F1 9.00 Tf 0.100 0.110 0.130 rg 1 0 0 1 221.23 388.00 Tm (word-wrap, tableaux, pagination) Tj ET
+BT /F1 9.00 Tf 0.100 0.110 0.130 rg 1 0 0 1 381.77 399.00 Tm (2 passes \(Page X / N\)) Tj ET
+0.620 0.640 0.680 RG 0.60 w 56.70 383.00 481.60 28.00 re S
+0.620 0.640 0.680 RG 0.60 w 217.23 383.00 m 217.23 411.00 l S
+0.620 0.640 0.680 RG 0.60 w 377.77 383.00 m 377.77 411.00 l S
+BT /F1 9.00 Tf 0.100 0.110 0.130 rg 1 0 0 1 60.70 371.00 Tm (src/writer.rs) Tj ET
+BT /F1 9.00 Tf 0.100 0.110 0.130 rg 1 0 0 1 221.23 371.00 Tm (Sérialisation PDF 1.4, offsets xref 10) Tj ET
+BT /F1 9.00 Tf 0.100 0.110 0.130 rg 1 0 0 1 221.23 360.00 Tm (chiffres, trailer) Tj ET
+BT /F1 9.00 Tf 0.100 0.110 0.130 rg 1 0 0 1 381.77 371.00 Tm (Streams bruts) Tj ET
+0.620 0.640 0.680 RG 0.60 w 56.70 355.00 481.60 28.00 re S
+0.620 0.640 0.680 RG 0.60 w 217.23 355.00 m 217.23 383.00 l S
+0.620 0.640 0.680 RG 0.60 w 377.77 355.00 m 377.77 383.00 l S
+0.800 0.810 0.850 RG 0.50 w 56.70 46.00 m 538.30 46.00 l S
+BT /F1 8.50 Tf 0.420 0.440 0.480 rg 1 0 0 1 278.12 32.00 Tm (Page 1 / 1) Tj ET
+
+endstream
+endobj
+8 0 obj
+<< /Title (Earnest — Aperçu Architecture & Capacités) /Author (Équipe Earnest) /Subject (Généré nativement par earnest-pdf \(PDF 1.4, zéro dépendance\)) /Producer (earnest-pdf) /Creator (earnest-pdf) /CreationDate (D:20240101000000Z) >>
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000122 00000 n 
+0000000219 00000 n 
+0000000321 00000 n 
+0000000426 00000 n 
+0000000572 00000 n 
+0000005754 00000 n 
+trailer
+<< /Size 9 /Root 1 0 R /Info 8 0 R >>
+startxref
+6006
+%%EOF

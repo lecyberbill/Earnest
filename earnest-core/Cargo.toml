@@ -32,6 +32,8 @@ wf-core = { path = "../earnest-wf-engine/crates/wf-core" }
 chromatix-vault = { path = "../crates/chromatix-vault" }
 js-syntax-check = { path = "../crates/js-syntax-check" }
 earnest-office = { path = "../crates/earnest-office" }
+earnest-pdf = { path = "../crates/earnest-pdf" }
+earnest-svg = { path = "../crates/earnest-svg" }
 lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "rustls-tls"] }
 web-reader = { path = "../crates/web-reader" }
 shell-guard = { path = "../crates/shell-guard" }

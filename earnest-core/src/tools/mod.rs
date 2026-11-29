@@ -267,6 +267,53 @@ pub fn get_primitive_tools_schemas() -> Vec<Value> {
         serde_json::json!({
             "type": "function",
             "function": {
+                "name": "create_svg",
+                "description": "Génère un fichier SVG (.svg) propre sans écrire de XML : graphiques (bar, line, pie) ou diagrammes (diagram). Idéal pour schémas et données.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Nom du fichier cible (.svg), ex: 'schema.svg'." },
+                        "kind": { "type": "string", "description": "Type de visuel : 'bar', 'line', 'pie' ou 'diagram'." },
+                        "title": { "type": "string", "description": "Titre optionnel" },
+                        "subtitle": { "type": "string", "description": "Sous-titre optionnel" },
+                        "theme": { "type": "string", "description": "'dark' (défaut) ou 'light'" },
+                        "labels": { "type": "array", "items": { "type": "string" }, "description": "Pour bar/line/pie : noms des catégories" },
+                        "values": { "type": "array", "items": { "type": "number" }, "description": "Pour bar/line/pie : valeurs numériques" },
+                        "series": { "type": "array", "items": { "type": "object" }, "description": "Optionnel (multi-séries bar/line) : [{ name, values: [...] }]" },
+                        "unit": { "type": "string", "description": "Unité optionnelle (ex: '€', '%', 'ms')" },
+                        "direction": { "type": "string", "description": "Pour diagram : 'lr' (gauche->droite, défaut) ou 'tb' (haut->bas)" },
+                        "nodes": { "type": "array", "items": { "type": "object" }, "description": "Pour diagram : [{ id, label, sublabel }]" },
+                        "edges": { "type": "array", "items": { "type": "object" }, "description": "Pour diagram : [{ from, to, label }]" }
+                    },
+                    "required": ["path", "kind"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "create_pdf",
+                "description": "Génère un vrai document PDF (.pdf 1.4 A4) structuré sans Python ni dépendance externe. Passer un JSON structuré.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Nom du fichier ou chemin cible (.pdf). Si relatif, enregistré dans le dossier de sortie par défaut." },
+                        "title": { "type": "string", "description": "Titre principal du document" },
+                        "subtitle": { "type": "string", "description": "Sous-titre optionnel" },
+                        "author": { "type": "string", "description": "Auteur optionnel" },
+                        "sections": {
+                            "type": "array",
+                            "description": "Liste de sections : { heading, level (0|1|2|3), paragraphs: [...], bullets: [...], table: { headers: [...], rows: [[...]] } }",
+                            "items": { "type": "object" }
+                        }
+                    },
+                    "required": ["path", "title"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
                 "name": "create_docx",
                 "description": "Génère un vrai document Word (.docx OpenXML) stylé sans Python. Passer un JSON structuré.",
                 "parameters": {

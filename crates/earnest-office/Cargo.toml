@@ -1,0 +1,10 @@
+[package]
+name = "earnest-office"
+version = "0.1.0"
+edition = "2024"
+description = "Zero-Python OpenXML generator (.docx, .xlsx, .pptx) for Earnest agents"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+zip = { version = "2", default-features = false, features = ["deflate"] }

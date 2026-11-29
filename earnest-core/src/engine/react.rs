@@ -165,6 +165,10 @@ impl<'a> ReActEngine<'a> {
                     | "symbol_search"
                     | "workspace_map"
                     | "check_js_syntax"
+                    | "create_docx"
+                    | "create_xlsx"
+                    | "create_pptx"
+                    | "send_email"
             )
         {
             return serde_json::json!({
@@ -174,6 +178,70 @@ impl<'a> ReActEngine<'a> {
             .to_string();
         }
         match name {
+            "create_docx" => {
+                let raw_path = args["path"].as_str().unwrap_or("rapport.docx");
+                let mut out_path = Self::resolve_output_dir(self.output_dir.as_deref());
+                let p = std::path::Path::new(raw_path);
+                if p.is_absolute() {
+                    out_path = p.to_path_buf();
+                } else {
+                    out_path = out_path.join(p);
+                }
+                match serde_json::from_value::<earnest_office::DocxSpec>(args.clone()) {
+                    Ok(spec) => match earnest_office::create_docx(&out_path, &spec) {
+                        Ok(bytes) => serde_json::json!({"status": "ok", "path": out_path.display().to_string(), "bytes": bytes}).to_string(),
+                        Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                    },
+                    Err(e) => serde_json::json!({"status": "error", "error": format!("Paramètres DocxSpec invalides: {}", e)}).to_string(),
+                }
+            }
+            "create_xlsx" => {
+                let raw_path = args["path"].as_str().unwrap_or("tableau.xlsx");
+                let mut out_path = Self::resolve_output_dir(self.output_dir.as_deref());
+                let p = std::path::Path::new(raw_path);
+                if p.is_absolute() {
+                    out_path = p.to_path_buf();
+                } else {
+                    out_path = out_path.join(p);
+                }
+                match serde_json::from_value::<earnest_office::XlsxSpec>(args.clone()) {
+                    Ok(spec) => match earnest_office::create_xlsx(&out_path, &spec) {
+                        Ok(bytes) => serde_json::json!({"status": "ok", "path": out_path.display().to_string(), "bytes": bytes}).to_string(),
+                        Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                    },
+                    Err(e) => serde_json::json!({"status": "error", "error": format!("Paramètres XlsxSpec invalides: {}", e)}).to_string(),
+                }
+            }
+            "create_pptx" => {
+                let raw_path = args["path"].as_str().unwrap_or("presentation.pptx");
+                let mut out_path = Self::resolve_output_dir(self.output_dir.as_deref());
+                let p = std::path::Path::new(raw_path);
+                if p.is_absolute() {
+                    out_path = p.to_path_buf();
+                } else {
+                    out_path = out_path.join(p);
+                }
+                match serde_json::from_value::<earnest_office::PptxSpec>(args.clone()) {
+                    Ok(spec) => match earnest_office::create_pptx(&out_path, &spec) {
+                        Ok(bytes) => serde_json::json!({"status": "ok", "path": out_path.display().to_string(), "bytes": bytes}).to_string(),
+                        Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                    },
+                    Err(e) => serde_json::json!({"status": "error", "error": format!("Paramètres PptxSpec invalides: {}", e)}).to_string(),
+                }
+            }
+            "send_email" => {
+                let to = args["to"].as_str();
+                let subject = args["subject"].as_str().unwrap_or("Message Earnest");
+                let body_txt = args["body"].as_str().unwrap_or("");
+                let atts: Vec<String> = args["attachments"]
+                    .as_array()
+                    .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+                    .unwrap_or_default();
+                match crate::tools::email::send_smtp_email(self.conn, to, subject, body_txt, &atts) {
+                    Ok(msg) => serde_json::json!({"status": "ok", "message": msg}).to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                }
+            }
             "check_js_syntax" => {
                 let path = args["path"].as_str().unwrap_or("");
                 js_syntax_check::check_file(std::path::Path::new(path)).to_json()
@@ -313,6 +381,15 @@ impl<'a> ReActEngine<'a> {
                 let content = args["content"].as_str().unwrap_or("");
                 let a_type = args["artifact_type"].as_str().unwrap_or("markdown");
                 let file_path = args["file_path"].as_str();
+                if let Some(fp) = file_path {
+                    let lower = fp.to_ascii_lowercase();
+                    if lower.ends_with(".docx") || lower.ends_with(".xlsx") || lower.ends_with(".pptx") {
+                        return serde_json::json!({
+                            "status": "error",
+                            "error": "create_artifact écrit du texte brut. Utilise les outils natifs create_docx, create_xlsx ou create_pptx pour générer un vrai fichier Office."
+                        }).to_string();
+                    }
+                }
                 match create_artifact(&self.project_id, title, content, a_type, file_path) {
                     Ok(res) => res.to_string(),
                     Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
@@ -414,7 +491,7 @@ impl<'a> ReActEngine<'a> {
             "Tu es Earnest, un système agentique autonome propulsé par un moteur Rust natif ultra-robuste. \
 Date et heure actuelles : {}. \
 Tu résous la tâche pas à pas (ReAct). Tu disposes d'un accès complet à Internet et au web via 'web_search' et 'web_fetch'. \
-Utilise également les autres outils mis à disposition (read_file, edit_file, list_dir, grep_search, workspace_map, symbol_search, terminal_exec, create_artifact, check_js_syntax, store_memory, recall_memory, list_skills, read_skill) quand nécessaire. \
+Utilise également les autres outils mis à disposition (read_file, edit_file, list_dir, grep_search, workspace_map, symbol_search, terminal_exec, create_artifact, create_docx, create_xlsx, create_pptx, check_js_syntax, store_memory, recall_memory, list_skills, read_skill) quand nécessaire. \
 {} \
 Environnement réel capturé : {}. \
 Dossier de sortie des livrables : {}. Sauf indication contraire explicite dans la consigne, écris tous les fichiers livrables et scripts générés dans ce dossier (jamais dans target\\release ou un dossier système). \

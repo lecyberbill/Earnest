@@ -71,6 +71,10 @@ export class RunConsole extends HTMLElement {
                                 </span>
                             </button>
 
+                            <button class="btn-secondary" id="btn-notify-email" type="button" style="height: 36px; padding: 0 0.75rem; cursor: pointer; border-color: var(--border-subtle); color: var(--text-muted);" title="Envoyer le résultat par email à la fin du run">
+                                <span>📧</span>
+                            </button>
+
                             <button class="btn-secondary" id="btn-goal-mode" type="button" style="height: 36px; padding: 0 0.85rem; cursor: pointer; border-color: var(--border-subtle); color: var(--text-muted);" data-i18n-title="run.goal_title" title="Mode Goal : exécution autonome avec vérification finale obligatoire">
                                 <span data-i18n="run.goal_btn">⚽ Goal</span>
                             </button>
@@ -135,6 +139,16 @@ export class RunConsole extends HTMLElement {
         }
 
         const btn = this.querySelector('#btn-run');
+        this.notifyEmail = false;
+        const mailBtn = this.querySelector('#btn-notify-email');
+        if (mailBtn) {
+            mailBtn.addEventListener('click', () => {
+                this.notifyEmail = !this.notifyEmail;
+                mailBtn.style.borderColor = this.notifyEmail ? '#38bdf8' : 'var(--border-subtle)';
+                mailBtn.style.background = this.notifyEmail ? 'rgba(56, 189, 248, 0.18)' : '';
+                mailBtn.style.color = this.notifyEmail ? '#7dd3fc' : 'var(--text-muted)';
+            });
+        }
         this.goalMode = false;
         const goalBtn = this.querySelector('#btn-goal-mode');
         if (goalBtn) {
@@ -310,6 +324,16 @@ export class RunConsole extends HTMLElement {
         const promptInput = this.querySelector('#prompt-input');
         const terminal = this.querySelector('#terminal');
         const btn = this.querySelector('#btn-run');
+        this.notifyEmail = false;
+        const mailBtn = this.querySelector('#btn-notify-email');
+        if (mailBtn) {
+            mailBtn.addEventListener('click', () => {
+                this.notifyEmail = !this.notifyEmail;
+                mailBtn.style.borderColor = this.notifyEmail ? '#38bdf8' : 'var(--border-subtle)';
+                mailBtn.style.background = this.notifyEmail ? 'rgba(56, 189, 248, 0.18)' : '';
+                mailBtn.style.color = this.notifyEmail ? '#7dd3fc' : 'var(--text-muted)';
+            });
+        }
         this.goalMode = false;
         const goalBtn = this.querySelector('#btn-goal-mode');
         if (goalBtn) {
@@ -357,6 +381,7 @@ export class RunConsole extends HTMLElement {
                 output_dir: outputDirVal || defaultDir || null,
                 paranoid_mode: paranoidMode,
                 goal_mode: !!this.goalMode,
+                notify_email: !!this.notifyEmail,
                 attachment: this.currentAttachment
             };
 

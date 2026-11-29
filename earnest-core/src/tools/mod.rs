@@ -3,6 +3,7 @@ pub mod artifacts;
 pub mod fs;
 pub mod skills;
 pub mod web;
+pub mod email;
 
 use serde_json::Value;
 
@@ -260,6 +261,89 @@ pub fn get_primitive_tools_schemas() -> Vec<Value> {
                         "file_path": { "type": "string", "description": "Chemin cible optionnel" }
                     },
                     "required": ["title", "content"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "create_docx",
+                "description": "Génère un vrai document Word (.docx OpenXML) stylé sans Python. Passer un JSON structuré.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Nom du fichier ou chemin cible (.docx). Si relatif, enregistré dans le dossier de sortie par défaut." },
+                        "title": { "type": "string", "description": "Titre principal du document" },
+                        "subtitle": { "type": "string", "description": "Sous-titre optionnel" },
+                        "author": { "type": "string", "description": "Auteur optionnel" },
+                        "sections": {
+                            "type": "array",
+                            "description": "Liste de sections : { heading, level (1|2), paragraphs: [...], bullets: [...], table: { headers: [...], rows: [[...]] } }",
+                            "items": { "type": "object" }
+                        }
+                    },
+                    "required": ["path", "title"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "create_xlsx",
+                "description": "Génère un vrai classeur Excel (.xlsx OpenXML) multi-onglets avec formules et largeurs auto, sans Python.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Nom du fichier ou chemin cible (.xlsx)." },
+                        "sheets": {
+                            "type": "array",
+                            "description": "Onglets : [{ name, headers: [...], rows: [[val, ...]] }]. Les formules commencent par '=' (ex: '=SUM(B2:B5)').",
+                            "items": { "type": "object" }
+                        }
+                    },
+                    "required": ["path", "sheets"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "create_pptx",
+                "description": "Génère une vraie présentation PowerPoint (.pptx OpenXML 16:9) avec thème dark/light, puces, tableaux et notes, sans Python.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Nom du fichier ou chemin cible (.pptx)." },
+                        "title": { "type": "string", "description": "Titre de la présentation" },
+                        "theme": { "type": "string", "description": "dark (défaut) ou light" },
+                        "slides": {
+                            "type": "array",
+                            "description": "Slides : [{ title, subtitle, bullets: [...], table: { headers, rows }, notes }]",
+                            "items": { "type": "object" }
+                        }
+                    },
+                    "required": ["path", "title", "slides"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "send_email",
+                "description": "Envoie un email via le client SMTP configuré dans Settings (avec pièces jointes optionnelles).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "to": { "type": "string", "description": "Adresse email destinataire (optionnel si destinataire par défaut configuré)" },
+                        "subject": { "type": "string", "description": "Objet du mail" },
+                        "body": { "type": "string", "description": "Contenu texte du mail" },
+                        "attachments": {
+                            "type": "array",
+                            "description": "Chemins de fichiers à joindre (optionnel)",
+                            "items": { "type": "string" }
+                        }
+                    },
+                    "required": ["subject", "body"]
                 }
             }
         }),

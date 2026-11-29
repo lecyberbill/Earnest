@@ -806,15 +806,50 @@ fn handle_request(mut req: tiny_http::Request) {
             return;
         }
 
+        if path == "/api/settings/test_email" {
+            let conn = get_connection(None).unwrap();
+            let to = body["to"].as_str();
+            let res = crate::tools::email::send_smtp_email(
+                &conn,
+                to,
+                "Earnest — Test SMTP",
+                "Ceci est un message de test envoyé depuis les Settings d'Earnest.",
+                &[],
+            );
+            let resp = match res {
+                Ok(msg) => Response::from_string(serde_json::json!({"status": "ok", "message": msg}).to_string()),
+                Err(e) => Response::from_string(serde_json::json!({"status": "error", "error": e}).to_string()).with_status_code(400),
+            };
+            req.respond(resp.with_header(json_header).with_header(cors_header)).ok();
+            return;
+        }
+
         if path == "/api/settings" {
             let conn = get_connection(None).unwrap();
             if let Some(obj) = body.as_object() {
                 for (k, v) in obj {
                     let str_val = v.as_str().map(|s| s.to_string()).unwrap_or_else(|| v.to_string());
-                    let is_sec = if k.to_lowercase().contains("key") || k.to_lowercase().contains("secret") || k.to_lowercase().contains("token") { 1 } else { 0 };
+                    let is_sec = if k.to_lowercase().contains("key") || k.to_lowercase().contains("secret") || k.to_lowercase().contains("token") || k.to_lowercase().contains("password") { 1 } else { 0 };
+                    if is_sec == 1 && str_val == "***" {
+                        continue;
+                    }
+                    let db_val = if is_sec == 1 && !str_val.is_empty() {
+                        let vaults_dir = chromatix_vault::resolve_vaults_dir();
+                        if let Ok(vault) = chromatix_vault::TenantVault::from_env(&vaults_dir) {
+                            if vault.set("default", k, &str_val).is_ok() {
+                                "__vault__".to_string()
+                            } else {
+                                str_val
+                            }
+                        } else {
+                            str_val
+                        }
+                    } else {
+                        str_val
+                    };
                     conn.execute(
                         "INSERT INTO app_settings (key, value, is_secret, updated_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP",
-                        rusqlite::params![k, str_val, is_sec],
+                        rusqlite::params![k, db_val, is_sec],
                     ).ok();
                 }
             }
@@ -822,6 +857,24 @@ fn handle_request(mut req: tiny_http::Request) {
                 .with_header(json_header)
                 .with_header(cors_header);
             req.respond(resp).ok();
+            return;
+        }
+
+        if path == "/api/settings/test_email" {
+            let conn = get_connection(None).unwrap();
+            let to = body["to"].as_str();
+            let res = crate::tools::email::send_smtp_email(
+                &conn,
+                to,
+                "Earnest — Test SMTP",
+                "Ceci est un message de test envoyé depuis les Settings d'Earnest.",
+                &[],
+            );
+            let resp = match res {
+                Ok(msg) => Response::from_string(serde_json::json!({"status": "ok", "message": msg}).to_string()),
+                Err(e) => Response::from_string(serde_json::json!({"status": "error", "error": e}).to_string()).with_status_code(400),
+            };
+            req.respond(resp.with_header(json_header).with_header(cors_header)).ok();
             return;
         }
 
@@ -924,6 +977,24 @@ fn handle_request(mut req: tiny_http::Request) {
                 .with_header(json_header)
                 .with_header(cors_header);
             req.respond(resp).ok();
+            return;
+        }
+
+        if path == "/api/settings/test_email" {
+            let conn = get_connection(None).unwrap();
+            let to = body["to"].as_str();
+            let res = crate::tools::email::send_smtp_email(
+                &conn,
+                to,
+                "Earnest — Test SMTP",
+                "Ceci est un message de test envoyé depuis les Settings d'Earnest.",
+                &[],
+            );
+            let resp = match res {
+                Ok(msg) => Response::from_string(serde_json::json!({"status": "ok", "message": msg}).to_string()),
+                Err(e) => Response::from_string(serde_json::json!({"status": "error", "error": e}).to_string()).with_status_code(400),
+            };
+            req.respond(resp.with_header(json_header).with_header(cors_header)).ok();
             return;
         }
 
@@ -1457,6 +1528,7 @@ fn handle_request(mut req: tiny_http::Request) {
             let output_dir = body["output_dir"].as_str().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
             let paranoid_mode = body["paranoid_mode"].as_bool().unwrap_or(false);
             let goal_mode = body["goal_mode"].as_bool().unwrap_or(false);
+            let notify_email = body["notify_email"].as_bool().unwrap_or(false);
 
             let (tx, rx) = mpsc::channel::<Vec<u8>>();
             let _ = tx.send(format!("event: init\ndata: {}\n\n", serde_json::json!({
@@ -1527,6 +1599,17 @@ fn handle_request(mut req: tiny_http::Request) {
                             },
                             "backend": backend_choice
                         })).into_bytes());
+                        if notify_email || crate::tools::email::load_smtp_config(&conn).auto_notify {
+                            let subj = format!("Earnest — Run {} terminé", r.run_id);
+                            let mail_body = format!(
+                                "Prompt : {}\nStatut : Succès ({} ms, {} tokens)\n\n{}",
+                                prompt, r.duration_ms, r.total_tokens, r.answer
+                            );
+                            match crate::tools::email::send_smtp_email(&conn, None, &subj, &mail_body, &[]) {
+                                Ok(msg) => crate::engine::react::push_live_log("EMAIL", &format!("✅ {}", msg)),
+                                Err(e) => crate::engine::react::push_live_log("EMAIL", &format!("⚠️ Échec email fin de run : {}", e)),
+                            }
+                        }
                     }
                     Err(e) => {
                         let _ = tx.send(format!("event: error\ndata: {}\n\n", serde_json::json!({

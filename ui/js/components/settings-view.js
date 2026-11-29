@@ -109,9 +109,37 @@ export class SettingsView extends HTMLElement {
                             <input type="text" id="setting-default-output-dir" placeholder="Documents\\Earnest" value="${localStorage.getItem('earnest_default_output_dir') || ''}" style="flex: 1; min-width: 240px;" />
                         </div>
                         <label style="display: flex; align-items: center; gap: 0.6rem; cursor: pointer; font-size: 0.88rem; color: var(--text-primary);">
-                            <input type="checkbox" id="setting-paranoid-mode" ${localStorage.getItem('earnest_paranoid_mode') === 'true' ? 'checked' : ''} />
+                            <input type="checkbox" id="setting-paranoid-mode" style="width: auto; accent-color: #ef4444;" ${localStorage.getItem('earnest_paranoid_mode') === 'true' ? 'checked' : ''} />
                             <span><strong data-i18n="settings.paranoid_label">Mode Paranoïaque</strong> — <span data-i18n="settings.paranoid_desc">Bloquer tout accès au disque et au terminal pour les modèles (isolation type VM)</span></span>
                         </label>
+                    </div>
+                </div>
+
+                <!-- Section Email : Client SMTP / IMAP -->
+                <div class="card" style="margin-bottom: 1.5rem;">
+                    <h2 style="display: flex; align-items: center; gap: 0.5rem;">
+                        <span>📧</span>
+                        <span data-i18n="settings.email_title">Notifications &amp; Client Email (SMTP / IMAP)</span>
+                    </h2>
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 0.75rem; margin-top: 0.75rem;">
+                        <input type="text" id="smtp-host" data-i18n-placeholder="settings.smtp_host_ph" placeholder="Serveur SMTP (ex: smtp.gmail.com)" />
+                        <input type="text" id="smtp-port" data-i18n-placeholder="settings.smtp_port_ph" placeholder="Port SMTP (ex: 587 ou 465)" value="587" />
+                        <input type="text" id="smtp-user" data-i18n-placeholder="settings.smtp_user_ph" placeholder="Utilisateur / Email" />
+                        <input type="password" id="smtp-password" data-i18n-placeholder="settings.smtp_pass_ph" placeholder="Mot de passe / App Password" />
+                        <input type="text" id="smtp-from" data-i18n-placeholder="settings.smtp_from_ph" placeholder="Expéditeur (si différent)" />
+                        <input type="text" id="smtp-default-to" data-i18n-placeholder="settings.smtp_to_ph" placeholder="Destinataire par défaut (fin de run)" />
+                        <input type="text" id="imap-host" data-i18n-placeholder="settings.imap_host_ph" placeholder="Serveur IMAP (optionnel)" />
+                        <input type="text" id="imap-port" data-i18n-placeholder="settings.imap_port_ph" placeholder="Port IMAP (ex: 993)" value="993" />
+                    </div>
+                    <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.75rem; margin-top: 0.85rem;">
+                        <label style="display: flex; align-items: center; gap: 0.5rem; cursor: pointer; font-size: 0.85rem; color: var(--text-primary);">
+                            <input type="checkbox" id="smtp-auto-notify" style="width: auto; accent-color: #38bdf8;" />
+                            <span data-i18n="settings.smtp_auto_notify">Envoyer automatiquement le résumé par email à la fin de chaque run</span>
+                        </label>
+                        <div style="display: flex; gap: 0.6rem;">
+                            <button class="btn-secondary" id="btn-test-smtp" type="button" data-i18n="settings.smtp_test_btn" style="padding: 0.4rem 0.9rem;">Tester SMTP</button>
+                            <button class="btn-primary" id="btn-save-smtp" type="button" data-i18n="settings.smtp_save_btn" style="padding: 0.4rem 1rem;">Enregistrer Email</button>
+                        </div>
                     </div>
                 </div>
 
@@ -193,6 +221,7 @@ export class SettingsView extends HTMLElement {
                 document.querySelectorAll('agent-mascot').forEach(m => m.setState?.(enabled ? 'paranoid' : 'sleep'));
             });
         }
+        this.initSmtpSettings();
 
         this.querySelector('#btn-add-resource').addEventListener('click', () => this.addResource());
         this.querySelector('#btn-add-mcp').addEventListener('click', () => this.addMCPServer());
@@ -503,6 +532,58 @@ export class SettingsView extends HTMLElement {
         this.querySelector('#res-key').value = '';
         this.querySelector('#res-value').value = '';
         this.loadAll();
+    }
+
+    async initSmtpSettings() {
+        try {
+            const res = await fetch('/api/settings');
+            const s = await res.json();
+            const setVal = (id, key) => { const el = this.querySelector(id); if (el && s[key] !== undefined) el.value = s[key]; };
+            setVal('#smtp-host', 'smtp_host');
+            setVal('#smtp-port', 'smtp_port');
+            setVal('#smtp-user', 'smtp_user');
+            setVal('#smtp-password', 'smtp_password');
+            setVal('#smtp-from', 'smtp_from');
+            setVal('#smtp-default-to', 'smtp_default_to');
+            setVal('#imap-host', 'imap_host');
+            setVal('#imap-port', 'imap_port');
+            const autoEl = this.querySelector('#smtp-auto-notify');
+            if (autoEl) autoEl.checked = s.smtp_auto_notify === 'true';
+        } catch (_) { }
+
+        const saveSmtp = async () => {
+            const payload = {
+                smtp_host: this.querySelector('#smtp-host')?.value.trim() || '',
+                smtp_port: this.querySelector('#smtp-port')?.value.trim() || '587',
+                smtp_user: this.querySelector('#smtp-user')?.value.trim() || '',
+                smtp_password: this.querySelector('#smtp-password')?.value || '',
+                smtp_from: this.querySelector('#smtp-from')?.value.trim() || '',
+                smtp_default_to: this.querySelector('#smtp-default-to')?.value.trim() || '',
+                imap_host: this.querySelector('#imap-host')?.value.trim() || '',
+                imap_port: this.querySelector('#imap-port')?.value.trim() || '993',
+                smtp_auto_notify: this.querySelector('#smtp-auto-notify')?.checked ? 'true' : 'false'
+            };
+            return fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+        };
+
+        const saveBtn = this.querySelector('#btn-save-smtp');
+        if (saveBtn) {
+            saveBtn.addEventListener('click', async () => {
+                const r = await saveSmtp();
+                alert(r.ok ? '✅ Configuration Email enregistrée.' : '❌ Erreur lors de la sauvegarde Email.');
+            });
+        }
+
+        const testBtn = this.querySelector('#btn-test-smtp');
+        if (testBtn) {
+            testBtn.addEventListener('click', async () => {
+                await saveSmtp();
+                const to = this.querySelector('#smtp-default-to')?.value.trim() || '';
+                const r = await fetch('/api/settings/test_email', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ to: to || null }) });
+                const data = await r.json();
+                alert(r.ok ? `✅ ${data.message}` : `❌ ${data.error}`);
+            });
+        }
     }
 
     async deleteResource(key) {

@@ -1,6 +1,6 @@
 use earnest_svg::{
     create_svg, render_svg, ChartSeries, ChartSpec, DiagramDirection, DiagramEdge, DiagramNode,
-    DiagramSpec, SvgContent, SvgSpec, SvgTheme,
+    DiagramSpec, GaugeSpec, ScatterPoint, ScatterSpec, SvgContent, SvgSpec, SvgTheme,
 };
 
 #[test]
@@ -99,4 +99,56 @@ fn diagram_writes_file_with_nodes_and_arrows() {
     assert!(content.contains("marker-end=\"url(#arrow)\""));
     assert!(content.contains("HTTP/SSE"));
     let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn donut_gauge_and_scatter_render_valid_svg() {
+    let donut = render_svg(&SvgSpec {
+        title: Some("Budget".into()),
+        subtitle: None,
+        theme: SvgTheme::Dark,
+        content: SvgContent::Donut(ChartSpec {
+            labels: vec!["Infra".into(), "IA".into()],
+            series: vec![ChartSeries {
+                name: "Coût".into(),
+                values: vec![40.0, 60.0],
+            }],
+            unit: Some("€".into()),
+        }),
+    })
+    .expect("donut");
+    assert!(donut.contains("Total"));
+    assert!(donut.contains("100 €"));
+
+    let gauge = render_svg(&SvgSpec {
+        title: Some("Couverture".into()),
+        subtitle: None,
+        theme: SvgTheme::Light,
+        content: SvgContent::Gauge(GaugeSpec {
+            value: 82.0,
+            max: 100.0,
+            label: Some("Tests".into()),
+            unit: Some("%".into()),
+        }),
+    })
+    .expect("gauge");
+    assert!(gauge.contains("82 %"));
+    assert!(gauge.contains("Tests"));
+
+    let scatter = render_svg(&SvgSpec {
+        title: Some("Latence vs Tokens".into()),
+        subtitle: None,
+        theme: SvgTheme::Dark,
+        content: SvgContent::Scatter(ScatterSpec {
+            points: vec![
+                ScatterPoint { x: 100.0, y: 12.0, label: Some("Run 1".into()) },
+                ScatterPoint { x: 450.0, y: 38.5, label: Some("Run 2".into()) },
+            ],
+            x_label: Some("Tokens".into()),
+            y_label: Some("ms".into()),
+        }),
+    })
+    .expect("scatter");
+    assert!(scatter.contains("Run 1"));
+    assert!(scatter.contains("Tokens"));
 }

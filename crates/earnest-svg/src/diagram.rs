@@ -64,17 +64,33 @@ pub(crate) fn render_diagram(
             continue;
         };
         let (sx, sy, ex, ey) = connect_boxes(x1, y1, x2, y2, node_w, node_h);
-        let _ = writeln!(
-            out,
-            r#"  <line x1="{sx:.1}" y1="{sy:.1}" x2="{ex:.1}" y2="{ey:.1}" stroke="{}" stroke-width="2" marker-end="url(#arrow)"/>"#,
-            pal.muted
-        );
-        if let Some(lbl) = &edge.label {
-            let mx = (sx + ex) / 2.0;
-            let my = (sy + ey) / 2.0 - 6.0;
+        let same_row = (y1 - y2).abs() < 1.0;
+        let skips_box = same_row && (x2 - x1).abs() > node_w + gap_x + 12.0;
+        let (lx, ly) = if skips_box || (!same_row && (x1 - x2).abs() > 1.0) {
+            let cx = (sx + ex) / 2.0;
+            let cy = if skips_box {
+                sy.min(ey) - 36.0
+            } else {
+                (sy + ey) / 2.0 - 18.0
+            };
             let _ = writeln!(
                 out,
-                r#"  <text x="{mx:.1}" y="{my:.1}" text-anchor="middle" font-size="11" fill="{}">{}</text>"#,
+                r#"  <path d="M {sx:.1} {sy:.1} Q {cx:.1} {cy:.1} {ex:.1} {ey:.1}" fill="none" stroke="{}" stroke-width="2" marker-end="url(#arrow)"/>"#,
+                pal.muted
+            );
+            (0.25 * sx + 0.5 * cx + 0.25 * ex, 0.25 * sy + 0.5 * cy + 0.25 * ey - 6.0)
+        } else {
+            let _ = writeln!(
+                out,
+                r#"  <line x1="{sx:.1}" y1="{sy:.1}" x2="{ex:.1}" y2="{ey:.1}" stroke="{}" stroke-width="2" marker-end="url(#arrow)"/>"#,
+                pal.muted
+            );
+            ((sx + ex) / 2.0, (sy + ey) / 2.0 - 6.0)
+        };
+        if let Some(lbl) = &edge.label {
+            let _ = writeln!(
+                out,
+                r#"  <text x="{lx:.1}" y="{ly:.1}" text-anchor="middle" font-size="11" fill="{}">{}</text>"#,
                 pal.muted,
                 escape_xml(&truncate_label(lbl, 18))
             );

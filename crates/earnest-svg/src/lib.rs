@@ -55,12 +55,40 @@ pub struct DiagramSpec {
     pub edges: Vec<DiagramEdge>,
 }
 
+/// Point d'un nuage de points (`scatter`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScatterPoint {
+    pub x: f64,
+    pub y: f64,
+    pub label: Option<String>,
+}
+
+/// Spécification d'un graphique en nuage de points (`scatter`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ScatterSpec {
+    pub points: Vec<ScatterPoint>,
+    pub x_label: Option<String>,
+    pub y_label: Option<String>,
+}
+
+/// Spécification d'une jauge (`gauge`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct GaugeSpec {
+    pub value: f64,
+    pub max: f64,
+    pub label: Option<String>,
+    pub unit: Option<String>,
+}
+
 /// Contenu structuré d'un SVG.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SvgContent {
     Bar(ChartSpec),
     Line(ChartSpec),
     Pie(ChartSpec),
+    Donut(ChartSpec),
+    Gauge(GaugeSpec),
+    Scatter(ScatterSpec),
     Diagram(DiagramSpec),
 }
 
@@ -80,7 +108,10 @@ pub fn render_svg(spec: &SvgSpec) -> Result<String, String> {
     match &spec.content {
         SvgContent::Bar(c) => charts::render_bar_chart(c, title, subtitle, spec.theme),
         SvgContent::Line(c) => charts::render_line_chart(c, title, subtitle, spec.theme),
-        SvgContent::Pie(c) => charts::render_pie_chart(c, title, subtitle, spec.theme),
+        SvgContent::Pie(c) => charts::render_radial_chart(c, title, subtitle, spec.theme, false),
+        SvgContent::Donut(c) => charts::render_radial_chart(c, title, subtitle, spec.theme, true),
+        SvgContent::Gauge(g) => charts::render_gauge_chart(g, title, subtitle, spec.theme),
+        SvgContent::Scatter(s) => charts::render_scatter_chart(s, title, subtitle, spec.theme),
         SvgContent::Diagram(d) => diagram::render_diagram(d, title, subtitle, spec.theme),
     }
 }

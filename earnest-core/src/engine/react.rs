@@ -1364,6 +1364,65 @@ mod tests {
         assert!(obs.contains("new_fn()"));
         assert!(!obs.contains("[Appel outil:"));
     }
+
+    #[test]
+    fn create_pdf_and_create_svg_dispatch_and_paranoid_block() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let router = LLMRouter::from_db(&conn);
+        let tmp = std::env::temp_dir().join(format!("earnest_doc_tools_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let engine = ReActEngine {
+            conn: &conn,
+            router: &router,
+            project_id: "test".to_string(),
+            max_steps: 2,
+            think_effort: "low".to_string(),
+            output_dir: Some(tmp.display().to_string()),
+            paranoid_mode: false,
+            goal_mode: false,
+        };
+
+        let pdf_raw = engine.dispatch_tool(
+            "create_pdf",
+            &serde_json::json!({
+                "path": "test.pdf",
+                "title": "Test PDF",
+                "sections": [{ "heading": "S1", "paragraphs": ["Contenu test"] }]
+            }),
+            "run_test",
+        );
+        let pdf_res: serde_json::Value = serde_json::from_str(&pdf_raw).unwrap();
+        assert_eq!(pdf_res["status"], "ok");
+        let pdf_bytes = std::fs::read(tmp.join("test.pdf")).unwrap();
+        assert!(pdf_bytes.starts_with(b"%PDF-1.4"));
+
+        let svg_raw = engine.dispatch_tool(
+            "create_svg",
+            &serde_json::json!({
+                "path": "chart.svg",
+                "kind": "bar",
+                "title": "Ventes",
+                "items": [{ "label": "A", "value": 10 }, { "label": "B", "value": 25 }]
+            }),
+            "run_test",
+        );
+        let svg_res: serde_json::Value = serde_json::from_str(&svg_raw).unwrap();
+        assert_eq!(svg_res["status"], "ok");
+        let svg_txt = std::fs::read_to_string(tmp.join("chart.svg")).unwrap();
+        assert!(svg_txt.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\""));
+
+        let paranoid = ReActEngine { paranoid_mode: true, ..engine };
+        let blk_pdf: serde_json::Value =
+            serde_json::from_str(&paranoid.dispatch_tool("create_pdf", &serde_json::json!({}), "run_test")).unwrap();
+        let blk_svg: serde_json::Value =
+            serde_json::from_str(&paranoid.dispatch_tool("create_svg", &serde_json::json!({}), "run_test")).unwrap();
+        assert_eq!(blk_pdf["status"], "blocked");
+        assert_eq!(blk_svg["status"], "blocked");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }
 
 fn format_tool_observation(fn_name: &str, fn_args: &Value, tool_output: &str) -> String {
@@ -1547,6 +1606,46 @@ fn parse_diagram_spec(args: &Value) -> Result<earnest_svg::DiagramSpec, String> 
     Ok(earnest_svg::DiagramSpec { direction, nodes, edges })
 }
 
+fn parse_gauge_spec(args: &Value) -> Result<earnest_svg::GaugeSpec, String> {
+    let value = args["value"]
+        .as_f64()
+        .or_else(|| args["value"].as_str().and_then(|s| s.parse::<f64>().ok()))
+        .ok_or_else(|| "champ numérique 'value' requis pour une jauge".to_string())?;
+    let max = args["max"]
+        .as_f64()
+        .or_else(|| args["max"].as_str().and_then(|s| s.parse::<f64>().ok()))
+        .unwrap_or(100.0);
+    Ok(earnest_svg::GaugeSpec {
+        value,
+        max,
+        label: args["label"].as_str().map(str::to_string),
+        unit: args["unit"].as_str().map(str::to_string),
+    })
+}
+
+fn parse_scatter_spec(args: &Value) -> Result<earnest_svg::ScatterSpec, String> {
+    let mut points = Vec::new();
+    if let Some(arr) = args["points"].as_array() {
+        for p in arr {
+            if let (Some(x), Some(y)) = (p["x"].as_f64(), p["y"].as_f64()) {
+                points.push(earnest_svg::ScatterPoint {
+                    x,
+                    y,
+                    label: p["label"].as_str().map(str::to_string),
+                });
+            }
+        }
+    }
+    if points.is_empty() {
+        return Err("champ 'points: [{ x, y }]' requis pour un nuage de points".to_string());
+    }
+    Ok(earnest_svg::ScatterSpec {
+        points,
+        x_label: args["x_label"].as_str().map(str::to_string),
+        y_label: args["y_label"].as_str().map(str::to_string),
+    })
+}
+
 fn parse_svg_spec(args: &Value) -> Result<earnest_svg::SvgSpec, String> {
     let title = args["title"].as_str().map(str::to_string);
     let subtitle = args["subtitle"].as_str().map(str::to_string);
@@ -1560,6 +1659,10 @@ fn parse_svg_spec(args: &Value) -> Result<earnest_svg::SvgSpec, String> {
         .unwrap_or_else(|| {
             if args["nodes"].is_array() {
                 "diagram"
+            } else if args["points"].is_array() {
+                "scatter"
+            } else if args["value"].is_number() {
+                "gauge"
             } else {
                 "bar"
             }
@@ -1569,13 +1672,16 @@ fn parse_svg_spec(args: &Value) -> Result<earnest_svg::SvgSpec, String> {
     let content = match kind_raw.as_str() {
         "bar" | "bars" | "barres" => earnest_svg::SvgContent::Bar(parse_chart_spec(args)?),
         "line" | "lines" | "courbe" | "courbes" => earnest_svg::SvgContent::Line(parse_chart_spec(args)?),
-        "pie" | "donut" | "camembert" => earnest_svg::SvgContent::Pie(parse_chart_spec(args)?),
+        "pie" | "camembert" => earnest_svg::SvgContent::Pie(parse_chart_spec(args)?),
+        "donut" | "anneau" => earnest_svg::SvgContent::Donut(parse_chart_spec(args)?),
+        "gauge" | "jauge" => earnest_svg::SvgContent::Gauge(parse_gauge_spec(args)?),
+        "scatter" | "nuage" => earnest_svg::SvgContent::Scatter(parse_scatter_spec(args)?),
         "diagram" | "diagramme" | "flow" | "flowchart" | "architecture" => {
             earnest_svg::SvgContent::Diagram(parse_diagram_spec(args)?)
         }
         other => {
             return Err(format!(
-                "kind '{}' non supporté (attendu: bar, line, pie, diagram)",
+                "kind '{}' non supporté (attendu: bar, line, pie, donut, gauge, scatter, diagram)",
                 other
             ))
         }

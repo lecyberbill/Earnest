@@ -248,7 +248,18 @@ export class ArtifactsView extends HTMLElement {
 
         if (['md', 'markdown'].includes(ext)) {
             preview.innerHTML = renderMarkdown(textContent);
-        } else if (['html', 'svg'].includes(ext)) {
+        } else if (ext === 'svg') {
+            preview.innerHTML = `
+                <div style="margin-bottom: 0.5rem; display: flex; gap: 0.5rem; align-items: center;">
+                    <span class="badge badge-emerald">Aperçu Vectoriel SVG</span>
+                </div>
+                <iframe id="artifact-html-frame" sandbox="allow-scripts" style="width: 100%; height: 85%; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: #0b1120;"></iframe>
+            `;
+            const frame = preview.querySelector('#artifact-html-frame');
+            if (frame) {
+                frame.srcdoc = `<!DOCTYPE html><html><body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b1120;">${textContent}</body></html>`;
+            }
+        } else if (ext === 'html') {
             preview.innerHTML = `
                 <div style="margin-bottom: 0.5rem; display: flex; gap: 0.5rem; align-items: center;">
                     <span class="badge badge-emerald">Aperçu Rendu Interactif</span>
@@ -257,6 +268,14 @@ export class ArtifactsView extends HTMLElement {
             `;
             const frame = preview.querySelector('#artifact-html-frame');
             if (frame) frame.srcdoc = textContent;
+        } else if (['pdf', 'docx', 'xlsx', 'pptx'].includes(ext)) {
+            preview.innerHTML = `
+                <div style="padding: 2rem; text-align: center; border: 1px dashed var(--border-subtle); border-radius: var(--radius-sm); margin-top: 2rem;">
+                    <div class="badge badge-emerald" style="margin-bottom: 0.75rem;">Document ${ext.toUpperCase()}</div>
+                    <div style="color: var(--text-primary); font-weight: 600; margin-bottom: 0.4rem;">${art.name}</div>
+                    <div style="color: var(--text-muted); font-size: 0.82rem;">Fichier binaire prêt. Cliquez sur <strong>Enregistrer sous...</strong> pour l'ouvrir dans votre lecteur externe.</div>
+                </div>
+            `;
         } else {
             // Affichage Code Source Coloré avec Prism.js
             const langMap = {

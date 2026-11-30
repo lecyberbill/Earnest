@@ -1,5 +1,5 @@
 use earnest_ide_core::governance::{
-    GovernanceMode, InvariantsFile, PolicyManager,
+    GovernanceMode, InvariantsFile, PolicyManager, ShadowRunner,
     invariants::sha256_hex,
 };
 use serde_json::json;
@@ -103,4 +103,30 @@ fn sha256_hex_is_deterministic() {
     assert_eq!(h1.len(), 64);
     assert_eq!(h1, h2);
     assert_ne!(h1, h3);
+}
+
+#[test]
+fn merge_to_workspace_skips_ide_governance_files() {
+    let tmp = std::env::temp_dir().join(format!("earnest_shadow_skip_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let shadow_rel = ".ide/shadow_worktree";
+    let shadow_dir = tmp.join(shadow_rel);
+    std::fs::create_dir_all(shadow_dir.join("src")).unwrap();
+    std::fs::create_dir_all(tmp.join(".ide")).unwrap();
+
+    // Fichier source légitime dans le shadow worktree
+    std::fs::write(shadow_dir.join("src/lib.rs"), b"pub fn ok() {}").unwrap();
+    // Fichier .ide/ verrouillé/préexistant dans le workspace réel (ne doit pas être écrasé)
+    std::fs::write(tmp.join(".ide/invariants.json"), b"ORIGINAL").unwrap();
+
+    let runner = ShadowRunner::new(&tmp, shadow_rel, 5_000);
+    runner.merge_to_workspace(".ide/invariants.json").unwrap();
+    runner.merge_to_workspace(".ide\\audit.log").unwrap();
+    runner.merge_to_workspace("./.ide/policy.json").unwrap();
+    runner.merge_to_workspace("src/lib.rs").unwrap();
+
+    assert_eq!(std::fs::read(tmp.join(".ide/invariants.json")).unwrap(), b"ORIGINAL");
+    assert_eq!(std::fs::read(tmp.join("src/lib.rs")).unwrap(), b"pub fn ok() {}");
+
+    let _ = std::fs::remove_dir_all(&tmp);
 }

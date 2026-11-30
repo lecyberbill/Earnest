@@ -1,7 +1,7 @@
 //! Rendu des graphiques (barres, courbes, camembert) en SVG.
 
 use crate::xml::{escape_xml, fmt_num, header_offset, palette, truncate_label, write_svg_header, Palette};
-use crate::{ChartSpec, SvgTheme};
+use crate::{ChartSpec, GaugeSpec, ScatterSpec, SvgTheme};
 use std::f64::consts::PI;
 use std::fmt::Write;
 
@@ -235,11 +235,12 @@ pub(crate) fn render_line_chart(
     Ok(out)
 }
 
-pub(crate) fn render_pie_chart(
+pub(crate) fn render_radial_chart(
     spec: &ChartSpec,
     title: Option<&str>,
     subtitle: Option<&str>,
     theme: SvgTheme,
+    is_donut: bool,
 ) -> Result<String, String> {
     let first = spec
         .series
@@ -326,6 +327,219 @@ pub(crate) fn render_pie_chart(
             lx + 22.0,
             pal.text,
             escape_xml(&text)
+        );
+    }
+
+    if is_donut {
+        let inner_r = r * 0.56;
+        let _ = writeln!(
+            out,
+            r#"  <circle cx="{cx:.1}" cy="{cy:.1}" r="{inner_r:.1}" fill="{}"/>"#,
+            pal.bg
+        );
+        let total_str = format_with_unit(total, spec.unit.as_deref());
+        let _ = writeln!(
+            out,
+            r#"  <text x="{cx:.1}" y="{:.1}" text-anchor="middle" font-size="18" font-weight="700" fill="{}">{}</text>"#,
+            cy + 4.0,
+            pal.text,
+            escape_xml(&total_str)
+        );
+        let _ = writeln!(
+            out,
+            r#"  <text x="{cx:.1}" y="{:.1}" text-anchor="middle" font-size="11" fill="{}">Total</text>"#,
+            cy + 20.0,
+            pal.muted
+        );
+    }
+
+    out.push_str("</svg>\n");
+    Ok(out)
+}
+
+pub(crate) fn render_gauge_chart(
+    spec: &GaugeSpec,
+    title: Option<&str>,
+    subtitle: Option<&str>,
+    theme: SvgTheme,
+) -> Result<String, String> {
+    if !spec.max.is_finite() || spec.max <= 0.0 || !spec.value.is_finite() {
+        return Err("La jauge nécessite 'value' fini et 'max' > 0.".to_string());
+    }
+    let pal = palette(theme);
+    let width: u32 = 460;
+    let top = header_offset(title, subtitle);
+    let height: u32 = top as u32 + 210;
+    let cx = 230.0;
+    let cy = top + 145.0;
+    let r = 110.0;
+    let frac = (spec.value / spec.max).clamp(0.0, 1.0);
+    let accent = if frac >= 0.8 {
+        pal.series[1]
+    } else if frac >= 0.4 {
+        pal.series[0]
+    } else {
+        pal.series[3]
+    };
+
+    let mut out = String::with_capacity(2048);
+    write_svg_header(&mut out, width, height, title, subtitle, &pal);
+
+    // Piste semi-circulaire (de gauche PI à droite 0)
+    let sx = cx - r;
+    let sy = cy;
+    let ex = cx + r;
+    let ey = cy;
+    let _ = writeln!(
+        out,
+        r#"  <path d="M {sx:.1} {sy:.1} A {r:.1} {r:.1} 0 0 1 {ex:.1} {ey:.1}" fill="none" stroke="{}" stroke-width="18" stroke-linecap="round"/>"#,
+        pal.grid
+    );
+    if frac > 0.0 {
+        let angle = PI * (1.0 - frac);
+        let vx = cx + r * angle.cos();
+        let vy = cy - r * angle.sin();
+        let _ = writeln!(
+            out,
+            r#"  <path d="M {sx:.1} {sy:.1} A {r:.1} {r:.1} 0 0 1 {vx:.1} {vy:.1}" fill="none" stroke="{accent}" stroke-width="18" stroke-linecap="round"/>"#
+        );
+    }
+
+    let val_str = format_with_unit(spec.value, spec.unit.as_deref());
+    let _ = writeln!(
+        out,
+        r#"  <text x="{cx:.1}" y="{:.1}" text-anchor="middle" font-size="28" font-weight="700" fill="{}">{}</text>"#,
+        cy - 18.0,
+        pal.text,
+        escape_xml(&val_str)
+    );
+    if let Some(lbl) = &spec.label {
+        let _ = writeln!(
+            out,
+            r#"  <text x="{cx:.1}" y="{:.1}" text-anchor="middle" font-size="13" fill="{}">{}</text>"#,
+            cy + 6.0,
+            pal.muted,
+            escape_xml(&truncate_label(lbl, 28))
+        );
+    }
+    let _ = writeln!(
+        out,
+        r#"  <text x="{sx:.1}" y="{:.1}" text-anchor="middle" font-size="11" fill="{}">0</text>"#,
+        cy + 24.0,
+        pal.muted
+    );
+    let max_str = format_with_unit(spec.max, spec.unit.as_deref());
+    let _ = writeln!(
+        out,
+        r#"  <text x="{ex:.1}" y="{:.1}" text-anchor="middle" font-size="11" fill="{}">{}</text>"#,
+        cy + 24.0,
+        pal.muted,
+        escape_xml(&max_str)
+    );
+
+    out.push_str("</svg>\n");
+    Ok(out)
+}
+
+pub(crate) fn render_scatter_chart(
+    spec: &ScatterSpec,
+    title: Option<&str>,
+    subtitle: Option<&str>,
+    theme: SvgTheme,
+) -> Result<String, String> {
+    if spec.points.is_empty() {
+        return Err("Le nuage de points nécessite au moins un point.".to_string());
+    }
+    let pal = palette(theme);
+    let width: u32 = 720;
+    let height: u32 = 440;
+    let top = header_offset(title, subtitle) + 10.0;
+    let left = 72.0;
+    let right = 36.0;
+    let bottom = 58.0;
+    let plot_w = (width as f64) - left - right;
+    let plot_h = (height as f64) - top - bottom;
+
+    let min_x = spec.points.iter().map(|p| p.x).filter(|v| v.is_finite()).fold(f64::INFINITY, f64::min);
+    let max_x = spec.points.iter().map(|p| p.x).filter(|v| v.is_finite()).fold(f64::NEG_INFINITY, f64::max);
+    let min_y = spec.points.iter().map(|p| p.y).filter(|v| v.is_finite()).fold(f64::INFINITY, f64::min);
+    let max_y = spec.points.iter().map(|p| p.y).filter(|v| v.is_finite()).fold(f64::NEG_INFINITY, f64::max);
+    let span_x = (max_x - min_x).abs().max(1.0) * 1.1;
+    let span_y = (max_y - min_y).abs().max(1.0) * 1.1;
+    let base_x = min_x - span_x * 0.05;
+    let base_y = min_y - span_y * 0.05;
+
+    let mut out = String::with_capacity(4096);
+    write_svg_header(&mut out, width, height, title, subtitle, &pal);
+
+    for i in 0..=4 {
+        let frac = i as f64 / 4.0;
+        let y = top + plot_h * (1.0 - frac);
+        let _ = writeln!(
+            out,
+            r#"  <line x1="{left:.1}" y1="{y:.1}" x2="{:.1}" y2="{y:.1}" stroke="{}" stroke-dasharray="3,4"/>"#,
+            left + plot_w,
+            pal.grid
+        );
+        let _ = writeln!(
+            out,
+            r#"  <text x="{:.1}" y="{:.1}" text-anchor="end" font-size="11" fill="{}">{}</text>"#,
+            left - 8.0,
+            y + 4.0,
+            pal.muted,
+            fmt_num(base_y + span_y * frac)
+        );
+        let x = left + plot_w * frac;
+        let _ = writeln!(
+            out,
+            r#"  <text x="{x:.1}" y="{:.1}" text-anchor="middle" font-size="11" fill="{}">{}</text>"#,
+            top + plot_h + 20.0,
+            pal.muted,
+            fmt_num(base_x + span_x * frac)
+        );
+    }
+
+    for (idx, pt) in spec.points.iter().enumerate() {
+        if !pt.x.is_finite() || !pt.y.is_finite() {
+            continue;
+        }
+        let px = left + ((pt.x - base_x) / span_x).clamp(0.0, 1.0) * plot_w;
+        let py = top + plot_h * (1.0 - ((pt.y - base_y) / span_y).clamp(0.0, 1.0));
+        let color = pal.series[idx % pal.series.len()];
+        let _ = writeln!(
+            out,
+            r#"  <circle cx="{px:.1}" cy="{py:.1}" r="6" fill="{color}" fill-opacity="0.88" stroke="{}" stroke-width="1.5"/>"#,
+            pal.bg
+        );
+        if let Some(lbl) = &pt.label {
+            let _ = writeln!(
+                out,
+                r#"  <text x="{px:.1}" y="{:.1}" text-anchor="middle" font-size="11" fill="{}">{}</text>"#,
+                (py - 9.0).max(top + 10.0),
+                pal.text,
+                escape_xml(&truncate_label(lbl, 16))
+            );
+        }
+    }
+
+    if let Some(xl) = &spec.x_label {
+        let _ = writeln!(
+            out,
+            r#"  <text x="{:.1}" y="{:.1}" text-anchor="middle" font-size="12" font-weight="600" fill="{}">{}</text>"#,
+            left + plot_w / 2.0,
+            top + plot_h + 40.0,
+            pal.muted,
+            escape_xml(xl)
+        );
+    }
+    if let Some(yl) = &spec.y_label {
+        let _ = writeln!(
+            out,
+            r#"  <text x="18" y="{:.1}" text-anchor="middle" font-size="12" font-weight="600" fill="{}" transform="rotate(-90 18 {:.1})">{}</text>"#,
+            top + plot_h / 2.0,
+            pal.muted,
+            top + plot_h / 2.0,
+            escape_xml(yl)
         );
     }
 

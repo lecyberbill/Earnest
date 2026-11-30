@@ -168,6 +168,7 @@ impl<'a> ReActEngine<'a> {
                     | "git_status"
                     | "git_diff"
                     | "git_rollback"
+                    | "restore_snapshot"
                     | "verify_tests"
                     | "check_js_syntax"
                     | "create_docx"
@@ -333,6 +334,7 @@ impl<'a> ReActEngine<'a> {
                 let path = args["path"].as_str().or_else(|| args["file_path"].as_str()).unwrap_or("");
                 let target = args["target"].as_str().unwrap_or("");
                 let replacement = args["replacement"].as_str().unwrap_or("");
+                save_file_snapshot(path);
                 match crate::tools::fs::edit_file_tool(path, target, replacement) {
                     Ok(mut res) => {
                         if let Some(check) = post_edit_check(path) {
@@ -347,6 +349,7 @@ impl<'a> ReActEngine<'a> {
             "git_status" => dispatch_git_status(args),
             "git_diff" => dispatch_git_diff(args),
             "git_rollback" => dispatch_git_rollback(args),
+            "restore_snapshot" => dispatch_restore_snapshot(args),
             "verify_tests" => dispatch_verify_tests(args),
             "list_dir" => {
                 let path = args["path"].as_str().unwrap_or(".");
@@ -591,6 +594,8 @@ Quand ta mission est entièrement accomplie et vérifiée sur disque, fournis di
         let mut empty_tool_nudges: usize = 0;
         let mut goal_verifications: usize = 0;
         let mut unverified_code_edit = false;
+        let mut receipt = RunReceipt::default();
+        let mut last_error_sig: Option<(String, String)> = None;
         let mut last_tool_sig = String::new();
         let mut repeat_tool_count: usize = 0;
         let mut loop_detector = loop_detector::LoopDetector::new(
@@ -686,6 +691,12 @@ Quand ta mission est entièrement accomplie et vérifiée sur disque, fournis di
                     continue;
                 }
                 final_answer = chat_res.content;
+                if self.goal_mode && !receipt.is_empty() {
+                    let receipt_md = receipt.format_markdown();
+                    push_live_log("RECEIPT", &receipt.format_compact());
+                    final_answer.push_str("\n\n");
+                    final_answer.push_str(&receipt_md);
+                }
                 push_live_log("ANSWER", &format!("✅ Run {} terminé ({} tokens)", run_id, total_tokens));
                 self.record_trace(&run_id, step_order, "answer", None, &final_answer);
                 on_trace(&run_id, step_order, "answer", None, &final_answer, &active_backend_name);
@@ -743,14 +754,66 @@ Quand ta mission est entièrement accomplie et vérifiée sur disque, fournis di
                     if let Ok(mut c) = cache_mutex.lock() {
                         c.insert(fn_name, &args_key, tool_output.clone(), path_hint);
                     }
-                } else if matches!(fn_name.as_str(), "store_memory" | "create_artifact" | "edit_file" | "git_rollback" | "verify_tests" | "sandbox_exec" | "terminal_exec" | "execute_terminal") {
+                } else if matches!(fn_name.as_str(), "store_memory" | "create_artifact" | "create_pdf" | "create_svg" | "create_docx" | "create_xlsx" | "create_pptx" | "edit_file" | "git_rollback" | "restore_snapshot" | "verify_tests" | "sandbox_exec" | "terminal_exec" | "execute_terminal") {
                     loop_detector.reset_progress();
+                    if !is_tool_error {
+                        if let Some(p) = fn_args["path"].as_str().or_else(|| fn_args["file_path"].as_str()) {
+                            if matches!(fn_name.as_str(), "edit_file" | "create_artifact" | "create_pdf" | "create_svg" | "create_docx" | "create_xlsx" | "create_pptx") {
+                                receipt.record_file(p);
+                            }
+                        }
+                    }
                     if fn_name == "edit_file" && !is_tool_error {
                         unverified_code_edit = true;
+                        if let Ok(v) = serde_json::from_str::<Value>(&raw_output) {
+                            if let Some(ok) = v["auto_check"]["ok"].as_bool() {
+                                let key = fn_args["path"].as_str().unwrap_or("edit").to_string();
+                                let diag = v["auto_check"]["diagnostic"].as_str().unwrap_or("").to_string();
+                                if ok {
+                                    receipt.auto_checks_ok += 1;
+                                    if let Some((err_key, err_diag)) = last_error_sig.take() {
+                                        if err_key == key {
+                                            let mem = MemoryService::new(self.conn);
+                                            let _ = mem.store_memory(
+                                                &self.project_id,
+                                                &format!("fix:{}", key),
+                                                &format!("Erreur résolue sur {} : {}", key, err_diag),
+                                                "episodic",
+                                                Some(&run_id),
+                                            );
+                                        }
+                                    }
+                                } else {
+                                    receipt.auto_checks_failed += 1;
+                                    last_error_sig = Some((key, diag));
+                                }
+                            }
+                        }
                     } else if fn_name == "verify_tests" {
                         if let Ok(v) = serde_json::from_str::<Value>(&raw_output) {
-                            if v["passed"].as_bool() == Some(true) {
+                            let passed = v["passed"].as_bool() == Some(true);
+                            let has_integrity_warn = v["integrity_warning"].as_str().is_some();
+                            if has_integrity_warn {
+                                receipt.integrity_warnings += 1;
+                            }
+                            if passed && !has_integrity_warn {
                                 unverified_code_edit = false;
+                                receipt.verify_tests_passed += 1;
+                                if let Some((err_key, err_diag)) = last_error_sig.take() {
+                                    let mem = MemoryService::new(self.conn);
+                                    let _ = mem.store_memory(
+                                        &self.project_id,
+                                        &format!("test_fix:{}", err_key),
+                                        &format!("Tests réparés ({}) après : {}", err_key, err_diag),
+                                        "episodic",
+                                        Some(&run_id),
+                                    );
+                                }
+                            } else {
+                                receipt.verify_tests_failed += 1;
+                                let cmd = fn_args["command"].as_str().unwrap_or("tests").to_string();
+                                let err_txt = v["stderr"].as_str().unwrap_or("échec tests");
+                                last_error_sig = Some((cmd, context_trimmer::truncate_tool_output(err_txt, 300)));
                             }
                         }
                     }
@@ -1513,6 +1576,37 @@ mod tests {
         assert_eq!(ver_res["status"], "ok");
         assert_eq!(ver_res["passed"], true);
 
+        // Test snapshot & restore sur un fichier non suivi par Git
+        let snap_file = tmp.join("scratch_note.txt");
+        std::fs::write(&snap_file, "version_1").unwrap();
+        let edit_raw = engine.dispatch_tool(
+            "edit_file",
+            &serde_json::json!({
+                "path": snap_file.display().to_string(),
+                "target": "version_1",
+                "replacement": "version_2"
+            }),
+            "run_test",
+        );
+        let edit_res: serde_json::Value = serde_json::from_str(&edit_raw).unwrap();
+        assert_eq!(edit_res["status"], "ok");
+        assert_eq!(std::fs::read_to_string(&snap_file).unwrap(), "version_2");
+
+        let rest_raw = engine.dispatch_tool(
+            "restore_snapshot",
+            &serde_json::json!({ "path": snap_file.display().to_string() }),
+            "run_test",
+        );
+        let rest_res: serde_json::Value = serde_json::from_str(&rest_raw).unwrap();
+        assert_eq!(rest_res["status"], "ok");
+        assert_eq!(std::fs::read_to_string(&snap_file).unwrap(), "version_1");
+
+        // Test diff_integrity_guard sur un diff affaiblissant des assertions
+        let suspicious = "+++ b/tests/foo_test.rs\n-    assert_eq!(a, b);\n+#[ignore]\n";
+        assert!(super::inspect_test_diff_for_weakening(suspicious).is_some());
+        let clean = "+++ b/src/lib.rs\n+    let x = 1;\n";
+        assert!(super::inspect_test_diff_for_weakening(clean).is_none());
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
@@ -1959,7 +2053,8 @@ fn dispatch_verify_tests(args: &Value) -> String {
     if command.is_empty() {
         return serde_json::json!({"status": "error", "error": "champ 'command' requis"}).to_string();
     }
-    let full_cmd = if let Some(dir) = args["workdir"].as_str().map(str::trim).filter(|s| !s.is_empty() && *s != ".") {
+    let workdir = args["workdir"].as_str().map(str::trim).filter(|s| !s.is_empty() && *s != ".");
+    let full_cmd = if let Some(dir) = workdir {
         if tool_guard::path::is_system_sensitive(std::path::Path::new(dir)) {
             return serde_json::json!({"status": "error", "passed": false, "error": "Répertoire système interdit"}).to_string();
         }
@@ -1971,15 +2066,164 @@ fn dispatch_verify_tests(args: &Value) -> String {
         Ok(res) => {
             let exit_code = res["exit_code"].as_i64().unwrap_or(-1);
             let passed = exit_code == 0;
-            serde_json::json!({
+            let mut out = serde_json::json!({
                 "status": "ok",
                 "passed": passed,
                 "exit_code": exit_code,
                 "stdout": res["stdout"],
                 "stderr": res["stderr"],
-            })
-            .to_string()
+            });
+            if passed {
+                if let Some(warn) = diff_integrity_guard(workdir) {
+                    out["integrity_warning"] = Value::String(warn);
+                }
+            }
+            out.to_string()
         }
         Err(e) => serde_json::json!({"status": "error", "passed": false, "error": e}).to_string(),
+    }
+}
+
+#[derive(Default)]
+struct RunReceipt {
+    files_modified: Vec<String>,
+    auto_checks_ok: usize,
+    auto_checks_failed: usize,
+    verify_tests_passed: usize,
+    verify_tests_failed: usize,
+    integrity_warnings: usize,
+}
+
+impl RunReceipt {
+    fn record_file(&mut self, path: &str) {
+        let trimmed = path.trim();
+        if !trimmed.is_empty() && !self.files_modified.iter().any(|f| f == trimmed) {
+            self.files_modified.push(trimmed.to_string());
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.files_modified.is_empty()
+            && self.auto_checks_ok == 0
+            && self.auto_checks_failed == 0
+            && self.verify_tests_passed == 0
+            && self.verify_tests_failed == 0
+    }
+
+    fn format_compact(&self) -> String {
+        format!(
+            "📄 {} fichier(s) | auto_check: {} OK / {} KO | verify_tests: {} OK / {} KO | alertes intégrité: {}",
+            self.files_modified.len(),
+            self.auto_checks_ok,
+            self.auto_checks_failed,
+            self.verify_tests_passed,
+            self.verify_tests_failed,
+            self.integrity_warnings
+        )
+    }
+
+    fn format_markdown(&self) -> String {
+        let files = if self.files_modified.is_empty() {
+            "aucun".to_string()
+        } else {
+            self.files_modified.join(", ")
+        };
+        format!(
+            "---\n### Reçu de preuve déterministe (Harness)\n- **Fichiers touchés** : `{}`\n- **Auto-checks post-édition** : {} OK / {} KO\n- **verify_tests** : {} OK / {} KO\n- **Alertes intégrité tests** : {}",
+            files,
+            self.auto_checks_ok,
+            self.auto_checks_failed,
+            self.verify_tests_passed,
+            self.verify_tests_failed,
+            self.integrity_warnings
+        )
+    }
+}
+
+fn file_snapshots() -> &'static Mutex<std::collections::HashMap<String, Vec<u8>>> {
+    static SNAPSHOTS: OnceLock<Mutex<std::collections::HashMap<String, Vec<u8>>>> = OnceLock::new();
+    SNAPSHOTS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+fn save_file_snapshot(path: &str) {
+    let p = std::path::Path::new(path);
+    if !p.is_file() || tool_guard::path::is_system_sensitive(p) {
+        return;
+    }
+    if let Ok(bytes) = std::fs::read(p) {
+        if bytes.len() <= 2 * 1024 * 1024 {
+            if let Ok(mut map) = file_snapshots().lock() {
+                map.insert(path.to_string(), bytes);
+            }
+        }
+    }
+}
+
+fn dispatch_restore_snapshot(args: &Value) -> String {
+    let path = args["path"].as_str().unwrap_or("").trim();
+    if path.is_empty() {
+        return serde_json::json!({"status": "error", "error": "champ 'path' requis"}).to_string();
+    }
+    if tool_guard::path::is_system_sensitive(std::path::Path::new(path)) {
+        return serde_json::json!({"status": "error", "error": "Chemin système interdit"}).to_string();
+    }
+    let prev = file_snapshots()
+        .lock()
+        .ok()
+        .and_then(|mut m| m.remove(path));
+    let Some(bytes) = prev else {
+        return serde_json::json!({"status": "error", "error": format!("Aucun instantané pré-édition pour '{}'", path)}).to_string();
+    };
+    match std::fs::write(path, &bytes) {
+        Ok(_) => serde_json::json!({"status": "ok", "restored": path, "bytes": bytes.len()}).to_string(),
+        Err(e) => serde_json::json!({"status": "error", "error": e.to_string()}).to_string(),
+    }
+}
+
+fn diff_integrity_guard(workdir: Option<&str>) -> Option<String> {
+    let root = workdir.unwrap_or(".");
+    let out = std::process::Command::new("git")
+        .args(["-C", root, "diff", "--unified=0"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let diff = String::from_utf8_lossy(&out.stdout);
+    inspect_test_diff_for_weakening(&diff)
+}
+
+fn inspect_test_diff_for_weakening(diff: &str) -> Option<String> {
+    let mut in_test_file = false;
+    let mut flags = Vec::new();
+    for line in diff.lines() {
+        if let Some(rest) = line.strip_prefix("+++ b/") {
+            let lower = rest.to_ascii_lowercase();
+            in_test_file = lower.contains("test") || lower.contains("spec");
+            continue;
+        }
+        if !in_test_file {
+            continue;
+        }
+        let trimmed = line.trim();
+        if trimmed.starts_with('-') && !trimmed.starts_with("---") {
+            if trimmed.contains("#[test]") || trimmed.contains("assert") || trimmed.contains("expect(") {
+                flags.push("suppression de test ou d'assertion");
+            }
+        } else if trimmed.starts_with('+') && !trimmed.starts_with("+++") {
+            if trimmed.contains("#[ignore]") || trimmed.contains(".skip(") || trimmed.contains("xit(") {
+                flags.push("désactivation de test (#[ignore] / .skip)");
+            }
+        }
+    }
+    if flags.is_empty() {
+        None
+    } else {
+        flags.sort_unstable();
+        flags.dedup();
+        Some(format!(
+            "ALERTE INTÉGRITÉ : modification suspecte dans un fichier de test ({}). Vérifie que les tests n'ont pas été affaiblis.",
+            flags.join(", ")
+        ))
     }
 }

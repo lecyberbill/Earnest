@@ -307,6 +307,20 @@ pub fn get_primitive_tools_schemas() -> Vec<Value> {
         serde_json::json!({
             "type": "function",
             "function": {
+                "name": "restore_snapshot",
+                "description": "Restaure un fichier à son état d'avant le dernier edit_file de ce run (fonctionne même sur les fichiers non suivis par Git).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Chemin du fichier à restaurer" }
+                    },
+                    "required": ["path"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
                 "name": "verify_tests",
                 "description": "Exécute une commande de test ou de vérification (ex: 'cargo test', 'pytest', 'npm test') et renvoie un verdict structuré passed=true/false.",
                 "parameters": {

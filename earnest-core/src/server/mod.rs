@@ -442,6 +442,50 @@ fn handle_request(mut req: tiny_http::Request) {
             return;
         }
 
+        if path == "/api/artifacts/raw" {
+            let file_path = query.get("path").map(|s| s.as_str()).unwrap_or("");
+            let p = Path::new(file_path);
+            if !p.is_file() {
+                let resp = Response::from_string(serde_json::json!({"error": "Fichier introuvable"}).to_string())
+                    .with_status_code(404)
+                    .with_header(json_header)
+                    .with_header(cors_header);
+                req.respond(resp).ok();
+                return;
+            }
+            match fs::read(p) {
+                Ok(bytes) => {
+                    let lower = file_path.to_ascii_lowercase();
+                    let mime = if lower.ends_with(".pdf") {
+                        "application/pdf"
+                    } else if lower.ends_with(".svg") {
+                        "image/svg+xml"
+                    } else if lower.ends_with(".png") {
+                        "image/png"
+                    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+                        "image/jpeg"
+                    } else {
+                        "application/octet-stream"
+                    };
+                    let ct_header = Header::from_bytes(&b"Content-Type"[..], mime.as_bytes()).unwrap();
+                    let len = bytes.len();
+                    let resp = Response::empty(200)
+                        .with_data(Cursor::new(bytes), Some(len))
+                        .with_header(ct_header)
+                        .with_header(cors_header);
+                    req.respond(resp).ok();
+                }
+                Err(e) => {
+                    let resp = Response::from_string(serde_json::json!({"error": e.to_string()}).to_string())
+                        .with_status_code(500)
+                        .with_header(json_header)
+                        .with_header(cors_header);
+                    req.respond(resp).ok();
+                }
+            }
+            return;
+        }
+
         if path == "/api/artifacts/content" {
             let file_path = query.get("path").map(|s| s.as_str()).unwrap_or("");
             let p = Path::new(file_path);

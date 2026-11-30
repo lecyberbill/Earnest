@@ -219,6 +219,13 @@ export class ArtifactsView extends HTMLElement {
         btnDelete.style.display = 'inline-block';
 
         const preview = this.querySelector('#preview-content');
+        const ext = (art.name.split('.').pop() || '').toLowerCase();
+        if (['pdf', 'docx', 'xlsx', 'pptx'].includes(ext)) {
+            btnEdit.style.display = 'none';
+            this.selectedContent = '';
+            this.renderPreviewOrEditor();
+            return;
+        }
         preview.innerHTML = '<div style="color: var(--text-muted);">Lecture du fichier...</div>';
 
         try {
@@ -268,7 +275,15 @@ export class ArtifactsView extends HTMLElement {
             `;
             const frame = preview.querySelector('#artifact-html-frame');
             if (frame) frame.srcdoc = textContent;
-        } else if (['pdf', 'docx', 'xlsx', 'pptx'].includes(ext)) {
+        } else if (ext === 'pdf') {
+            const rawUrl = `/api/artifacts/raw?path=${encodeURIComponent(art.path)}`;
+            preview.innerHTML = `
+                <div style="margin-bottom: 0.5rem; display: flex; gap: 0.5rem; align-items: center;">
+                    <span class="badge badge-emerald">Aperçu PDF Natif</span>
+                </div>
+                <iframe src="${rawUrl}" style="width: 100%; height: 85%; border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); background: #1e293b;"></iframe>
+            `;
+        } else if (['docx', 'xlsx', 'pptx'].includes(ext)) {
             preview.innerHTML = `
                 <div style="padding: 2rem; text-align: center; border: 1px dashed var(--border-subtle); border-radius: var(--radius-sm); margin-top: 2rem;">
                     <div class="badge badge-emerald" style="margin-bottom: 0.75rem;">Document ${ext.toUpperCase()}</div>

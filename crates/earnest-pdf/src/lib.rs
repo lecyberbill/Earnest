@@ -67,13 +67,47 @@ pub struct PdfSpec {
     pub sections: Vec<PdfSection>,
 }
 
+/// Image JPEG embarquee dans le document PDF (zéro dépendance via `/DCTDecode`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PdfImage {
+    /// Octets bruts d'un fichier JPEG valide.
+    pub data: Vec<u8>,
+    /// Legende optionnelle affichee sous l'image.
+    pub caption: Option<String>,
+    /// Largeur maximale en points (defaut : largeur utile de la page A4).
+    pub max_width_pt: Option<f32>,
+}
+
+/// Options avancees de generation PDF.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PdfOptions {
+    /// Genere une table des matieres automatique en debut de document.
+    pub include_toc: bool,
+    /// Images JPEG a embarquer en fin de document.
+    pub images: Vec<PdfImage>,
+}
+
 /// Genere un fichier PDF 1.4 a l'emplacement `path`.
 ///
 /// Retourne le nombre d'octets ecrits, ou un message d'erreur lisible
 /// (composition, serialisation ou ecriture disque).
 pub fn create_pdf(path: &std::path::Path, spec: &PdfSpec) -> Result<u64, String> {
-    let pages = layout::compose(spec);
-    let bytes = writer::render(&pages, spec);
+    create_pdf_with_options(path, spec, &PdfOptions::default())
+}
+
+/// Genere un fichier PDF 1.4 a l'emplacement `path` avec options (TOC, images JPEG).
+pub fn create_pdf_with_options(
+    path: &std::path::Path,
+    spec: &PdfSpec,
+    options: &PdfOptions,
+) -> Result<u64, String> {
+    let (pages, images) = layout::compose_with_options(spec, options);
+    let bytes = writer::render(&pages, spec, &images);
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
     std::fs::write(path, &bytes)
         .map_err(|err| format!("ecriture impossible de {} : {err}", path.display()))?;
     Ok(bytes.len() as u64)

@@ -158,3 +158,65 @@ fn table_has_borders_header_color_and_alternating_rows() {
         "le flux de page doit rester dans son objet dedie"
     );
 }
+
+#[test]
+fn links_toc_jpeg_and_unicode_fallbacks_work_with_valid_xref() {
+    use earnest_pdf::{create_pdf_with_options, PdfImage, PdfOptions};
+
+    // En-tete JPEG minimal valide (SOI + SOF0 16x12 RGB + EOI) pour tester /DCTDecode.
+    let minimal_jpeg = vec![
+        0xFF, 0xD8, // SOI
+        0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x0C, 0x00, 0x10, 0x03, 0x01, 0x11, 0x00, // SOF0 16x12, 3 comp
+        0xFF, 0xD9, // EOI
+    ];
+
+    let spec = PdfSpec {
+        title: "Document Avance".to_string(),
+        subtitle: Some("Liens, TOC, JPEG et symboles".to_string()),
+        author: Some("Earnest".to_string()),
+        sections: vec![
+            PdfSection {
+                heading: Some("Introduction".to_string()),
+                level: 1,
+                paragraphs: vec![
+                    "Flux LLM \u{2192} Core \u{2713} (couverture \u{2265} 90 %).".to_string(),
+                    "Voir https://github.com/lecyberbill/Earnest pour les details.".to_string(),
+                ],
+                bullets: vec![],
+                table: None,
+            },
+            PdfSection {
+                heading: Some("Conclusion".to_string()),
+                level: 1,
+                paragraphs: vec!["Fin du rapport.".to_string()],
+                bullets: vec![],
+                table: None,
+            },
+        ],
+    };
+
+    let options = PdfOptions {
+        include_toc: true,
+        images: vec![PdfImage {
+            data: minimal_jpeg,
+            caption: Some("Schema JPEG test".to_string()),
+            max_width_pt: Some(200.0),
+        }],
+    };
+
+    let path = std::env::temp_dir().join("earnest_pdf_advanced_test.pdf");
+    let size = create_pdf_with_options(&path, &spec, &options).expect("generation avancee");
+    assert!(size > 500);
+    let bytes = std::fs::read(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+
+    assert!(contains(&bytes, b"/Subtype /Link"));
+    assert!(contains(&bytes, b"https://github.com/lecyberbill/Earnest"));
+    assert!(contains(&bytes, b"Table des mati"));
+    assert!(contains(&bytes, b"/Filter /DCTDecode"));
+    assert!(contains(&bytes, b"/Width 16 /Height 12"));
+    assert!(contains(&bytes, b"/Im0 Do"));
+    assert!(contains(&bytes, b"->"));
+    assert!(contains(&bytes, b"[v]"));
+    assert!(contains(&bytes, b">="));
+}

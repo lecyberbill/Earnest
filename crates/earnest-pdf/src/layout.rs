@@ -1,7 +1,7 @@
 //! Moteur de composition A4 (595 x 842 pt) : word-wrap, pagination, tableaux.
 
 use crate::fonts::{self, Font};
-use crate::{PdfSection, PdfSpec, PdfTable};
+use crate::{PdfImage, PdfOptions, PdfSection, PdfSpec, PdfTable};
 
 pub(crate) const PAGE_W: f32 = 595.0;
 pub(crate) const PAGE_H: f32 = 842.0;
@@ -68,6 +68,28 @@ pub(crate) enum Op {
         y2: f32,
         rgb: (f32, f32, f32),
     },
+    Image {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        index: usize,
+    },
+}
+
+pub(crate) struct LinkRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub uri: String,
+}
+
+pub(crate) struct JpegInfo {
+    pub width: u32,
+    pub height: u32,
+    pub components: u8,
+    pub data: Vec<u8>,
 }
 
 pub(crate) struct TextOp {
@@ -81,11 +103,15 @@ pub(crate) struct TextOp {
 
 pub(crate) struct Page {
     pub ops: Vec<Op>,
+    pub links: Vec<LinkRect>,
 }
 
 impl Page {
-    fn new() -> Self {
-        Self { ops: Vec::new() }
+    pub(crate) fn new() -> Self {
+        Self {
+            ops: Vec::new(),
+            links: Vec::new(),
+        }
     }
 
     fn push(&mut self, op: Op) {
@@ -93,8 +119,63 @@ impl Page {
     }
 }
 
-/// Compose le document complet puis ajoute les pieds de page numerotes.
-pub(crate) fn compose(spec: &PdfSpec) -> Vec<Page> {
+/// Compose le document complet avec options (table des matieres, images JPEG).
+pub(crate) fn compose_with_options(spec: &PdfSpec, options: &PdfOptions) -> (Vec<Page>, Vec<JpegInfo>) {
+    let jpegs: Vec<JpegInfo> = options
+        .images
+        .iter()
+        .filter_map(|img| parse_jpeg_info(img).map(|info| (info, img)))
+        .map(|(info, _)| info)
+        .collect();
+
+    let has_headings = spec.sections.iter().any(|s| s.heading.is_some());
+    if options.include_toc && has_headings {
+        // Passe 1 : reperer la page de chaque titre sans TOC.
+        let (_, toc_entries_raw) = compose_pass(spec, &[], &options.images, &jpegs);
+        // Estimer le nombre de pages occupees par la TOC.
+        let mut toc_section = build_toc_section(&toc_entries_raw, 0);
+        let (toc_pages_only, _) = compose_pass(
+            &PdfSpec {
+                title: spec.title.clone(),
+                subtitle: spec.subtitle.clone(),
+                author: spec.author.clone(),
+                sections: vec![toc_section.clone()],
+            },
+            &[],
+            &[],
+            &[],
+        );
+        let shift = toc_pages_only.len().saturating_sub(1).max(1);
+        toc_section = build_toc_section(&toc_entries_raw, shift);
+        let (pages, _) = compose_pass(spec, &[toc_section], &options.images, &jpegs);
+        return (pages, jpegs);
+    }
+
+    let (pages, _) = compose_pass(spec, &[], &options.images, &jpegs);
+    (pages, jpegs)
+}
+
+fn build_toc_section(entries: &[(String, usize)], page_shift: usize) -> PdfSection {
+    let bullets = entries
+        .iter()
+        .enumerate()
+        .map(|(idx, (h, p))| format!("{}. {} — p. {}", idx + 1, h, p + page_shift))
+        .collect();
+    PdfSection {
+        heading: Some("Table des matières".to_string()),
+        level: 1,
+        paragraphs: Vec::new(),
+        bullets,
+        table: None,
+    }
+}
+
+fn compose_pass(
+    spec: &PdfSpec,
+    prefix_sections: &[PdfSection],
+    raw_images: &[PdfImage],
+    jpegs: &[JpegInfo],
+) -> (Vec<Page>, Vec<(String, usize)>) {
     let mut composer = Composer::new();
     composer.title(&spec.title);
     if let Some(subtitle) = spec.subtitle.as_deref() {
@@ -104,15 +185,29 @@ pub(crate) fn compose(spec: &PdfSpec) -> Vec<Page> {
         composer.meta_line(&format!("Auteur : {author}"));
     }
     composer.rule();
-    for section in &spec.sections {
-        composer.section(section);
+    for section in prefix_sections {
+        composer.section(section, false);
     }
-    composer.finish()
+    for section in &spec.sections {
+        composer.section(section, true);
+    }
+    let mut img_idx = 0usize;
+    for raw in raw_images {
+        if let Some(info) = jpegs.get(img_idx) {
+            if parse_jpeg_info(raw).is_some() {
+                composer.image(img_idx, info, raw);
+                img_idx += 1;
+            }
+        }
+    }
+    let toc = std::mem::take(&mut composer.toc_entries);
+    (composer.finish(), toc)
 }
 
 struct Composer {
     pages: Vec<Page>,
     y: f32,
+    toc_entries: Vec<(String, usize)>,
 }
 
 impl Composer {
@@ -120,6 +215,7 @@ impl Composer {
         Self {
             pages: vec![Page::new()],
             y: PAGE_H - MARGIN_TOP,
+            toc_entries: Vec::new(),
         }
     }
 
@@ -158,6 +254,17 @@ impl Composer {
             rgb,
             literal,
         }));
+        for (start, uri) in extract_urls(value) {
+            let prefix_w = fonts::text_width(&value[..start], font, size);
+            let uri_w = fonts::text_width(&uri, font, size);
+            self.page_mut().links.push(LinkRect {
+                x: x + prefix_w,
+                y: y - 2.0,
+                w: uri_w,
+                h: size + 4.0,
+                uri,
+            });
+        }
     }
 
     fn title(&mut self, value: &str) {
@@ -202,9 +309,9 @@ impl Composer {
         self.y -= 10.0;
     }
 
-    fn section(&mut self, section: &PdfSection) {
+    fn section(&mut self, section: &PdfSection, record_toc: bool) {
         if let Some(heading) = section.heading.as_deref() {
-            self.heading(heading, section.level);
+            self.heading(heading, section.level, record_toc);
         }
         for paragraph in &section.paragraphs {
             self.paragraph(paragraph);
@@ -217,7 +324,42 @@ impl Composer {
         }
     }
 
-    fn heading(&mut self, value: &str, level: u8) {
+    fn image(&mut self, index: usize, info: &JpegInfo, raw: &PdfImage) {
+        if info.width == 0 || info.height == 0 {
+            return;
+        }
+        let max_w = raw.max_width_pt.unwrap_or(CONTENT_W).clamp(32.0, CONTENT_W);
+        let aspect = info.height as f32 / info.width as f32;
+        let mut w = max_w;
+        let mut h = w * aspect;
+        let max_h = PAGE_H - MARGIN_TOP - MARGIN_BOTTOM - 28.0;
+        if h > max_h {
+            h = max_h;
+            w = h / aspect;
+        }
+        let caption_h = if raw.caption.is_some() { 18.0 } else { 0.0 };
+        self.ensure(h + caption_h + 12.0);
+        let img_y = self.y - h;
+        self.page_mut().push(Op::Image {
+            x: MARGIN_LEFT,
+            y: img_y,
+            w,
+            h,
+            index,
+        });
+        self.y = img_y - 6.0;
+        if let Some(cap) = raw.caption.as_deref() {
+            for line in wrap(cap, Font::Oblique, META_SIZE, CONTENT_W) {
+                self.ensure(META_LEADING);
+                let baseline = self.y - META_SIZE;
+                self.text(MARGIN_LEFT, baseline, Font::Oblique, META_SIZE, MUTED, &line);
+                self.y -= META_LEADING;
+            }
+        }
+        self.y -= 6.0;
+    }
+
+    fn heading(&mut self, value: &str, level: u8, record_toc: bool) {
         let (size, leading) = match level {
             0 => (16.0, 21.0),
             1 => (13.5, 18.0),
@@ -225,8 +367,14 @@ impl Composer {
             _ => (11.0, 15.0),
         };
         self.y -= 10.0;
+        let mut recorded = false;
         for line in wrap(value, Font::Bold, size, CONTENT_W) {
             self.ensure(leading);
+            if record_toc && !recorded {
+                self.toc_entries
+                    .push((value.to_string(), self.pages.len().max(1)));
+                recorded = true;
+            }
             let baseline = self.y - size;
             self.text(MARGIN_LEFT, baseline, Font::Bold, size, INK, &line);
             self.y -= leading;
@@ -463,4 +611,81 @@ fn wrap(text: &str, font: Font, size: f32, max_w: f32) -> Vec<String> {
         lines.push(String::new());
     }
     lines
+}
+
+fn extract_urls(text: &str) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while pos < text.len() {
+        let rest = &text[pos..];
+        let next = rest
+            .find("https://")
+            .into_iter()
+            .chain(rest.find("http://"))
+            .min();
+        let Some(rel) = next else { break };
+        let start = pos + rel;
+        let tail = &text[start..];
+        let end_rel = tail
+            .find(|c: char| c.is_whitespace())
+            .unwrap_or(tail.len());
+        let raw = &tail[..end_rel];
+        let trimmed = raw.trim_end_matches(['.', ',', ')', ']', ';', ':']);
+        if trimmed.len() > 8 {
+            out.push((start, trimmed.to_string()));
+        }
+        pos = start + end_rel.max(1);
+    }
+    out
+}
+
+fn parse_jpeg_info(img: &PdfImage) -> Option<JpegInfo> {
+    let data = &img.data;
+    if data.len() < 4 || data[0] != 0xFF || data[1] != 0xD8 {
+        return None;
+    }
+    let mut i = 2usize;
+    while i + 3 < data.len() {
+        if data[i] != 0xFF {
+            i += 1;
+            continue;
+        }
+        while i < data.len() && data[i] == 0xFF {
+            i += 1;
+        }
+        if i >= data.len() {
+            break;
+        }
+        let marker = data[i];
+        i += 1;
+        if marker == 0xD9 || marker == 0xDA {
+            break;
+        }
+        if (0xD0..=0xD7).contains(&marker) || marker == 0x01 {
+            continue;
+        }
+        if i + 1 >= data.len() {
+            break;
+        }
+        let seg_len = usize::from(u16::from_be_bytes([data[i], data[i + 1]]));
+        if seg_len < 2 || i + seg_len > data.len() {
+            break;
+        }
+        if matches!(marker, 0xC0..=0xC3) && seg_len >= 8 {
+            let height = u32::from(u16::from_be_bytes([data[i + 3], data[i + 4]]));
+            let width = u32::from(u16::from_be_bytes([data[i + 5], data[i + 6]]));
+            let components = data[i + 7];
+            if width > 0 && height > 0 && (components == 1 || components == 3) {
+                return Some(JpegInfo {
+                    width,
+                    height,
+                    components,
+                    data: data.clone(),
+                });
+            }
+            return None;
+        }
+        i += seg_len;
+    }
+    None
 }

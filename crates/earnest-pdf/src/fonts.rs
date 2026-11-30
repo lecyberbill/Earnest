@@ -121,18 +121,48 @@ pub(crate) fn to_winansi(c: char) -> u8 {
     }
 }
 
+/// Remplacement ASCII propre pour les symboles courants hors WinAnsiEncoding.
+fn unicode_fallback(c: char) -> Option<&'static str> {
+    match c {
+        '\u{2192}' => Some("->"),
+        '\u{2190}' => Some("<-"),
+        '\u{2194}' => Some("<->"),
+        '\u{2191}' => Some("^"),
+        '\u{2193}' => Some("v"),
+        '\u{2265}' => Some(">="),
+        '\u{2264}' => Some("<="),
+        '\u{2260}' => Some("!="),
+        '\u{2248}' => Some("~="),
+        '\u{2212}' => Some("-"),
+        '\u{2713}' | '\u{2714}' => Some("[v]"),
+        '\u{2717}' | '\u{2718}' => Some("[x]"),
+        '\u{2605}' => Some("*"),
+        '\u{00A0}' | '\u{202F}' | '\u{2009}' => Some(" "),
+        _ => None,
+    }
+}
+
+fn push_pdf_byte(out: &mut Vec<u8>, byte: u8) {
+    match byte {
+        b'(' | b')' | b'\\' => {
+            out.push(b'\\');
+            out.push(byte);
+        }
+        0x00..=0x1F | 0x7F => out.push(b' '),
+        _ => out.push(byte),
+    }
+}
+
 /// Encode une chaine en litteral PDF : octets WinAnsi + echappement de `(` `)` `\`.
 pub(crate) fn to_pdf_literal(text: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(text.len());
     for c in text.chars() {
-        let byte = to_winansi(c);
-        match byte {
-            b'(' | b')' | b'\\' => {
-                out.push(b'\\');
-                out.push(byte);
+        if let Some(fb) = unicode_fallback(c) {
+            for b in fb.bytes() {
+                push_pdf_byte(&mut out, b);
             }
-            0x00..=0x1F | 0x7F => out.push(b' '),
-            _ => out.push(byte),
+        } else {
+            push_pdf_byte(&mut out, to_winansi(c));
         }
     }
     out
@@ -143,7 +173,13 @@ pub(crate) fn text_width(text: &str, font: Font, size: f32) -> f32 {
     let widths = font.widths();
     let mut total: u32 = 0;
     for c in text.chars() {
-        total += u32::from(widths[usize::from(to_winansi(c))]);
+        if let Some(fb) = unicode_fallback(c) {
+            for b in fb.bytes() {
+                total += u32::from(widths[usize::from(b)]);
+            }
+        } else {
+            total += u32::from(widths[usize::from(to_winansi(c))]);
+        }
     }
     total as f32 * size / 1000.0
 }

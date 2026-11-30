@@ -210,10 +210,16 @@ impl<'a> ReActEngine<'a> {
                     let _ = std::fs::create_dir_all(parent);
                 }
                 match parse_pdf_spec(args) {
-                    Ok(spec) => match earnest_pdf::create_pdf(&out_path, &spec) {
-                        Ok(bytes) => serde_json::json!({"status": "ok", "path": out_path.display().to_string(), "bytes": bytes}).to_string(),
-                        Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
-                    },
+                    Ok(spec) => {
+                        let options = earnest_pdf::PdfOptions {
+                            include_toc: args["include_toc"].as_bool().unwrap_or(false),
+                            images: Vec::new(),
+                        };
+                        match earnest_pdf::create_pdf_with_options(&out_path, &spec, &options) {
+                            Ok(bytes) => serde_json::json!({"status": "ok", "path": out_path.display().to_string(), "bytes": bytes}).to_string(),
+                            Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                        }
+                    }
                     Err(e) => serde_json::json!({"status": "error", "error": format!("Paramètres PdfSpec invalides: {}", e)}).to_string(),
                 }
             }

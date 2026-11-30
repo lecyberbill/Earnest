@@ -305,6 +305,7 @@ pub fn get_primitive_tools_schemas() -> Vec<Value> {
                         "title": { "type": "string", "description": "Titre principal du document" },
                         "subtitle": { "type": "string", "description": "Sous-titre optionnel" },
                         "author": { "type": "string", "description": "Auteur optionnel" },
+                        "include_toc": { "type": "boolean", "description": "Si true, ajoute une table des matières automatique en début de document" },
                         "sections": {
                             "type": "array",
                             "description": "Liste de sections : { heading, level (0|1|2|3), paragraphs: [...], bullets: [...], table: { headers: [...], rows: [[...]] } }",
@@ -327,6 +328,7 @@ pub fn get_primitive_tools_schemas() -> Vec<Value> {
                         "title": { "type": "string", "description": "Titre principal du document" },
                         "subtitle": { "type": "string", "description": "Sous-titre optionnel" },
                         "author": { "type": "string", "description": "Auteur optionnel" },
+                        "include_toc": { "type": "boolean", "description": "Si true, ajoute une table des matières automatique en début de document" },
                         "sections": {
                             "type": "array",
                             "description": "Liste de sections : { heading, level (1|2), paragraphs: [...], bullets: [...], table: { headers: [...], rows: [[...]] } }",

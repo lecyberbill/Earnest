@@ -70,5 +70,6 @@
   - Endpoint binaire `/api/artifacts/raw` + aperçu PDF `<iframe>` et aperçu vectoriel `.svg` dans `ui/js/components/artifacts-view.js`.
 - **Gouvernance `earnest-ide`, `earnest-bcpe` & `earnest-wf-engine`** :
   - `earnest_gov_mcp` (6 outils MCP) + correctif `merge_to_workspace` ignorant `.ide/`.
+  - **Hooks & Commandes Slash programmables (`earnest-ide`)** : `.ide/hooks.json` (`pre_run`, `post_write_code`, `on_run_complete`) et `.ide/commands.json` (`/mafonction`, `/commands`, `/help`, modes `prompt` et `shell` 0-token), pilotables par le modèle via `register_hook`, `list_hooks`, `remove_hook`, `register_slash_command`, `list_slash_commands`, `remove_slash_command`.
   - `earnest-bcpe` (11 outils MCP `kb_*`, `kb.db`, versioning optimiste & `kb_stats`).
   - `earnest-wf-engine` (moteur WFL : `wfl_get_grammar`, `wfl_validate`, `wfl_save_draft`, `wfl_seal`, `wfl_run`, `wfl_inspect_run`, `wfl_list_workflows`, `wfl_set_enabled`, `wfl_set_folder`, `wfl_set_cron`, `wfl_list_runs`).

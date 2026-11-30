@@ -850,6 +850,12 @@ impl<'a> ReActEngine<'a> {
             "read_file" | "grep_search" | "list_files" => {
                 (Self::exec_readonly_tool(&self.workspace_root, name, args, policy), None)
             }
+            "register_hook" => (self.tool_register_hook(args), None),
+            "list_hooks" => (self.tool_list_hooks(), None),
+            "remove_hook" => (self.tool_remove_hook(args), None),
+            "register_slash_command" => (self.tool_register_slash_command(args), None),
+            "list_slash_commands" => (self.tool_list_slash_commands(), None),
+            "remove_slash_command" => (self.tool_remove_slash_command(args), None),
             "edit_file" => {
                 if policy.mode == GovernanceMode::Architecture {
                     return (serde_json::json!({
@@ -1256,7 +1262,7 @@ impl<'a> ReActEngine<'a> {
             // Mode 3 (Architecture / Spec-First) : STRICTEMENT AUCUN write_file / edit_file / terminal_exec
             // Contrainte 2 : kb_search et consultation autorisés
             GovernanceMode::Architecture => {
-                let allowed_std = ["read_file", "list_files", "grep_search", "workspace_map", "web_search", "web_fetch", "ask_user_question", "store_memory", "recall_memory", "recall_recent_runs", "kb_list_products", "kb_search"];
+                let allowed_std = ["read_file", "list_files", "grep_search", "workspace_map", "web_search", "web_fetch", "ask_user_question", "store_memory", "recall_memory", "recall_recent_runs", "kb_list_products", "kb_search", "list_hooks", "list_slash_commands", "register_hook", "register_slash_command"];
                 let allowed_gov = ["add_invariant", "submit_invariants", "request_architecture_review", "symbol_search"];
 
                 let mut tools: Vec<Value> = std_tools.into_iter()
@@ -1273,7 +1279,7 @@ impl<'a> ReActEngine<'a> {
 
             // Mode 2 (Contraint / Invariants & Shadow Sandbox)
             GovernanceMode::Constrained => {
-                let allowed_std = ["read_file", "list_files", "grep_search", "workspace_map", "web_search", "web_fetch", "ask_user_question", "store_memory", "recall_memory", "recall_recent_runs", "kb_list_products", "kb_search", "kb_propose"];
+                let allowed_std = ["read_file", "list_files", "grep_search", "workspace_map", "web_search", "web_fetch", "ask_user_question", "store_memory", "recall_memory", "recall_recent_runs", "kb_list_products", "kb_search", "kb_propose", "register_hook", "list_hooks", "remove_hook", "register_slash_command", "list_slash_commands", "remove_slash_command"];
                 let allowed_gov = ["write_code", "shadow_check", "shadow_copy", "shadow_validate_and_merge", "query_invariants", "request_contract_mutation", "report_checkpoint_status", "symbol_search"];
 
                 let mut tools: Vec<Value> = std_tools.into_iter()
@@ -1327,11 +1333,62 @@ impl<'a> ReActEngine<'a> {
             });
         }
 
+        let trimmed_prompt = prompt.trim();
+        if trimmed_prompt == "/commands" || trimmed_prompt == "/help" {
+            return Ok(ReActResult {
+                run_id: uuid::Uuid::new_v4().to_string(),
+                status: "success".to_string(),
+                answer: self.format_slash_commands_help(),
+                steps_count: 0,
+                total_tokens: 0,
+                duration_ms: 0,
+            });
+        }
+
+        let expanded_slash_prompt: Option<String>;
+        if let Some(rest) = trimmed_prompt.strip_prefix('/') {
+            let mut parts = rest.splitn(2, char::is_whitespace);
+            let cmd_name = parts.next().unwrap_or("").trim();
+            let cmd_args = parts.next().unwrap_or("").trim();
+            match self.try_dispatch_custom_slash(cmd_name, cmd_args) {
+                Some(Ok(SlashDispatch::DirectAnswer(ans))) => {
+                    return Ok(ReActResult {
+                        run_id: uuid::Uuid::new_v4().to_string(),
+                        status: "success".to_string(),
+                        answer: ans,
+                        steps_count: 0,
+                        total_tokens: 0,
+                        duration_ms: 0,
+                    });
+                }
+                Some(Ok(SlashDispatch::ExpandedPrompt(expanded))) => {
+                    expanded_slash_prompt = Some(expanded);
+                }
+                Some(Err(e)) => {
+                    return Ok(ReActResult {
+                        run_id: uuid::Uuid::new_v4().to_string(),
+                        status: "error".to_string(),
+                        answer: format!("❌ Erreur commande `/{}` : {}", cmd_name, e),
+                        steps_count: 0,
+                        total_tokens: 0,
+                        duration_ms: 0,
+                    });
+                }
+                None => {
+                    expanded_slash_prompt = None;
+                }
+            }
+        } else {
+            expanded_slash_prompt = None;
+        }
+        let prompt: &str = expanded_slash_prompt.as_deref().unwrap_or(prompt);
+
         CANCEL_RUN.store(false, Ordering::SeqCst);
         crate::llm::client::CANCEL_LLM.store(false, Ordering::SeqCst);
         let start = Instant::now();
         let run_id = format!("run_{}", &uuid::Uuid::new_v4().to_string().replace('-', "")[..12]);
         push_live_log("INFO", &format!("🚀 Run {} démarré (projet={})", run_id, self.project_id));
+        self.run_ide_hooks("pre_run");
         self.create_checkpoint(&run_id);
 
         // Charger ou initialiser la politique du projet (avec garde-fou Contrainte 4)
@@ -1873,19 +1930,272 @@ impl<'a> ReActEngine<'a> {
         let Some(cmds) = val[event].as_array() else { return };
         for cmd_val in cmds {
             let Some(cmd) = cmd_val.as_str() else { continue };
+            push_live_log("HOOK", &format!("🪝 [{}] {}", event, cmd));
             println!("  🪝 [HOOK {}] {}", event, cmd);
             let status = if cfg!(target_os = "windows") {
-                crate::hidden_command("cmd").args(["/C", cmd]).current_dir(&self.workspace_root).status()
+                crate::hidden_command("powershell")
+                    .args(["-NoProfile", "-Command", cmd])
+                    .current_dir(&self.workspace_root)
+                    .status()
             } else {
                 crate::hidden_command("sh").args(["-c", cmd]).current_dir(&self.workspace_root).status()
             };
             if let Ok(s) = status {
                 if !s.success() {
+                    push_live_log("WARN", &format!("⚠️ [HOOK {}] '{}' exited with {}", event, cmd, s));
                     println!("  ⚠️ [HOOK {}] '{}' exited with {}", event, cmd, s);
                 }
             }
         }
     }
+
+    fn is_safe_hook_or_shell(cmd: &str) -> Result<(), String> {
+        let lower = cmd.to_ascii_lowercase();
+        if lower.contains("rm -rf /")
+            || lower.contains("format c:")
+            || lower.contains("del /s /q c:\\")
+            || lower.contains("shutdown ")
+        {
+            return Err("Commande dangereuse refusée par sécurité.".to_string());
+        }
+        Ok(())
+    }
+
+    fn load_json_map(path: &Path) -> serde_json::Map<String, Value> {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default()
+    }
+
+    fn save_json_map(path: &Path, map: &serde_json::Map<String, Value>) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let body = serde_json::to_string_pretty(&Value::Object(map.clone()))
+            .map_err(|e| e.to_string())?;
+        std::fs::write(path, body).map_err(|e| e.to_string())
+    }
+
+    fn tool_register_hook(&self, args: &Value) -> String {
+        let event = args["event"].as_str().unwrap_or("").trim();
+        let command = args["command"].as_str().unwrap_or("").trim();
+        if !matches!(event, "pre_run" | "post_write_code" | "on_run_complete") {
+            return serde_json::json!({
+                "status": "error",
+                "error": "event invalide (attendu: pre_run, post_write_code, on_run_complete)"
+            }).to_string();
+        }
+        if command.is_empty() {
+            return serde_json::json!({"status": "error", "error": "champ 'command' requis"}).to_string();
+        }
+        if let Err(e) = Self::is_safe_hook_or_shell(command) {
+            return serde_json::json!({"status": "error", "error": e}).to_string();
+        }
+        let path = self.workspace_root.join(".ide/hooks.json");
+        let mut map = Self::load_json_map(&path);
+        let mut arr = map
+            .get(event)
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        if !arr.iter().any(|v| v.as_str() == Some(command)) {
+            arr.push(Value::String(command.to_string()));
+        }
+        map.insert(event.to_string(), Value::Array(arr));
+        match Self::save_json_map(&path, &map) {
+            Ok(_) => serde_json::json!({
+                "status": "ok",
+                "event": event,
+                "command": command,
+                "hooks_file": ".ide/hooks.json"
+            }).to_string(),
+            Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+        }
+    }
+
+    fn tool_list_hooks(&self) -> String {
+        let path = self.workspace_root.join(".ide/hooks.json");
+        let map = Self::load_json_map(&path);
+        serde_json::json!({
+            "status": "ok",
+            "hooks": Value::Object(map)
+        }).to_string()
+    }
+
+    fn tool_remove_hook(&self, args: &Value) -> String {
+        let event = args["event"].as_str().unwrap_or("").trim();
+        let command = args["command"].as_str().unwrap_or("").trim();
+        let path = self.workspace_root.join(".ide/hooks.json");
+        let mut map = Self::load_json_map(&path);
+        let mut removed = false;
+        if let Some(arr) = map.get_mut(event).and_then(|v| v.as_array_mut()) {
+            let before = arr.len();
+            arr.retain(|v| v.as_str() != Some(command));
+            removed = arr.len() != before;
+        }
+        match Self::save_json_map(&path, &map) {
+            Ok(_) => serde_json::json!({"status": "ok", "removed": removed}).to_string(),
+            Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+        }
+    }
+
+    fn normalize_slash_name(raw: &str) -> Result<String, String> {
+        let name = raw.trim().trim_start_matches('/').to_ascii_lowercase();
+        if name.is_empty()
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err("Nom invalide : utilisez uniquement lettres, chiffres, '-' ou '_'.".to_string());
+        }
+        if matches!(name.as_str(), "recall" | "commands" | "help") {
+            return Err(format!("'/{}' est une commande intégrée réservée.", name));
+        }
+        Ok(name)
+    }
+
+    fn tool_register_slash_command(&self, args: &Value) -> String {
+        let name = match Self::normalize_slash_name(args["name"].as_str().unwrap_or("")) {
+            Ok(n) => n,
+            Err(e) => return serde_json::json!({"status": "error", "error": e}).to_string(),
+        };
+        let kind = args["kind"].as_str().unwrap_or("prompt").trim().to_ascii_lowercase();
+        if !matches!(kind.as_str(), "prompt" | "shell") {
+            return serde_json::json!({
+                "status": "error",
+                "error": "kind invalide (attendu: 'prompt' ou 'shell')"
+            }).to_string();
+        }
+        let template = args["template"].as_str().unwrap_or("").trim();
+        if template.is_empty() {
+            return serde_json::json!({"status": "error", "error": "champ 'template' requis"}).to_string();
+        }
+        if kind == "shell" {
+            if let Err(e) = Self::is_safe_hook_or_shell(template) {
+                return serde_json::json!({"status": "error", "error": e}).to_string();
+            }
+        }
+        let description = args["description"]
+            .as_str()
+            .unwrap_or("Commande personnalisée")
+            .trim()
+            .to_string();
+        let path = self.workspace_root.join(".ide/commands.json");
+        let mut map = Self::load_json_map(&path);
+        map.insert(
+            name.clone(),
+            serde_json::json!({
+                "description": description,
+                "kind": kind,
+                "template": template,
+            }),
+        );
+        match Self::save_json_map(&path, &map) {
+            Ok(_) => serde_json::json!({
+                "status": "ok",
+                "command": format!("/{}", name),
+                "kind": kind,
+                "commands_file": ".ide/commands.json"
+            }).to_string(),
+            Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+        }
+    }
+
+    fn tool_list_slash_commands(&self) -> String {
+        let path = self.workspace_root.join(".ide/commands.json");
+        let map = Self::load_json_map(&path);
+        serde_json::json!({
+            "status": "ok",
+            "builtin": ["/recall", "/commands", "/help"],
+            "custom": Value::Object(map)
+        }).to_string()
+    }
+
+    fn tool_remove_slash_command(&self, args: &Value) -> String {
+        let raw = args["name"].as_str().unwrap_or("").trim().trim_start_matches('/').to_ascii_lowercase();
+        let path = self.workspace_root.join(".ide/commands.json");
+        let mut map = Self::load_json_map(&path);
+        let removed = map.remove(&raw).is_some();
+        match Self::save_json_map(&path, &map) {
+            Ok(_) => serde_json::json!({"status": "ok", "removed": removed}).to_string(),
+            Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+        }
+    }
+
+    fn format_slash_commands_help(&self) -> String {
+        let path = self.workspace_root.join(".ide/commands.json");
+        let map = Self::load_json_map(&path);
+        let mut out = String::from(
+            "### Commandes Slash Earnest IDE\n- `/recall` — Restaure le dernier checkpoint Git (`earnest-checkpoint-latest`)\n- `/commands` (`/help`) — Affiche cette liste\n",
+        );
+        if map.is_empty() {
+            out.push_str("\n*Aucune commande personnalisée dans `.ide/commands.json`. Demandez à l'agent d'en créer avec `register_slash_command` !*");
+        } else {
+            out.push_str("\n#### Commandes personnalisées (`.ide/commands.json`)\n");
+            for (name, spec) in &map {
+                let kind = spec["kind"].as_str().unwrap_or("prompt");
+                let desc = spec["description"].as_str().unwrap_or("");
+                out.push_str(&format!("- `/{}` (`{}`) — {}\n", name, kind, desc));
+            }
+        }
+        out
+    }
+
+    fn try_dispatch_custom_slash(&self, cmd_name: &str, cmd_args: &str) -> Option<Result<SlashDispatch, String>> {
+        let key = cmd_name.to_ascii_lowercase();
+        let path = self.workspace_root.join(".ide/commands.json");
+        let map = Self::load_json_map(&path);
+        let spec = map.get(&key)?;
+        let kind = spec["kind"].as_str().unwrap_or("prompt");
+        let template = spec["template"].as_str().unwrap_or("");
+        let rendered = if template.contains("{{args}}") {
+            template.replace("{{args}}", cmd_args)
+        } else if cmd_args.is_empty() {
+            template.to_string()
+        } else {
+            format!("{} {}", template, cmd_args)
+        };
+        if kind == "shell" {
+            if let Err(e) = Self::is_safe_hook_or_shell(&rendered) {
+                return Some(Err(e));
+            }
+            push_live_log("SLASH", &format!("⚡ /{} → {}", key, rendered));
+            let out = if cfg!(target_os = "windows") {
+                crate::hidden_command("powershell")
+                    .args(["-NoProfile", "-Command", &rendered])
+                    .current_dir(&self.workspace_root)
+                    .output()
+            } else {
+                crate::hidden_command("sh")
+                    .args(["-c", &rendered])
+                    .current_dir(&self.workspace_root)
+                    .output()
+            };
+            return Some(match out {
+                Ok(o) => {
+                    let stdout = String::from_utf8_lossy(&o.stdout);
+                    let stderr = String::from_utf8_lossy(&o.stderr);
+                    let code = o.status.code().unwrap_or(-1);
+                    Ok(SlashDispatch::DirectAnswer(format!(
+                        "⚡ `/{}` (exit {})\n```text\n{}{}\n```",
+                        key,
+                        code,
+                        stdout,
+                        if stderr.trim().is_empty() { String::new() } else { format!("\n[stderr]\n{}", stderr) }
+                    )))
+                }
+                Err(e) => Err(e.to_string()),
+            });
+        }
+        Some(Ok(SlashDispatch::ExpandedPrompt(rendered)))
+    }
+}
+
+enum SlashDispatch {
+    DirectAnswer(String),
+    ExpandedPrompt(String),
 }
 
 pub struct SubAgentRunner<'a> {
@@ -2158,5 +2468,59 @@ mod tests {
         assert_eq!(interrupt.as_deref(), Some("user_question"));
         assert!(msg.contains("Clarification souhaitée"));
         assert!(msg.contains("1. Oui, dès le tick suivant"));
+    }
+
+    #[test]
+    fn hooks_and_custom_slash_commands_roundtrip_and_execute() {
+        let tmp = std::env::temp_dir().join(format!("earnest_ide_hooks_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let router = LLMRouter::from_db(&conn);
+        let engine = ReActEngine::new(&conn, &router, "test_proj").with_workspace(&tmp);
+        let policy = PolicyConfig::default();
+        let mut failures = HashMap::new();
+
+        // 1. Register & list & remove hook
+        let (h_res, _) = engine.dispatch_tool(
+            "register_hook",
+            &serde_json::json!({ "event": "post_write_code", "command": "echo hooked" }),
+            &policy,
+            &mut failures,
+        );
+        assert!(h_res.contains("\"status\":\"ok\""));
+        let (hl_res, _) = engine.dispatch_tool("list_hooks", &serde_json::json!({}), &policy, &mut failures);
+        assert!(hl_res.contains("echo hooked"));
+        let (hr_res, _) = engine.dispatch_tool(
+            "remove_hook",
+            &serde_json::json!({ "event": "post_write_code", "command": "echo hooked" }),
+            &policy,
+            &mut failures,
+        );
+        assert!(hr_res.contains("\"removed\":true"));
+
+        // 2. Register & execute /mafonction (shell) + /commands
+        let (sc_res, _) = engine.dispatch_tool(
+            "register_slash_command",
+            &serde_json::json!({
+                "name": "/mafonction",
+                "description": "Echo test",
+                "kind": "shell",
+                "template": "echo salut_{{args}}"
+            }),
+            &policy,
+            &mut failures,
+        );
+        assert!(sc_res.contains("/mafonction"));
+
+        let help = engine.run_with_callback("/commands", |_, _, _, _, _, _| {}).unwrap();
+        assert!(help.answer.contains("/mafonction"));
+
+        let exec = engine.run_with_callback("/mafonction monde", |_, _, _, _, _, _| {}).unwrap();
+        assert_eq!(exec.status, "success");
+        assert!(exec.answer.contains("salut_monde"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -342,6 +342,83 @@ pub fn get_ide_tools_schemas() -> Vec<Value> {
                     "required": ["product_id", "subject_key", "kind", "title", "correction"]
                 }
             }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "register_hook",
+                "description": "Enregistre un hook automatique dans `.ide/hooks.json` déclenché sur un événement ('pre_run', 'post_write_code', 'on_run_complete').",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "event": { "type": "string", "description": "Événement déclencheur : 'pre_run', 'post_write_code' ou 'on_run_complete'" },
+                        "command": { "type": "string", "description": "Commande shell à exécuter automatiquement (ex: 'cargo fmt --check')" }
+                    },
+                    "required": ["event", "command"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "list_hooks",
+                "description": "Liste tous les hooks configurés dans `.ide/hooks.json`.",
+                "parameters": { "type": "object", "properties": {} }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "remove_hook",
+                "description": "Supprime un hook de `.ide/hooks.json`.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "event": { "type": "string", "description": "Événement : 'pre_run', 'post_write_code' ou 'on_run_complete'" },
+                        "command": { "type": "string", "description": "Commande exacte à retirer" }
+                    },
+                    "required": ["event", "command"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "register_slash_command",
+                "description": "Crée ou met à jour une commande slash personnalisée `/mafonction` dans `.ide/commands.json` (exécutable par l'utilisateur dans le chat IDE).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "Nom de la commande sans '/' (lettres, chiffres, '-' ou '_', ex: 'audit', 'test_rapide')" },
+                        "description": { "type": "string", "description": "Courte description affichée dans /commands" },
+                        "kind": { "type": "string", "description": "'prompt' (expanse un template vers l'agent) ou 'shell' (exécute directement la commande sans LLM)" },
+                        "template": { "type": "string", "description": "Template de prompt ou commande shell ; peut contenir `{{args}}` pour les arguments passés après `/nom`" }
+                    },
+                    "required": ["name", "kind", "template"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "list_slash_commands",
+                "description": "Liste les commandes slash intégrées (`/recall`, `/commands`, `/help`) et personnalisées (`.ide/commands.json`).",
+                "parameters": { "type": "object", "properties": {} }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "remove_slash_command",
+                "description": "Supprime une commande slash personnalisée de `.ide/commands.json`.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "description": "Nom de la commande à supprimer (avec ou sans '/')" }
+                    },
+                    "required": ["name"]
+                }
+            }
         })
     ]
 }

@@ -227,7 +227,7 @@ Earnest/
 - **3-Mode Governance**: `Normal`, `Architecture` (design & contracts), and `Constrained` (Mode 2 locked via SHA-256 `.ide/invariants.lock`).
 - **Shadow Worktree (`.ide/shadow_worktree`)**: Isolated staging, polymorphic probe execution (`cargo_test`, `cargo_clippy`, `pytest`, `node --test`, `project-integrity-gate`), and atomic `merge_to_workspace` (safely skipping `.ide/` governance artifacts).
 - **MCP Governance Server (`earnest_gov_mcp`)**: Exposes `gov_status`, `gov_add_invariant`, `gov_seal_architecture`, `gov_write_code`, `gov_shadow_check`, `gov_shadow_validate_and_merge`.
-- **IDE Capabilities**: Generic JSON-RPC 2.0 LSP client (12-language catalog + live diagnostics), PTY terminal, Git integration with secret-leak guard, Monaco Editor UI.
+- **IDE Capabilities**: Generic JSON-RPC 2.0 LSP client (12-language catalog + live diagnostics), PTY terminal, Git integration with secret-leak guard, Monaco Editor UI, programmable lifecycle hooks (`.ide/hooks.json` via `register_hook` / `list_hooks` / `remove_hook` on `pre_run`, `post_write_code`, `on_run_complete`), and custom user-invokable slash commands (`/mafonction` stored in `.ide/commands.json` via `register_slash_command` / `list_slash_commands` / `remove_slash_command`, plus `/commands` & `/help`).
 
 ### 4. Earnest BCPE (`earnest-bcpe/`) & Workflow Engine (`earnest-wf-engine/`)
 - **BCPE Experience KB (MCP + SQLite `kb.db`)**: 11 MCP tools (`kb_list_products`, `kb_create_product`, `kb_search`, `kb_get`, `kb_check`, `kb_report_incident`, `kb_propose`, `kb_record_outcome`, `kb_confirm`, `kb_attach_repro`, `kb_retract`) with optimistic versioning, review queue, and `kb_stats`.

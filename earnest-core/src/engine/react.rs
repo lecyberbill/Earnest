@@ -1545,6 +1545,11 @@ mod tests {
         let chk_js = super::post_edit_check(&good_js.display().to_string()).unwrap();
         assert_eq!(chk_js["ok"], true);
 
+        let bad_esm_js = tmp.join("bad_esm.js");
+        std::fs::write(&bad_esm_js, "export function sum(a, b) { return a + ; }\n").unwrap();
+        let chk_bad_esm = super::post_edit_check(&bad_esm_js.display().to_string()).unwrap();
+        assert_eq!(chk_bad_esm["ok"], false);
+
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         let router = LLMRouter::from_db(&conn);
         let engine = ReActEngine {
@@ -1569,7 +1574,7 @@ mod tests {
 
         let ver_raw = engine.dispatch_tool(
             "verify_tests",
-            &serde_json::json!({ "command": "echo tests_ok" }),
+            &serde_json::json!({ "command": "echo tests_ok", "workdir": tmp.display().to_string() }),
             "run_test",
         );
         let ver_res: serde_json::Value = serde_json::from_str(&ver_raw).unwrap();
@@ -2058,7 +2063,14 @@ fn dispatch_verify_tests(args: &Value) -> String {
         if tool_guard::path::is_system_sensitive(std::path::Path::new(dir)) {
             return serde_json::json!({"status": "error", "passed": false, "error": "Répertoire système interdit"}).to_string();
         }
-        format!("cd /d \"{}\" && {}", dir, command)
+        #[cfg(target_os = "windows")]
+        {
+            format!("Set-Location -LiteralPath '{}'; {}", dir.replace('\'', "''"), command)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            format!("cd '{}' && {}", dir.replace('\'', "'\\''"), command)
+        }
     } else {
         command.to_string()
     };

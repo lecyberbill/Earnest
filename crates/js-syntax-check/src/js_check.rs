@@ -31,6 +31,34 @@ pub fn run_node_check(path: &Path) -> NodeCheckOutcome {
     };
 
     if output.status.success() {
+        let is_plain_js = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("js"));
+        if is_plain_js {
+            if let Ok(src) = std::fs::read_to_string(path) {
+                if src.contains("export ") || src.contains("import ") {
+                    let tmp_mjs = std::env::temp_dir().join(format!(
+                        "earnest_esm_check_{}.mjs",
+                        std::process::id()
+                    ));
+                    if std::fs::write(&tmp_mjs, &src).is_ok() {
+                        let mjs_out = Command::new("node").arg("--check").arg(&tmp_mjs).output();
+                        let _ = std::fs::remove_file(&tmp_mjs);
+                        if let Ok(mo) = mjs_out {
+                            if !mo.status.success() {
+                                let text = String::from_utf8_lossy(&mo.stderr).into_owned();
+                                return NodeCheckOutcome {
+                                    ok: false,
+                                    error_line: parse_error_line(&text),
+                                    error: extract_error_message(&text),
+                                };
+                            }
+                        }
+                    }
+                }
+            }
+        }
         return NodeCheckOutcome {
             ok: true,
             error_line: None,

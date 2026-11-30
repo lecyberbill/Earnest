@@ -250,6 +250,78 @@ pub fn get_primitive_tools_schemas() -> Vec<Value> {
         serde_json::json!({
             "type": "function",
             "function": {
+                "name": "read_symbol",
+                "description": "Lit uniquement le bloc de code d'un symbole (fonction, struct, classe) via symbol-index, au lieu de lire tout le fichier.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "symbol": { "type": "string", "description": "Nom du symbole à lire (ex: 'dispatch_tool', 'PdfSpec')" },
+                        "path": { "type": "string", "description": "Fichier ou dossier racine optionnel (défaut: '.')" },
+                        "before": { "type": "integer", "description": "Lignes de contexte avant le symbole (défaut: 2)" },
+                        "after": { "type": "integer", "description": "Lignes de contexte après le symbole (défaut: 45)" }
+                    },
+                    "required": ["symbol"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "git_status",
+                "description": "Affiche la branche courante et la liste compacte des fichiers modifiés/non suivis (git status --short).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Dépôt ou sous-dossier optionnel (défaut: '.')" }
+                    }
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "git_diff",
+                "description": "Affiche le diff Git compact (--stat + diff tronqué) des modifications en cours.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Fichier spécifique optionnel à inspecter" }
+                    }
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "git_rollback",
+                "description": "Restaure un seul fichier modifié à son dernier état commité (git checkout -- <path>).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Chemin relatif exact du fichier à restaurer" }
+                    },
+                    "required": ["path"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "verify_tests",
+                "description": "Exécute une commande de test ou de vérification (ex: 'cargo test', 'pytest', 'npm test') et renvoie un verdict structuré passed=true/false.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "description": "Commande de test à exécuter" },
+                        "workdir": { "type": "string", "description": "Répertoire de travail optionnel (défaut: '.')" }
+                    },
+                    "required": ["command"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
                 "name": "create_artifact",
                 "description": "Génère un livrable matérialisé (Markdown, Python, Rust, HTML, etc.) sauvegardé sur disque.",
                 "parameters": {

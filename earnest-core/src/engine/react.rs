@@ -164,6 +164,11 @@ impl<'a> ReActEngine<'a> {
                     | "grep_search"
                     | "symbol_search"
                     | "workspace_map"
+                    | "read_symbol"
+                    | "git_status"
+                    | "git_diff"
+                    | "git_rollback"
+                    | "verify_tests"
                     | "check_js_syntax"
                     | "create_docx"
                     | "create_xlsx"
@@ -329,10 +334,20 @@ impl<'a> ReActEngine<'a> {
                 let target = args["target"].as_str().unwrap_or("");
                 let replacement = args["replacement"].as_str().unwrap_or("");
                 match crate::tools::fs::edit_file_tool(path, target, replacement) {
-                    Ok(res) => res.to_string(),
+                    Ok(mut res) => {
+                        if let Some(check) = post_edit_check(path) {
+                            res["auto_check"] = check;
+                        }
+                        res.to_string()
+                    }
                     Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
                 }
             }
+            "read_symbol" => dispatch_read_symbol(args),
+            "git_status" => dispatch_git_status(args),
+            "git_diff" => dispatch_git_diff(args),
+            "git_rollback" => dispatch_git_rollback(args),
+            "verify_tests" => dispatch_verify_tests(args),
             "list_dir" => {
                 let path = args["path"].as_str().unwrap_or(".");
                 let max_entries = args["max_entries"].as_u64().unwrap_or(80) as usize;
@@ -536,7 +551,7 @@ impl<'a> ReActEngine<'a> {
             "Tu es Earnest, un système agentique autonome propulsé par un moteur Rust natif ultra-robuste. \
 Date et heure actuelles : {}. \
 Tu résous la tâche pas à pas (ReAct). Tu disposes d'un accès complet à Internet et au web via 'web_search' et 'web_fetch'. \
-Utilise également les autres outils mis à disposition (read_file, edit_file, list_dir, grep_search, workspace_map, symbol_search, terminal_exec, create_artifact, create_docx, create_xlsx, create_pptx, create_pdf, create_svg, check_js_syntax, store_memory, recall_memory, list_skills, read_skill) quand nécessaire. \
+Utilise également les autres outils mis à disposition (read_file, read_symbol, edit_file, list_dir, grep_search, workspace_map, symbol_search, git_status, git_diff, git_rollback, verify_tests, terminal_exec, create_artifact, create_docx, create_xlsx, create_pptx, create_pdf, create_svg, check_js_syntax, store_memory, recall_memory, list_skills, read_skill) quand nécessaire. \
 {} \
 Environnement réel capturé : {}. \
 Dossier de sortie des livrables : {}. Sauf indication contraire explicite dans la consigne, écris tous les fichiers livrables et scripts générés dans ce dossier (jamais dans target\\release ou un dossier système). \
@@ -575,6 +590,7 @@ Quand ta mission est entièrement accomplie et vérifiée sur disque, fournis di
         let mut last_backend_id = String::new();
         let mut empty_tool_nudges: usize = 0;
         let mut goal_verifications: usize = 0;
+        let mut unverified_code_edit = false;
         let mut last_tool_sig = String::new();
         let mut repeat_tool_count: usize = 0;
         let mut loop_detector = loop_detector::LoopDetector::new(
@@ -654,12 +670,17 @@ Quand ta mission est entièrement accomplie et vérifiée sur disque, fournis di
                     });
                     continue;
                 }
-                if self.goal_mode && goal_verifications < 2 {
+                if self.goal_mode && (goal_verifications < 2 || (unverified_code_edit && goal_verifications < 3)) {
                     goal_verifications += 1;
-                    push_live_log("GOAL", &format!("🎯 [GOAL GATE {}/2] Vérification d'achèvement...", goal_verifications));
+                    let gate_msg = if unverified_code_edit {
+                        "GOAL GATE (Stop-Hook Tests) : Tu as modifié du code avec `edit_file` sans validation verte de `verify_tests`. Lance `verify_tests` (ou corrige les erreurs) avant de conclure."
+                    } else {
+                        "GOAL GATE : Avant de conclure, vérifie factuellement (sur disque ou via tests/outils) que 100 % de l'objectif initial est accompli et complet. S'il manque quoi que ce soit, corrige-le immédiatement avec tes outils ; sinon, fournis ta réponse finale définitive."
+                    };
+                    push_live_log("GOAL", &format!("🎯 [GOAL GATE {}] Vérification d'achèvement...", goal_verifications));
                     messages.push(ChatMessage {
                         role: "user".to_string(),
-                        content: "GOAL GATE : Avant de conclure, vérifie factuellement (sur disque ou via tests/outils) que 100 % de l'objectif initial est accompli et complet. S'il manque quoi que ce soit, corrige-le immédiatement avec tes outils ; sinon, fournis ta réponse finale définitive.".to_string(),
+                        content: gate_msg.to_string(),
                         images: None,
                     });
                     continue;
@@ -700,7 +721,7 @@ Quand ta mission est entièrement accomplie et vérifiée sur disque, fournis di
                     last_tool_sig = sig;
                     repeat_tool_count = 1;
                 }
-                let is_cacheable_read = matches!(fn_name.as_str(), "recall_memory" | "read_file" | "read_skill" | "list_skills" | "list_dir" | "list_files" | "grep_search" | "web_fetch" | "symbol_search" | "workspace_map");
+                let is_cacheable_read = matches!(fn_name.as_str(), "recall_memory" | "read_file" | "read_symbol" | "read_skill" | "list_skills" | "list_dir" | "list_files" | "grep_search" | "web_fetch" | "symbol_search" | "workspace_map");
                 let raw_output = if is_cacheable_read {
                     let hit = cache_mutex.lock().ok().and_then(|mut c| c.get(fn_name, &args_key).map(|s| s.to_string()));
                     if let Some(cached) = hit {
@@ -722,8 +743,17 @@ Quand ta mission est entièrement accomplie et vérifiée sur disque, fournis di
                     if let Ok(mut c) = cache_mutex.lock() {
                         c.insert(fn_name, &args_key, tool_output.clone(), path_hint);
                     }
-                } else if matches!(fn_name.as_str(), "store_memory" | "create_artifact" | "edit_file" | "sandbox_exec" | "terminal_exec" | "execute_terminal") {
+                } else if matches!(fn_name.as_str(), "store_memory" | "create_artifact" | "edit_file" | "git_rollback" | "verify_tests" | "sandbox_exec" | "terminal_exec" | "execute_terminal") {
                     loop_detector.reset_progress();
+                    if fn_name == "edit_file" && !is_tool_error {
+                        unverified_code_edit = true;
+                    } else if fn_name == "verify_tests" {
+                        if let Ok(v) = serde_json::from_str::<Value>(&raw_output) {
+                            if v["passed"].as_bool() == Some(true) {
+                                unverified_code_edit = false;
+                            }
+                        }
+                    }
                     if let Some(hint) = fn_args["path"].as_str().or_else(|| fn_args["key"].as_str()) {
                         if let Ok(mut c) = cache_mutex.lock() {
                             c.invalidate_path(hint);
@@ -855,6 +885,7 @@ Quand ta mission est entièrement accomplie et vérifiée sur disque, fournis di
             .unwrap_or(60_000);
         let mut empty_tool_nudges = 0usize;
         let mut goal_verifications = 0usize;
+        let unverified_code_edit = false;
         let mut final_answer = String::new();
         let mut step_idx = 0usize;
         crate::llm::client::reset_cancel();
@@ -901,12 +932,17 @@ Quand ta mission est entièrement accomplie et vérifiée sur disque, fournis di
                     messages.push(ChatMessage { role: "user".to_string(), content: "Continue : appelle immédiatement l'outil suivant.".to_string(), images: None });
                     continue;
                 }
-                if self.goal_mode && goal_verifications < 2 {
+                if self.goal_mode && (goal_verifications < 2 || (unverified_code_edit && goal_verifications < 3)) {
                     goal_verifications += 1;
-                    push_live_log("GOAL", &format!("🎯 [GOAL GATE {}/2] Vérification d'achèvement...", goal_verifications));
+                    let gate_msg = if unverified_code_edit {
+                        "GOAL GATE (Stop-Hook Tests) : Tu as modifié du code avec `edit_file` sans validation verte de `verify_tests`. Lance `verify_tests` (ou corrige les erreurs) avant de conclure."
+                    } else {
+                        "GOAL GATE : Avant de conclure, vérifie factuellement (sur disque ou via tests/outils) que 100 % de l'objectif initial est accompli et complet. S'il manque quoi que ce soit, corrige-le immédiatement avec tes outils ; sinon, fournis ta réponse finale définitive."
+                    };
+                    push_live_log("GOAL", &format!("🎯 [GOAL GATE {}] Vérification d'achèvement...", goal_verifications));
                     messages.push(ChatMessage {
                         role: "user".to_string(),
-                        content: "GOAL GATE : Avant de conclure, vérifie factuellement (sur disque ou via tests/outils) que 100 % de l'objectif initial est accompli et complet. S'il manque quoi que ce soit, corrige-le immédiatement avec tes outils ; sinon, fournis ta réponse finale définitive.".to_string(),
+                        content: gate_msg.to_string(),
                         images: None,
                     });
                     continue;
@@ -1429,6 +1465,56 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn post_edit_check_and_new_harness_tools_work() {
+        let tmp = std::env::temp_dir().join(format!("earnest_harness_tools_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let bad_json = tmp.join("bad.json");
+        std::fs::write(&bad_json, "{ \"a\": 1, }").unwrap();
+        let chk_json = super::post_edit_check(&bad_json.display().to_string()).unwrap();
+        assert_eq!(chk_json["ok"], false);
+
+        let good_js = tmp.join("ok.js");
+        std::fs::write(&good_js, "export function add(a, b) { return a + b; }\n").unwrap();
+        let chk_js = super::post_edit_check(&good_js.display().to_string()).unwrap();
+        assert_eq!(chk_js["ok"], true);
+
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let router = LLMRouter::from_db(&conn);
+        let engine = ReActEngine {
+            conn: &conn,
+            router: &router,
+            project_id: "test".to_string(),
+            max_steps: 2,
+            think_effort: "low".to_string(),
+            output_dir: None,
+            paranoid_mode: false,
+            goal_mode: false,
+        };
+
+        let sym_raw = engine.dispatch_tool(
+            "read_symbol",
+            &serde_json::json!({ "symbol": "SymbolIndex", "path": "../crates/symbol-index", "after": 10 }),
+            "run_test",
+        );
+        let sym_res: serde_json::Value = serde_json::from_str(&sym_raw).unwrap();
+        assert_eq!(sym_res["status"], "ok");
+        assert!(sym_res["content"].as_str().unwrap().contains("SymbolIndex"));
+
+        let ver_raw = engine.dispatch_tool(
+            "verify_tests",
+            &serde_json::json!({ "command": "echo tests_ok" }),
+            "run_test",
+        );
+        let ver_res: serde_json::Value = serde_json::from_str(&ver_raw).unwrap();
+        assert_eq!(ver_res["status"], "ok");
+        assert_eq!(ver_res["passed"], true);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }
 
 fn format_tool_observation(fn_name: &str, fn_args: &Value, tool_output: &str) -> String {
@@ -1699,4 +1785,201 @@ fn parse_svg_spec(args: &Value) -> Result<earnest_svg::SvgSpec, String> {
         theme,
         content,
     })
+}
+
+fn post_edit_check(path_str: &str) -> Option<Value> {
+    let p = std::path::Path::new(path_str);
+    let lower = path_str.to_ascii_lowercase();
+    if lower.ends_with(".js") || lower.ends_with(".mjs") || lower.ends_with(".cjs") || lower.ends_with(".html") {
+        let chk = js_syntax_check::check_file(p);
+        let diag = if chk.ok {
+            "Syntaxe JS valide".to_string()
+        } else {
+            format!(
+                "L{}: {}",
+                chk.line.unwrap_or(0),
+                chk.error.unwrap_or_else(|| "Erreur de syntaxe JS".to_string())
+            )
+        };
+        return Some(serde_json::json!({
+            "checker": "js-syntax-check",
+            "ok": chk.ok,
+            "diagnostic": diag,
+        }));
+    }
+    if lower.ends_with(".json") {
+        let raw = std::fs::read_to_string(p).ok()?;
+        return match serde_json::from_str::<Value>(&raw) {
+            Ok(_) => Some(serde_json::json!({ "checker": "json", "ok": true, "diagnostic": "JSON valide" })),
+            Err(e) => Some(serde_json::json!({ "checker": "json", "ok": false, "diagnostic": e.to_string() })),
+        };
+    }
+    if lower.ends_with(".py") {
+        let out = std::process::Command::new("python")
+            .args(["-m", "py_compile", path_str])
+            .output()
+            .ok()?;
+        let ok = out.status.success();
+        let diag = if ok {
+            "Syntaxe Python valide".to_string()
+        } else {
+            context_trimmer::truncate_tool_output(&String::from_utf8_lossy(&out.stderr), 1_000)
+        };
+        return Some(serde_json::json!({ "checker": "py_compile", "ok": ok, "diagnostic": diag }));
+    }
+    if lower.ends_with(".rs") {
+        let mut dir = p.parent();
+        let mut manifest = None;
+        while let Some(d) = dir {
+            let cand = d.join("Cargo.toml");
+            if cand.exists() {
+                manifest = Some(cand);
+                break;
+            }
+            dir = d.parent();
+        }
+        if let Some(m) = manifest {
+            if let Ok(out) = std::process::Command::new("cargo")
+                .args(["check", "--manifest-path"])
+                .arg(&m)
+                .args(["--message-format=short"])
+                .output()
+            {
+                let ok = out.status.success();
+                let diag = if ok {
+                    "cargo check OK".to_string()
+                } else {
+                    context_trimmer::truncate_tool_output(&String::from_utf8_lossy(&out.stderr), 1_500)
+                };
+                return Some(serde_json::json!({ "checker": "cargo_check", "ok": ok, "diagnostic": diag }));
+            }
+        }
+    }
+    None
+}
+
+fn dispatch_read_symbol(args: &Value) -> String {
+    let symbol = args["symbol"].as_str().unwrap_or("").trim();
+    if symbol.is_empty() {
+        return serde_json::json!({"status": "error", "error": "champ 'symbol' requis"}).to_string();
+    }
+    let root_str = args["path"].as_str().unwrap_or(".");
+    let root = std::path::Path::new(root_str);
+    if tool_guard::path::is_system_sensitive(root) {
+        let err = tool_guard::error::GuardError::SystemPath { requested: root_str.to_string() };
+        return serde_json::json!({"status": "error", "error": err.to_string()}).to_string();
+    }
+    let before = args["before"].as_u64().unwrap_or(2).min(20) as usize;
+    let after = args["after"].as_u64().unwrap_or(45).clamp(5, 150) as usize;
+    match symbol_index::SymbolIndex::build(root) {
+        Ok(idx) => {
+            let matches = idx.search(symbol, 1);
+            let Some(entry) = matches.first() else {
+                return serde_json::json!({"status": "error", "error": format!("Symbole '{}' introuvable sous {}", symbol, root_str)}).to_string();
+            };
+            let full = root.join(&entry.file);
+            match symbol_index::read_symbol_snippet(&full, entry.line, before, after) {
+                Ok(snip) => serde_json::json!({
+                    "status": "ok",
+                    "symbol": entry.name,
+                    "kind": format!("{:?}", entry.kind),
+                    "file": full.display().to_string(),
+                    "start_line": snip.start_line,
+                    "end_line": snip.end_line,
+                    "total_lines": snip.total_lines,
+                    "content": snip.content,
+                })
+                .to_string(),
+                Err(e) => serde_json::json!({"status": "error", "error": e.to_string()}).to_string(),
+            }
+        }
+        Err(e) => serde_json::json!({"status": "error", "error": e.to_string()}).to_string(),
+    }
+}
+
+fn dispatch_git_status(args: &Value) -> String {
+    let root = args["path"].as_str().unwrap_or(".");
+    if tool_guard::path::is_system_sensitive(std::path::Path::new(root)) {
+        return serde_json::json!({"status": "error", "error": "Chemin système interdit"}).to_string();
+    }
+    let branch = std::process::Command::new("git")
+        .args(["-C", root, "branch", "--show-current"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    match std::process::Command::new("git").args(["-C", root, "status", "--short"]).output() {
+        Ok(o) if o.status.success() => serde_json::json!({
+            "status": "ok",
+            "branch": branch,
+            "changes": context_trimmer::truncate_tool_output(&String::from_utf8_lossy(&o.stdout), 3_000),
+        })
+        .to_string(),
+        Ok(o) => serde_json::json!({"status": "error", "error": String::from_utf8_lossy(&o.stderr).to_string()}).to_string(),
+        Err(e) => serde_json::json!({"status": "error", "error": e.to_string()}).to_string(),
+    }
+}
+
+fn dispatch_git_diff(args: &Value) -> String {
+    let mut cmd = std::process::Command::new("git");
+    cmd.arg("diff");
+    if let Some(p) = args["path"].as_str().filter(|s| !s.trim().is_empty()) {
+        if tool_guard::path::is_system_sensitive(std::path::Path::new(p)) {
+            return serde_json::json!({"status": "error", "error": "Chemin système interdit"}).to_string();
+        }
+        cmd.arg("--").arg(p);
+    }
+    match cmd.output() {
+        Ok(o) if o.status.success() => serde_json::json!({
+            "status": "ok",
+            "diff": context_trimmer::truncate_tool_output(&String::from_utf8_lossy(&o.stdout), 3_500),
+        })
+        .to_string(),
+        Ok(o) => serde_json::json!({"status": "error", "error": String::from_utf8_lossy(&o.stderr).to_string()}).to_string(),
+        Err(e) => serde_json::json!({"status": "error", "error": e.to_string()}).to_string(),
+    }
+}
+
+fn dispatch_git_rollback(args: &Value) -> String {
+    let path = args["path"].as_str().unwrap_or("").trim();
+    if path.is_empty() || path == "." || path == "*" {
+        return serde_json::json!({"status": "error", "error": "Chemin relatif exact requis (jamais '.' ou '*')"}).to_string();
+    }
+    if tool_guard::path::is_system_sensitive(std::path::Path::new(path)) {
+        return serde_json::json!({"status": "error", "error": "Chemin système interdit"}).to_string();
+    }
+    match std::process::Command::new("git").args(["checkout", "--", path]).output() {
+        Ok(o) if o.status.success() => serde_json::json!({"status": "ok", "rolled_back": path}).to_string(),
+        Ok(o) => serde_json::json!({"status": "error", "error": String::from_utf8_lossy(&o.stderr).to_string()}).to_string(),
+        Err(e) => serde_json::json!({"status": "error", "error": e.to_string()}).to_string(),
+    }
+}
+
+fn dispatch_verify_tests(args: &Value) -> String {
+    let command = args["command"].as_str().unwrap_or("").trim();
+    if command.is_empty() {
+        return serde_json::json!({"status": "error", "error": "champ 'command' requis"}).to_string();
+    }
+    let full_cmd = if let Some(dir) = args["workdir"].as_str().map(str::trim).filter(|s| !s.is_empty() && *s != ".") {
+        if tool_guard::path::is_system_sensitive(std::path::Path::new(dir)) {
+            return serde_json::json!({"status": "error", "passed": false, "error": "Répertoire système interdit"}).to_string();
+        }
+        format!("cd /d \"{}\" && {}", dir, command)
+    } else {
+        command.to_string()
+    };
+    match crate::tools::terminal::execute_terminal(&full_cmd, 120) {
+        Ok(res) => {
+            let exit_code = res["exit_code"].as_i64().unwrap_or(-1);
+            let passed = exit_code == 0;
+            serde_json::json!({
+                "status": "ok",
+                "passed": passed,
+                "exit_code": exit_code,
+                "stdout": res["stdout"],
+                "stderr": res["stderr"],
+            })
+            .to_string()
+        }
+        Err(e) => serde_json::json!({"status": "error", "passed": false, "error": e}).to_string(),
+    }
 }

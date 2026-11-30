@@ -181,7 +181,7 @@ Add EARNEST to your MCP client configuration (`claude_desktop_config.json` or `m
 
 ```text
 Earnest/
-├── crates/                     # Pure-Rust zero-dep crates (agent-scheduler, atomic-patch, context-trimmer, json-repair, kv-wal-engine, log-sanitizer, loop-detector, react-resilience, retry-budget, stream-cleaner, symbol-index, token-compactor, tool-guard, tool-output-cache)
+├── crates/                     # 27 modular Rust crates (earnest-pdf, earnest-svg, earnest-office, symbol-index, js-syntax-check, json-repair, atomic-patch, kv-wal-engine, agent-scheduler, chromatix-vault, tool-guard, shell-guard, log-sanitizer, loop-detector, context-trimmer, token-compactor, retry-budget, circuit-guard, tool-output-cache, stream-cleaner, react-resilience, dotenv-shield, glob-ignore, expr-eval, cron-pulse, lockfree-ring, web-reader)
 ├── docs/                       # Architecture specs, technical reports & Qwen 3.8 benchmarks
 ├── earnest-bcpe/               # Experience Knowledge Base (RAG, CLI & MCP server)
 ├── earnest-core/               # Rust Native Engine: ReAct loop, DAG pipelines, SSE streaming & HTTP server
@@ -202,6 +202,36 @@ Earnest/
 - **Interactive Chat & Stream Cleaning**: Safe Markdown rendering (`stream-cleaner` separating `<thought>`/`<think>` blocks), animated assistant status, and **Read / Stop** voice synthesis toggle.
 - **IDE Governance & Safety**: Polyglot `project-integrity-gate` (`cargo test` + `cargo clippy -D warnings` for Rust) before Shadow Worktree merge, sandbox iteration tools (`shadow_check`, `shadow_copy`, `shadow_validate_and_merge`, shadow-aware `read_file`), flat `add_invariant` schema for local models, `loop-detector` (exact-repeat, stagnation & alternation-cycle detection), per-run Git **Time-Travel** checkpoints (`/api/ide/checkpoint/restore`), live **Logs IDE** tab, `symbol_search` + `workspace_map` (`symbol-index`), `atomic-patch` (LCS diff + indentation-tolerant `apply_patch`), automatic secret redaction (`log-sanitizer`), configurable Ollama `num_ctx` (`EARNEST_OLLAMA_NUM_CTX`), and a generic **JSON-RPC 2.0 LSP client** with live diagnostics (`setModelMarkers`) and a 12-language auto-install catalog (`/api/ide/lsp/*`).
 - **BCPE MCP Protocol (`earnest-bcpe`)**: Integrated across both `earnest-ide` and `earnest-core` (`kb_list_products`, `kb_search`, `kb_propose` with unified `resolve_kb_db_path()`), plus manual product creation, filtering, and entry deletion in the Experience Base UI (`/api/ide/kb/*`).
+
+---
+
+## 🧰 Complete Feature Suite (Core, Crates, IDE, BCPE & WFL)
+
+### 1. Earnest Core & Desktop (`earnest-core`, `src-tauri`, `ui/`)
+- **ReAct Execution Harness**: Multi-provider `LLMRouter` with automatic fallback, SQLite run checkpoints (`run_checkpoints`), `paranoid_mode` (blocks disk/terminal mutations), `goal_mode` (Goal Gate + test Stop-Hook + deterministic **`RunReceipt`** proof block), and Whisper voice input (`whisper-helper.js`).
+- **30 Native Agent Tools**:
+  - **Code & Surgical Navigation**: `read_file`, `read_symbol` (line-bounded snippet via `symbol-index`), `symbol_search`, `workspace_map`, `list_dir`, `grep_search`, `check_js_syntax`, `edit_file` (with automatic **post-edit syntax/compiler check** for `.js`/`.html`/`.json`/`.py`/`.rs` and pre-edit **file snapshot**).
+  - **Git & Test Verification**: `git_status`, `git_diff`, `git_rollback`, `restore_snapshot` (works on untracked files too), and `verify_tests` (structured `passed` verdict + **`diff_integrity_guard`** against test weakening/`#[ignore]`/`.skip`).
+  - **Zero-Python Document & Vector Generation**: `create_pdf` (PDF 1.4 A4, WinAnsi, exact `xref`, clickable `/URI` links, `include_toc`, JPEG `/DCTDecode`), `create_svg` (7 modes: `bar`, `line`, `pie`, `donut`, `gauge`, `scatter`, `diagram` with Bézier routing), `create_docx`, `create_xlsx`, `create_pptx`, `create_artifact`.
+  - **Web, Memory, Terminal & Email**: `web_search`, `web_fetch`, `terminal_exec`, `store_memory` / `recall_memory` (including automatic episodic fix-memory on error-to-pass transitions), `list_skills` / `read_skill`, `send_email` (SMTP + `chromatix-vault`), BCPE bridge (`kb_list_products`, `kb_search`, `kb_propose`), and dynamic MCP client.
+- **Native Artifact Previews (`ui/`)**: Centered dark-mode SVG vector preview and inline native PDF `<iframe>` viewer powered by `/api/artifacts/raw`.
+
+### 2. Modular Rust Crates (`crates/` — 27 Crates)
+- **Native Document & Vector Generation**: `earnest-pdf` (zero-dep, `#![forbid(unsafe_code)]`), `earnest-svg` (zero-dep, `#![forbid(unsafe_code)]`), `earnest-office` (`.docx`/`.xlsx`/`.pptx` OpenXML).
+- **Code Analysis & Patching**: `symbol-index` (zero-dep multi-language indexer), `js-syntax-check`, `atomic-patch`, `glob-ignore`.
+- **LLM Resilience & Context Engineering**: `json-repair`, `stream-cleaner`, `context-trimmer`, `token-compactor`, `loop-detector`, `retry-budget`, `circuit-guard`, `react-resilience`, `tool-output-cache`.
+- **Security & Secret Hygiene**: `tool-guard`, `shell-guard`, `log-sanitizer`, `dotenv-shield`, `chromatix-vault`.
+- **Infrastructure & Scheduling**: `kv-wal-engine`, `lockfree-ring`, `agent-scheduler`, `cron-pulse`, `expr-eval`, `web-reader`.
+
+### 3. Earnest IDE & Governance (`earnest-ide/`, `earnest-governance-kit/`)
+- **3-Mode Governance**: `Normal`, `Architecture` (design & contracts), and `Constrained` (Mode 2 locked via SHA-256 `.ide/invariants.lock`).
+- **Shadow Worktree (`.ide/shadow_worktree`)**: Isolated staging, polymorphic probe execution (`cargo_test`, `cargo_clippy`, `pytest`, `node --test`, `project-integrity-gate`), and atomic `merge_to_workspace` (safely skipping `.ide/` governance artifacts).
+- **MCP Governance Server (`earnest_gov_mcp`)**: Exposes `gov_status`, `gov_add_invariant`, `gov_seal_architecture`, `gov_write_code`, `gov_shadow_check`, `gov_shadow_validate_and_merge`.
+- **IDE Capabilities**: Generic JSON-RPC 2.0 LSP client (12-language catalog + live diagnostics), PTY terminal, Git integration with secret-leak guard, Monaco Editor UI.
+
+### 4. Earnest BCPE (`earnest-bcpe/`) & Workflow Engine (`earnest-wf-engine/`)
+- **BCPE Experience KB (MCP + SQLite `kb.db`)**: 11 MCP tools (`kb_list_products`, `kb_create_product`, `kb_search`, `kb_get`, `kb_check`, `kb_report_incident`, `kb_propose`, `kb_record_outcome`, `kb_confirm`, `kb_attach_repro`, `kb_retract`) with optimistic versioning, review queue, and `kb_stats`.
+- **Deterministic WFL Engine (`earnest-wf-engine/`)**: Grammar validation (`wfl_get_grammar`, `wfl_validate`), draft/seal lifecycle (`wfl_save_draft`, `wfl_seal`), execution & inspection (`wfl_run`, `wfl_inspect_run`, `wfl_list_runs`), cron scheduling (`wfl_set_cron`), and folder/state management (`wfl_set_folder`, `wfl_set_enabled`).
 
 ---
 

@@ -57,3 +57,18 @@
 - **Mode 3 (Spec-First)** : Outil `add_invariant` (formulaire plat) + auto-healing dans `submit_invariants` (conversion automatique des `probes` chaînes vers `ProbeSpec`, normalisation `runner`/`probe_id`).
 - **Mode 2 (Shadow Worktree)** : `write_code` supporte le mode multi-fichiers atomique (`files[]`), `stage_only: true`, la validation directe sans patch, et l'édition ciblée (`target` + `replacement`) avec lecture prioritaire dans `shadow_worktree` ; synchronisation `git status --porcelain -uall` (nouveaux dossiers `src/`/`tests/` inclus) et fusion complète des fichiers stagés.
 - **Streaming & Résilience** : Streaming SSE complet (Ollama + OpenAI/DeepSeek) avec `CANCEL_LLM`, sélecteur dynamique d'effort (`#chat-effort-select`), bouton Stop (`#btn-agent-stop`), `empty_tool_nudges` consécutif (réinitialisé à chaque appel d'outil), pré-chargement tour 0 (`!has_history`), exécution parallèle read-only (`std::thread::scope`), détection `[ANTI-LOOP]`, `/recall` et `recall_recent_runs`.
+
+### F. Suite Complète des Crates, Outils & Garde-fous Harness (2026-11-26 → 2026-11-30)
+- **27 crates modulaires (`crates/`)** :
+  - *Génération native sans Python* : `earnest-pdf` (PDF 1.4 A4, `WinAnsiEncoding`, `xref` exact, liens `/URI`, TOC, JPEG `/DCTDecode`, `#![forbid(unsafe_code)]`, 0 dep), `earnest-svg` (7 modes : `bar`, `line`, `pie`, `donut`, `gauge`, `scatter`, `diagram` avec courbes de Bézier, 0 dep), `earnest-office` (`.docx`, `.xlsx`, `.pptx`).
+  - *Code, Patch & Résilience* : `symbol-index`, `js-syntax-check`, `atomic-patch`, `glob-ignore`, `json-repair`, `stream-cleaner`, `context-trimmer`, `token-compactor`, `loop-detector`, `retry-budget`, `circuit-guard`, `react-resilience`, `tool-output-cache`.
+  - *Sécurité & Infra* : `tool-guard`, `shell-guard`, `log-sanitizer`, `dotenv-shield`, `chromatix-vault`, `kv-wal-engine`, `lockfree-ring`, `agent-scheduler`, `cron-pulse`, `expr-eval`, `web-reader`.
+- **30 outils natifs & Harness `earnest-core`** :
+  - `post_edit_check` automatique après `edit_file` (`.js`/`.html`/`.json`/`.py`/`.rs`) + sauvegarde d'instantané pré-édition (`restore_snapshot`).
+  - `read_symbol` (lecture chirurgicale via `symbol-index`), `git_status`, `git_diff`, `git_rollback`.
+  - `verify_tests` + **`diff_integrity_guard`** (détection de suppression d'assertions / `#[ignore]` / `.skip(`) + Stop-Hook en `goal_mode` + **Reçu de preuve déterministe (`RunReceipt`)** + mémoire épisodique auto-cicatrice (`MemoryService`).
+  - Endpoint binaire `/api/artifacts/raw` + aperçu PDF `<iframe>` et aperçu vectoriel `.svg` dans `ui/js/components/artifacts-view.js`.
+- **Gouvernance `earnest-ide`, `earnest-bcpe` & `earnest-wf-engine`** :
+  - `earnest_gov_mcp` (6 outils MCP) + correctif `merge_to_workspace` ignorant `.ide/`.
+  - `earnest-bcpe` (11 outils MCP `kb_*`, `kb.db`, versioning optimiste & `kb_stats`).
+  - `earnest-wf-engine` (moteur WFL : `wfl_get_grammar`, `wfl_validate`, `wfl_save_draft`, `wfl_seal`, `wfl_run`, `wfl_inspect_run`, `wfl_list_workflows`, `wfl_set_enabled`, `wfl_set_folder`, `wfl_set_cron`, `wfl_list_runs`).

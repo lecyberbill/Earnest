@@ -194,6 +194,27 @@ pub fn fetch_web_page(url: &str, max_chars: usize) -> Result<Value, String> {
     let text = resp.text().map_err(|e| format!("Erreur lecture contenu: {}", e))?;
 
     let extracted = web_reader::extract_markdown(&text, max_chars);
+    let looks_like_spa = extracted.markdown.trim().len() < 220
+        || (extracted.markdown.trim().len() < 400
+            && (text.contains("Enable JavaScript")
+                || text.contains("id=\"root\"")
+                || text.contains("id=\"app\"")));
+
+    if looks_like_spa {
+        if let Ok(rendered) = earnest_browser::fetch_rendered_text(url, max_chars) {
+            let cdp_len = rendered["content"].as_str().map(str::len).unwrap_or(0);
+            if cdp_len > extracted.markdown.trim().len() {
+                return Ok(serde_json::json!({
+                    "status_code": status,
+                    "title": rendered["title"],
+                    "description": extracted.metadata.description,
+                    "truncated": rendered["truncated"],
+                    "rendered_via_cdp": true,
+                    "content": rendered["content"]
+                }));
+            }
+        }
+    }
 
     Ok(serde_json::json!({
         "status_code": status,

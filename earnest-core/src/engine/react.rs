@@ -170,6 +170,11 @@ impl<'a> ReActEngine<'a> {
                     | "git_rollback"
                     | "restore_snapshot"
                     | "verify_tests"
+                    | "browser_open"
+                    | "browser_click"
+                    | "browser_type"
+                    | "browser_screenshot"
+                    | "browser_close"
                     | "check_js_syntax"
                     | "create_docx"
                     | "create_xlsx"
@@ -351,6 +356,58 @@ impl<'a> ReActEngine<'a> {
             "git_rollback" => dispatch_git_rollback(args),
             "restore_snapshot" => dispatch_restore_snapshot(args),
             "verify_tests" => dispatch_verify_tests(args),
+            "browser_open" => {
+                let url = args["url"].as_str().unwrap_or("");
+                let visible = args["visible"].as_bool().unwrap_or(false);
+                match earnest_browser::browser_open(url, visible) {
+                    Ok(v) => v.to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                }
+            }
+            "browser_click" => {
+                let target = args["target"]
+                    .as_str()
+                    .map(str::to_string)
+                    .or_else(|| args["target"].as_u64().map(|n| n.to_string()))
+                    .or_else(|| args["ref_id"].as_u64().map(|n| n.to_string()))
+                    .unwrap_or_default();
+                match earnest_browser::browser_click(&target) {
+                    Ok(v) => v.to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                }
+            }
+            "browser_type" => {
+                let target = args["target"]
+                    .as_str()
+                    .map(str::to_string)
+                    .or_else(|| args["target"].as_u64().map(|n| n.to_string()))
+                    .or_else(|| args["ref_id"].as_u64().map(|n| n.to_string()))
+                    .unwrap_or_default();
+                let text = args["text"].as_str().unwrap_or("");
+                let submit = args["submit"].as_bool().unwrap_or(false);
+                match earnest_browser::browser_type(&target, text, submit) {
+                    Ok(v) => v.to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                }
+            }
+            "browser_screenshot" => {
+                let raw_path = args["path"].as_str().unwrap_or("browser_capture.png");
+                let mut out_path = Self::resolve_output_dir(self.output_dir.as_deref());
+                let p = std::path::Path::new(raw_path);
+                if p.is_absolute() {
+                    out_path = p.to_path_buf();
+                } else {
+                    out_path = out_path.join(p);
+                }
+                match earnest_browser::browser_screenshot(&out_path) {
+                    Ok(bytes) => serde_json::json!({"status": "ok", "path": out_path.display().to_string(), "bytes": bytes}).to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                }
+            }
+            "browser_close" => match earnest_browser::browser_close() {
+                Ok(_) => serde_json::json!({"status": "ok"}).to_string(),
+                Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+            },
             "list_dir" => {
                 let path = args["path"].as_str().unwrap_or(".");
                 let max_entries = args["max_entries"].as_u64().unwrap_or(80) as usize;
@@ -553,8 +610,8 @@ impl<'a> ReActEngine<'a> {
         let system_prompt = format!(
             "Tu es Earnest, un système agentique autonome propulsé par un moteur Rust natif ultra-robuste. \
 Date et heure actuelles : {}. \
-Tu résous la tâche pas à pas (ReAct). Tu disposes d'un accès complet à Internet et au web via 'web_search' et 'web_fetch'. \
-Utilise également les autres outils mis à disposition (read_file, read_symbol, edit_file, list_dir, grep_search, workspace_map, symbol_search, git_status, git_diff, git_rollback, verify_tests, terminal_exec, create_artifact, create_docx, create_xlsx, create_pptx, create_pdf, create_svg, check_js_syntax, store_memory, recall_memory, list_skills, read_skill) quand nécessaire. \
+Tu résous la tâche pas à pas (ReAct). Tu disposes d'un accès complet à Internet, au web et au pilotage de navigateur via 'web_search', 'web_fetch', 'browser_open', 'browser_click', 'browser_type', 'browser_screenshot', 'browser_close'. \
+Utilise également les autres outils mis à disposition (read_file, read_symbol, edit_file, list_dir, grep_search, workspace_map, symbol_search, git_status, git_diff, git_rollback, restore_snapshot, verify_tests, terminal_exec, create_artifact, create_docx, create_xlsx, create_pptx, create_pdf, create_svg, check_js_syntax, store_memory, recall_memory, list_skills, read_skill) quand nécessaire. \
 {} \
 Environnement réel capturé : {}. \
 Dossier de sortie des livrables : {}. Sauf indication contraire explicite dans la consigne, écris tous les fichiers livrables et scripts générés dans ce dossier (jamais dans target\\release ou un dossier système). \

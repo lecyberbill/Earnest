@@ -36,6 +36,7 @@ earnest-pdf = { path = "../crates/earnest-pdf" }
 earnest-svg = { path = "../crates/earnest-svg" }
 lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "builder", "rustls-tls"] }
 web-reader = { path = "../crates/web-reader" }
+earnest-browser = { path = "../crates/earnest-browser" }
 shell-guard = { path = "../crates/shell-guard" }
 cron_pulse = { path = "../crates/cron-pulse" }
 dotenv_shield = { path = "../crates/dotenv-shield" }

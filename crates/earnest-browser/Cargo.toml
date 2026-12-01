@@ -1,0 +1,9 @@
+[package]
+name = "earnest-browser"
+version = "0.1.0"
+edition = "2021"
+description = "Synchronous Chrome/Edge DevTools Protocol (CDP) browser automation crate for Earnest"
+
+[dependencies]
+serde_json = "1.0"
+tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }

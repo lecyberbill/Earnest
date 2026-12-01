@@ -110,6 +110,72 @@ pub fn get_primitive_tools_schemas() -> Vec<Value> {
         serde_json::json!({
             "type": "function",
             "function": {
+                "name": "browser_open",
+                "description": "Ouvre une URL dans Chrome/Edge (CDP), attend le rendu JS et renvoie le texte lisible + la liste numérotée [ref_id] des éléments cliquables/champs.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": { "type": "string", "description": "URL HTTP/HTTPS à ouvrir" },
+                        "visible": { "type": "boolean", "description": "true pour afficher la fenêtre navigateur (défaut: false, headless)" }
+                    },
+                    "required": ["url"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "browser_click",
+                "description": "Clique sur un élément du navigateur par son numéro `ref_id` (ex: '2') ou sélecteur CSS, puis renvoie le nouveau snapshot.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "target": { "type": "string", "description": "Numéro ref_id (ex: '2') ou sélecteur CSS" }
+                    },
+                    "required": ["target"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "browser_type",
+                "description": "Saisit du texte dans un champ par son `ref_id` ou sélecteur CSS, avec soumission optionnelle.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "target": { "type": "string", "description": "Numéro ref_id (ex: '1') ou sélecteur CSS" },
+                        "text": { "type": "string", "description": "Texte à saisir" },
+                        "submit": { "type": "boolean", "description": "Soumettre/Entrée après saisie (défaut: false)" }
+                    },
+                    "required": ["target", "text"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "browser_screenshot",
+                "description": "Prend une capture d'écran PNG de la page courante dans le dossier de sortie.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Nom ou chemin du PNG (défaut: 'browser_capture.png')" }
+                    }
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "browser_close",
+                "description": "Ferme la session navigateur CDP active.",
+                "parameters": { "type": "object", "properties": {} }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
                 "name": "terminal_exec",
                 "description": "Exécute une commande terminal sécurisée (PowerShell / Bash) pour inspecter l'hôte ou manipuler des fichiers.",
                 "parameters": {

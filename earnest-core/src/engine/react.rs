@@ -691,7 +691,7 @@ Quand ta mission est entièrement accomplie et vérifiée sur disque, fournis di
                     continue;
                 }
                 final_answer = chat_res.content;
-                if self.goal_mode && !receipt.is_empty() {
+                if !receipt.is_empty() {
                     let receipt_md = receipt.format_markdown();
                     push_live_log("RECEIPT", &receipt.format_compact());
                     final_answer.push_str("\n\n");

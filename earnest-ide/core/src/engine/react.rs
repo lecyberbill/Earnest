@@ -2271,13 +2271,14 @@ impl<'a> ReActEngine<'a> {
         };
         let Some(base_backend) = backends
             .iter()
-            .find(|b| b.model == target_model || b.name == target_model)
+            .find(|b| b.id == target_model || b.model == target_model || b.name == target_model)
             .or_else(|| backends.first())
         else {
             return serde_json::json!({"status": "error", "error": "Aucun backend LLM configuré pour l'Architecte."}).to_string();
         };
 
-        push_live_log("ARCH", &format!("🏛️ [ESCALADE ARCHITECTE → {}] {}", target_model, problem));
+        let resolved_model = base_backend.model.clone();
+        push_live_log("ARCH", &format!("🏛️ [ESCALADE ARCHITECTE → {}] {}", resolved_model, problem));
 
         let prompt = format!(
             "Tu es l'Architecte Mode 3 d'Earnest IDE. Le modèle d'exécution Mode 2 est bloqué et te demande conseil.\n\n\
@@ -2308,19 +2309,19 @@ impl<'a> ReActEngine<'a> {
         let client = crate::llm::client::LLMClient::new(
             &base_backend.provider_type,
             &base_backend.base_url,
-            &target_model,
+            &resolved_model,
             base_backend.api_key.clone(),
         );
         match client.chat_completion(&msgs, None) {
             Ok(res) => serde_json::json!({
                 "status": "ok",
-                "architect_model": target_model,
+                "architect_model": resolved_model,
                 "guidance": res.content,
             })
             .to_string(),
             Err(e) => serde_json::json!({
                 "status": "error",
-                "architect_model": target_model,
+                "architect_model": resolved_model,
                 "error": format!("Échec consultation Architecte : {}", e),
             })
             .to_string(),

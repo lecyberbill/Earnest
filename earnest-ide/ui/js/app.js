@@ -3486,7 +3486,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 const hadApproval = !!currentPendingApproval;
                 govApprovalModal.classList.remove('open');
                 currentPendingApproval = null;
-                refreshGovernanceStatus();
+                await refreshGovernanceStatus();
                 if (hadApproval && agentPrompt) {
                     agentPrompt.value = resumePrompt;
                     executeAgentPrompt();

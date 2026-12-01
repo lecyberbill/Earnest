@@ -625,10 +625,16 @@ impl<'a> ReActEngine<'a> {
                 } else {
                     args["invariants_hash"].as_str().unwrap_or("").to_string()
                 };
+                let modal_summary = if summary.chars().count() > 4_000 {
+                    let head: String = summary.chars().take(4_000).collect();
+                    format!("{}\n\n*(Feuille de route complète enregistrée dans `.ide/ARCHITECTURE_ROADMAP.md`)*", head)
+                } else {
+                    summary.to_string()
+                };
                 (serde_json::json!({
                     "status": "awaiting_approval",
                     "action": "architecture_review",
-                    "summary": summary,
+                    "summary": modal_summary,
                     "invariants_hash": hash,
                     "message": "Revue d'architecture demandée. En attente de confirmation humaine dans l'UI Earnest IDE..."
                 }).to_string(), Some("AwaitingArchitectureReview".to_string()))
@@ -1792,7 +1798,11 @@ impl<'a> ReActEngine<'a> {
                 };
 
                 let sanitized_output = log_sanitizer::sanitize_text(&raw_output);
-                let mut tool_output = context_trimmer::truncate_tool_output(&sanitized_output, 16_000);
+                let mut tool_output = if raw_output.contains("\"awaiting_approval\"") {
+                    sanitized_output
+                } else {
+                    context_trimmer::truncate_tool_output(&sanitized_output, 16_000)
+                };
                 push_live_log("OUTPUT", &format!("← {} : {}", fn_name, context_trimmer::truncate_tool_output(&tool_output, 220)));
                 if repeat_count >= 3 {
                     tool_output.push_str("\n\n[ANTI-LOOP] Attention : tu viens de répéter exactement le même appel 3 fois de suite. Change d'approche, passe à l'étape suivante ou conclus.");

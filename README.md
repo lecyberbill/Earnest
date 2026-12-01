@@ -292,7 +292,7 @@ at your option.
 - [TransRust Flux3 Stress-Test](docs/STRESS_TEST_TRANSRUST_FLUX3.md) — Complex multi-module Rust stress-test
 
 ### Architecture & Specs
-- [Technical Report](docs/TECHNICAL_REPORT.md) · [Architecture Spec](docs/spe.md) · [Atlas](ATLAS.md)
+- [Technical Report](docs/TECHNICAL_REPORT.md) · [Test & E2E Run Log](docs/TEST_AND_E2E_LOG.md) · [Architecture Spec](docs/spe.md) · [Atlas](ATLAS.md)
 
 ---
 

@@ -1396,6 +1396,9 @@
                                         <option value="medium" selected>Medium</option>
                                         <option value="high">High</option>
                                     </select>
+                                    <button id="btn-llm-choose" class="icon-btn"
+                                        title="Choisir les modèles Architecture (Mode 3) et Réalisation (Mode 2)"
+                                        style="display: none; padding: 2px 8px; font-size: 0.7rem; border-radius: 4px; border: 1px solid rgba(56, 189, 248, 0.45); color: #38bdf8; background: rgba(56, 189, 248, 0.08); white-space: nowrap;">LLM Choose</button>
                                 </div>
                                 <div style="display: flex; gap: 0.35rem; align-items: center;">
                                     <button id="btn-agent-stop" class="icon-btn"
@@ -1565,6 +1568,30 @@
         <div style="display: flex; gap: 0.4rem; flex-shrink: 0;">
             <button id="btn-lsp-banner-install" class="btn-primary" style="padding: 4px 10px; font-size: 0.7rem;">Installer</button>
             <button id="btn-lsp-banner-dismiss" class="icon-btn" style="padding: 4px 8px; font-size: 0.7rem; border: 1px solid var(--border-subtle); border-radius: 4px;">Ignorer</button>
+        </div>
+    </div>
+
+    <div id="llm-choose-modal"
+        style="display: none; position: fixed; inset: 0; z-index: 980; background: rgba(2, 6, 23, 0.72); align-items: center; justify-content: center;">
+        <div style="width: 400px; max-width: 92vw; background: var(--surface-panel, #0f172a); border: 1px solid var(--accent-blue, #38bdf8); border-radius: 10px; box-shadow: 0 16px 40px rgba(0,0,0,0.6); overflow: hidden;">
+            <div style="padding: 0.75rem 1rem; border-bottom: 1px solid var(--border-subtle); display: flex; justify-content: space-between; align-items: center;">
+                <span style="font-weight: 700; font-size: 0.85rem; color: #38bdf8;">LLM Choose — Gouvernance</span>
+                <span style="font-size: 0.68rem; color: var(--text-muted);">Mode 3 → Mode 2</span>
+            </div>
+            <div style="padding: 1rem; display: flex; flex-direction: column; gap: 0.85rem; font-size: 0.78rem;">
+                <div>
+                    <label for="llm-choose-arch" style="display: block; color: #38bdf8; font-weight: 600; margin-bottom: 0.3rem;">Architecture (Mode 3)</label>
+                    <select id="llm-choose-arch" style="width: 100%; background: #0b0f19; border: 1px solid var(--border-subtle); color: #e2e8f0; font-size: 0.76rem; padding: 6px 8px; border-radius: 5px; font-family: var(--font-mono);"></select>
+                </div>
+                <div>
+                    <label for="llm-choose-real" style="display: block; color: #4ade80; font-weight: 600; margin-bottom: 0.3rem;">Réalisation (Mode 2)</label>
+                    <select id="llm-choose-real" style="width: 100%; background: #0b0f19; border: 1px solid var(--border-subtle); color: #e2e8f0; font-size: 0.76rem; padding: 6px 8px; border-radius: 5px; font-family: var(--font-mono);"></select>
+                </div>
+            </div>
+            <div style="padding: 0.65rem 1rem; border-top: 1px solid var(--border-subtle); display: flex; justify-content: flex-end; gap: 0.5rem;">
+                <button id="btn-llm-choose-cancel" class="icon-btn" style="border: 1px solid var(--border-subtle); padding: 4px 12px; font-size: 0.75rem; border-radius: 5px;">Annuler</button>
+                <button id="btn-llm-choose-ok" class="btn-primary" style="padding: 4px 16px; font-size: 0.75rem; border-radius: 5px;">OK</button>
+            </div>
         </div>
     </div>
 

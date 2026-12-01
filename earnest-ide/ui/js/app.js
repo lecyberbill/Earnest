@@ -183,21 +183,23 @@ document.addEventListener('DOMContentLoaded', () => {
         btnAgentStop.addEventListener('click', stopCurrentRun);
     }
     const chatModelSel = document.getElementById('chat-model-select');
+    async function applyActiveModel(val) {
+        if (!val) return;
+        if (chatModelSel && chatModelSel.value !== val) chatModelSel.value = val;
+        if (prefDefaultModel) prefDefaultModel.value = val;
+        try {
+            await fetch('/api/ide/settings', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ default_model: val })
+            });
+            const badge = document.getElementById('status-active-model');
+            if (badge) badge.textContent = `Model: ${val}`;
+            if (typeof refreshEffortDropdown === 'function') refreshEffortDropdown(val);
+        } catch (e) {}
+    }
     if (chatModelSel) {
-        chatModelSel.addEventListener('change', async () => {
-            const val = chatModelSel.value;
-            if (prefDefaultModel) prefDefaultModel.value = val;
-            try {
-                await fetch('/api/ide/settings', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ default_model: val })
-                });
-                const badge = document.getElementById('status-active-model');
-                if (badge) badge.textContent = `Model: ${val}`;
-                if (typeof refreshEffortDropdown === 'function') refreshEffortDropdown(val);
-            } catch (e) {}
-        });
+        chatModelSel.addEventListener('change', () => applyActiveModel(chatModelSel.value));
     }
     const chatEffortSel = document.getElementById('chat-effort-select');
     async function refreshEffortDropdown(modelId) {
@@ -3193,6 +3195,78 @@ document.addEventListener('DOMContentLoaded', () => {
     const btnGovReject = document.getElementById('btn-gov-reject');
 
     let currentPendingApproval = null;
+    let currentGovMode = 'normal';
+    const btnLlmChoose = document.getElementById('btn-llm-choose');
+    const llmChooseModal = document.getElementById('llm-choose-modal');
+    const llmChooseArch = document.getElementById('llm-choose-arch');
+    const llmChooseReal = document.getElementById('llm-choose-real');
+    const btnLlmChooseCancel = document.getElementById('btn-llm-choose-cancel');
+    const btnLlmChooseOk = document.getElementById('btn-llm-choose-ok');
+
+    function getGovLlmPair() {
+        try {
+            const raw = localStorage.getItem('earnest_gov_llm_pair');
+            return raw ? JSON.parse(raw) : null;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function saveGovLlmPair(pair) {
+        try {
+            localStorage.setItem('earnest_gov_llm_pair', JSON.stringify(pair));
+            fetch('/api/ide/kv_state', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ key: 'earnest_gov_llm_pair', value: JSON.stringify(pair) })
+            }).catch(() => {});
+        } catch (e) {}
+    }
+
+    function updateLlmChooseTooltip() {
+        if (!btnLlmChoose) return;
+        const pair = getGovLlmPair();
+        if (pair && (pair.arch_model || pair.real_model)) {
+            btnLlmChoose.title = `Architecture: ${pair.arch_model || '-'} | Réalisation: ${pair.real_model || '-'}`;
+        }
+    }
+
+    if (btnLlmChoose && llmChooseModal) {
+        btnLlmChoose.addEventListener('click', () => {
+            if (chatModelSel && llmChooseArch && llmChooseReal) {
+                const optsHtml = chatModelSel.innerHTML;
+                llmChooseArch.innerHTML = optsHtml;
+                llmChooseReal.innerHTML = optsHtml;
+                const pair = getGovLlmPair() || {};
+                const cur = chatModelSel.value;
+                if (pair.arch_model) llmChooseArch.value = pair.arch_model;
+                else if (cur) llmChooseArch.value = cur;
+                if (pair.real_model) llmChooseReal.value = pair.real_model;
+                else if (cur) llmChooseReal.value = cur;
+            }
+            llmChooseModal.style.display = 'flex';
+        });
+        if (btnLlmChooseCancel) {
+            btnLlmChooseCancel.addEventListener('click', () => {
+                llmChooseModal.style.display = 'none';
+            });
+        }
+        if (btnLlmChooseOk) {
+            btnLlmChooseOk.addEventListener('click', async () => {
+                const pair = {
+                    arch_model: llmChooseArch ? llmChooseArch.value : '',
+                    real_model: llmChooseReal ? llmChooseReal.value : '',
+                };
+                saveGovLlmPair(pair);
+                updateLlmChooseTooltip();
+                llmChooseModal.style.display = 'none';
+                const target = currentGovMode === 'architecture'
+                    ? pair.arch_model
+                    : (currentGovMode === 'constrained' ? pair.real_model : '');
+                if (target) await applyActiveModel(target);
+            });
+        }
+    }
 
     async function refreshGovernanceStatus() {
         if (!govBadge) return;
@@ -3200,6 +3274,12 @@ document.addEventListener('DOMContentLoaded', () => {
             const res = await fetch(`/api/ide/governance/status?root=${encodeURIComponent(state.currentRoot || '.')}`);
             const data = await res.json();
             const mode = data.mode || 'normal';
+            currentGovMode = mode;
+
+            if (btnLlmChoose) {
+                btnLlmChoose.style.display = (mode === 'architecture' || mode === 'constrained') ? 'inline-block' : 'none';
+                updateLlmChooseTooltip();
+            }
 
             if (mode === 'normal') {
                 govIndicator.style.background = '#94a3b8';
@@ -3209,6 +3289,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 govIndicator.style.background = '#38bdf8';
                 govModeText.textContent = window.t ? window.t('gov.mode_archi') : 'Mode 3: Archi';
                 govBadge.title = 'Mode Architecture Spec-First : Zéro code, conception invariants';
+                const pair = getGovLlmPair();
+                if (pair && pair.arch_model && chatModelSel && chatModelSel.value !== pair.arch_model) {
+                    await applyActiveModel(pair.arch_model);
+                }
             } else if (mode === 'constrained') {
                 const isVerified = data.integrity && data.integrity.status === 'verified';
                 govIndicator.style.background = isVerified ? '#4ade80' : '#f87171';
@@ -3218,6 +3302,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 govBadge.title = isVerified
                     ? `Mode Contraint : ${data.contracts.count} contrat(s) scellé(s) SHA-256`
                     : 'Alerte : Sceau cryptographique non vérifié !';
+                const pair = getGovLlmPair();
+                if (pair && pair.real_model && chatModelSel && chatModelSel.value !== pair.real_model) {
+                    await applyActiveModel(pair.real_model);
+                }
             }
             updateGovernanceContractsBar(data, state.currentRoot);
         } catch (e) {

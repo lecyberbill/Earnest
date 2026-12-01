@@ -602,6 +602,13 @@ impl<'a> ReActEngine<'a> {
             // 3. request_architecture_review (Interruption asynchrone pour revue humaine)
             "request_architecture_review" => {
                 let summary = args["summary"].as_str().unwrap_or("");
+                if !summary.trim().is_empty() {
+                    let roadmap_path = self.workspace_root.join(".ide/ARCHITECTURE_ROADMAP.md");
+                    if let Some(parent) = roadmap_path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    let _ = std::fs::write(&roadmap_path, summary);
+                }
                 let inv_path = self.workspace_root.join(&policy.invariants_file);
                 if !inv_path.is_file() {
                     return (serde_json::json!({
@@ -1415,8 +1422,8 @@ impl<'a> ReActEngine<'a> {
         // Prompt système adapté selon le Mode de gouvernance
         let mode_desc = match policy.mode {
             GovernanceMode::Normal => "MODE 1 (NORMAL) : Tu as un accès libre aux outils de développement usuels. Garde ta réflexion (thinking) très courte (quelques lignes max, JAMAIS de brouillons de code complets dedans) et passe immédiatement à l'action avec 'write_file' / 'edit_file' fichier par fichier, puis vérifie avec 'terminal_exec'.",
-            GovernanceMode::Architecture => "MODE 3 (ARCHITECTURE / SPEC-FIRST) : Garde ta réflexion (thinking) très courte et factuelle. Interdiction FORMELLE d'écrire ou modifier du code source directement. Conçois uniquement l'architecture et formalise les contrats d'invariants ('add_invariant' avec id, title, statement, target_file, test_query) puis demande la validation humaine via 'request_architecture_review'.",
-            GovernanceMode::Constrained => "MODE 2 (CONTRAINT PAR INVARIANTS) : Garde ta réflexion (thinking) très courte et factuelle ; passe directement aux appels d'outils. Toute modification de code passe IMPÉRATIVEMENT par 'write_code' et est validée en sandbox isolée (shadow worktree) par les sondes scellées. Modifie UN seul fichier à la fois : utilise 'target'/'replacement' pour les éditions ciblées, ou 'stage_only: true' fichier par fichier puis 'shadow_validate_and_merge' (ou un dernier 'write_code' sans 'stage_only') pour lancer les sondes et fusionner. Les fichiers déjà présents sur le disque ou stagés dans le shadow worktree sont conservés. Dès que la fusion réussit et les sondes passent, fournis ta réponse finale sans appel inutile. Si tu es bloqué par un contrat, utilise 'request_contract_mutation'.",
+            GovernanceMode::Architecture => "MODE 3 (ARCHITECTURE / SPEC-FIRST) : Garde ta réflexion (thinking) très courte et factuelle. Interdiction FORMELLE d'écrire ou modifier du code source directement. Conçois uniquement l'architecture et formalise les contrats d'invariants ('add_invariant' avec id, title, statement, target_file, test_query) puis demande la validation humaine via 'request_architecture_review'. IMPORTANT : dans `request_architecture_review(summary)`, rédige une FEUILLE DE ROUTE EXÉCUTABLE et auto-suffisante pour un petit modèle en Mode 2 (fichiers exacts à créer, packages/versions exacts vérifiés via web_search/web_fetch si besoin, signatures/endpoints exacts, étapes ordonnées et commandes de test) afin qu'il n'ait qu'à dérouler sans poser aucune question.",
+            GovernanceMode::Constrained => "MODE 2 (CONTRAINT PAR INVARIANTS) : Garde ta réflexion (thinking) très courte et factuelle ; passe directement aux appels d'outils. Suis étape par étape la `[FEUILLE DE ROUTE D'ARCHITECTURE VALIDÉE]` ci-dessous sans poser de question. Toute modification de code passe IMPÉRATIVEMENT par 'write_code' et est validée en sandbox isolée (shadow worktree) par les sondes scellées. Modifie UN seul fichier à la fois : utilise 'target'/'replacement' pour les éditions ciblées, ou 'stage_only: true' fichier par fichier puis 'shadow_validate_and_merge' (ou un dernier 'write_code' sans 'stage_only') pour lancer les sondes et fusionner. Les fichiers déjà présents sur le disque ou stagés dans le shadow worktree sont conservés. Dès que la fusion réussit et les sondes passent, fournis ta réponse finale sans appel inutile. Si tu es bloqué par un contrat, utilise 'request_contract_mutation'.",
         };
 
         let workspace_map_context = match symbol_index::workspace_map(&self.workspace_root, 15, 5) {
@@ -1428,17 +1435,26 @@ impl<'a> ReActEngine<'a> {
         };
 
         let shadow_context = if policy.mode == GovernanceMode::Constrained {
+            let mut ctx = String::new();
+            let roadmap_path = self.workspace_root.join(".ide/ARCHITECTURE_ROADMAP.md");
+            if let Ok(roadmap) = std::fs::read_to_string(&roadmap_path) {
+                if !roadmap.trim().is_empty() {
+                    let bounded: String = roadmap.chars().take(4_500).collect();
+                    ctx.push_str("\n\n[FEUILLE DE ROUTE D'ARCHITECTURE VALIDÉE — EXÉCUTE SANS POSER DE QUESTION]\n");
+                    ctx.push_str(&bounded);
+                    ctx.push('\n');
+                }
+            }
             let runner = ShadowRunner::new(&self.workspace_root, &policy.shadow_env.path, policy.shadow_env.timeout_ms);
             let staged = runner.list_shadow_staged_files();
-            if staged.is_empty() {
-                String::new()
-            } else {
-                format!(
+            if !staged.is_empty() {
+                ctx.push_str(&format!(
                     "\n\n[SHADOW WORKTREE ACTIF ({} fichier(s) déjà stagé(s))]\n{}\n(Utilise `shadow_check` pour compiler/tester en sandbox sans tout relire, ou `read_file` qui lit automatiquement la version shadow.)",
                     staged.len(),
                     staged.iter().take(25).cloned().collect::<Vec<_>>().join(", ")
-                )
+                ));
             }
+            ctx
         } else {
             String::new()
         };

@@ -376,7 +376,7 @@ impl<'a> ReActEngine<'a> {
 
                     if cur_count >= policy.guardrails.max_consecutive_failures {
                         let alert_msg = format!(
-                            "SEUIL CRITIQUE ATTEINT : {} échecs consécutifs sur la sonde '{}'. L'outil write_code est maintenant BLOQUÉ. Vous DEVEZ obligatoirement appeler 'report_checkpoint_status' pour fournir un diagnostic de cause racine et une stratégie avant toute reprise.",
+                            "SEUIL CRITIQUE ATTEINT : {} échecs consécutifs sur la sonde '{}'. L'outil write_code est maintenant BLOQUÉ. Appelle d'abord 'ask_architect' (escalade vers le modèle Architecte) pour obtenir un plan de déblocage, ou 'report_checkpoint_status' pour fournir un diagnostic de cause racine.",
                             cur_count, failed_probe_id
                         );
                         (serde_json::json!({
@@ -863,6 +863,7 @@ impl<'a> ReActEngine<'a> {
             "register_slash_command" => (self.tool_register_slash_command(args), None),
             "list_slash_commands" => (self.tool_list_slash_commands(), None),
             "remove_slash_command" => (self.tool_remove_slash_command(args), None),
+            "ask_architect" => (self.tool_ask_architect(args), None),
             "edit_file" => {
                 if policy.mode == GovernanceMode::Architecture {
                     return (serde_json::json!({
@@ -1276,8 +1277,12 @@ impl<'a> ReActEngine<'a> {
                     .filter(|t| allowed_std.contains(&t["function"]["name"].as_str().unwrap_or("")))
                     .collect();
 
+                let has_arch = self.resolve_architect_pair().is_some();
                 let mut g: Vec<Value> = gov_tools.into_iter()
-                    .filter(|t| allowed_gov.contains(&t["function"]["name"].as_str().unwrap_or("")))
+                    .filter(|t| {
+                        let name = t["function"]["name"].as_str().unwrap_or("");
+                        allowed_gov.contains(&name) && (name != "ask_architect" || has_arch)
+                    })
                     .collect();
 
                 tools.append(&mut g);
@@ -1287,14 +1292,18 @@ impl<'a> ReActEngine<'a> {
             // Mode 2 (Contraint / Invariants & Shadow Sandbox)
             GovernanceMode::Constrained => {
                 let allowed_std = ["read_file", "list_files", "grep_search", "workspace_map", "web_search", "web_fetch", "ask_user_question", "store_memory", "recall_memory", "recall_recent_runs", "kb_list_products", "kb_search", "kb_propose", "register_hook", "list_hooks", "remove_hook", "register_slash_command", "list_slash_commands", "remove_slash_command"];
-                let allowed_gov = ["write_code", "shadow_check", "shadow_copy", "shadow_validate_and_merge", "query_invariants", "request_contract_mutation", "report_checkpoint_status", "symbol_search"];
+                let allowed_gov = ["write_code", "shadow_check", "shadow_copy", "shadow_validate_and_merge", "query_invariants", "request_contract_mutation", "report_checkpoint_status", "ask_architect", "symbol_search"];
 
                 let mut tools: Vec<Value> = std_tools.into_iter()
                     .filter(|t| allowed_std.contains(&t["function"]["name"].as_str().unwrap_or("")))
                     .collect();
 
+                let has_arch = self.resolve_architect_pair().is_some();
                 let mut g: Vec<Value> = gov_tools.into_iter()
-                    .filter(|t| allowed_gov.contains(&t["function"]["name"].as_str().unwrap_or("")))
+                    .filter(|t| {
+                        let name = t["function"]["name"].as_str().unwrap_or("");
+                        allowed_gov.contains(&name) && (name != "ask_architect" || has_arch)
+                    })
                     .collect();
 
                 tools.append(&mut g);
@@ -1423,7 +1432,7 @@ impl<'a> ReActEngine<'a> {
         let mode_desc = match policy.mode {
             GovernanceMode::Normal => "MODE 1 (NORMAL) : Tu as un accès libre aux outils de développement usuels. Garde ta réflexion (thinking) très courte (quelques lignes max, JAMAIS de brouillons de code complets dedans) et passe immédiatement à l'action avec 'write_file' / 'edit_file' fichier par fichier, puis vérifie avec 'terminal_exec'.",
             GovernanceMode::Architecture => "MODE 3 (ARCHITECTURE / SPEC-FIRST) : Garde ta réflexion (thinking) très courte et factuelle. Interdiction FORMELLE d'écrire ou modifier du code source directement. Conçois uniquement l'architecture et formalise les contrats d'invariants ('add_invariant' avec id, title, statement, target_file, test_query) puis demande la validation humaine via 'request_architecture_review'. IMPORTANT : dans `request_architecture_review(summary)`, rédige une FEUILLE DE ROUTE EXÉCUTABLE et auto-suffisante pour un petit modèle en Mode 2 (fichiers exacts à créer, packages/versions exacts vérifiés via web_search/web_fetch si besoin, signatures/endpoints exacts, étapes ordonnées et commandes de test) afin qu'il n'ait qu'à dérouler sans poser aucune question.",
-            GovernanceMode::Constrained => "MODE 2 (CONTRAINT PAR INVARIANTS) : Garde ta réflexion (thinking) très courte et factuelle ; passe directement aux appels d'outils. Suis étape par étape la `[FEUILLE DE ROUTE D'ARCHITECTURE VALIDÉE]` ci-dessous sans poser de question. Toute modification de code passe IMPÉRATIVEMENT par 'write_code' et est validée en sandbox isolée (shadow worktree) par les sondes scellées. Modifie UN seul fichier à la fois : utilise 'target'/'replacement' pour les éditions ciblées, ou 'stage_only: true' fichier par fichier puis 'shadow_validate_and_merge' (ou un dernier 'write_code' sans 'stage_only') pour lancer les sondes et fusionner. Les fichiers déjà présents sur le disque ou stagés dans le shadow worktree sont conservés. Dès que la fusion réussit et les sondes passent, fournis ta réponse finale sans appel inutile. Si tu es bloqué par un contrat, utilise 'request_contract_mutation'.",
+            GovernanceMode::Constrained => "MODE 2 (CONTRAINT PAR INVARIANTS) : Garde ta réflexion (thinking) très courte et factuelle ; passe directement aux appels d'outils. Suis étape par étape la `[FEUILLE DE ROUTE D'ARCHITECTURE VALIDÉE]` ci-dessous sans poser de question. Toute modification de code passe IMPÉRATIVEMENT par 'write_code' et est validée en sandbox isolée (shadow worktree) par les sondes scellées. Modifie UN seul fichier à la fois : utilise 'target'/'replacement' pour les éditions ciblées, ou 'stage_only: true' fichier par fichier puis 'shadow_validate_and_merge' (ou un dernier 'write_code' sans 'stage_only') pour lancer les sondes et fusionner. Les fichiers déjà présents sur le disque ou stagés dans le shadow worktree sont conservés. Dès que la fusion réussit et les sondes passent, fournis ta réponse finale sans appel inutile. Si tu coinces sur une erreur persistante, appelle `ask_architect` pour consulter le modèle Architecte, ou `request_contract_mutation` si un contrat est bloquant.",
         };
 
         let workspace_map_context = match symbol_index::workspace_map(&self.workspace_root, 15, 5) {
@@ -2206,6 +2215,106 @@ impl<'a> ReActEngine<'a> {
             });
         }
         Some(Ok(SlashDispatch::ExpandedPrompt(rendered)))
+    }
+
+    fn resolve_architect_pair(&self) -> Option<(String, String)> {
+        for wal_path in [
+            std::path::Path::new(".ide").join("ide_state.wal"),
+            self.workspace_root.join(".ide").join("ide_state.wal"),
+        ] {
+            if let Ok(engine) = kv_wal_engine::Engine::open(&wal_path) {
+                if let Some(bytes) = engine.get(b"earnest_gov_llm_pair") {
+                    if let Ok(val) = serde_json::from_slice::<Value>(&bytes) {
+                        let arch = val["arch_model"].as_str().map(str::trim).unwrap_or("");
+                        let real = val["real_model"].as_str().map(str::trim).unwrap_or("");
+                        if !arch.is_empty() && !real.is_empty() && arch != real {
+                            return Some((arch.to_string(), real.to_string()));
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn tool_ask_architect(&self, args: &Value) -> String {
+        let problem = args["problem"].as_str().unwrap_or("").trim();
+        if problem.is_empty() {
+            return serde_json::json!({"status": "error", "error": "champ 'problem' requis"}).to_string();
+        }
+        let Some((target_model, _)) = self.resolve_architect_pair() else {
+            return serde_json::json!({
+                "status": "error",
+                "error": "Escalade désactivée : sélectionnez deux modèles différents (Architecture vs Réalisation) dans LLM Choose."
+            }).to_string();
+        };
+        let error_output = args["error_output"].as_str().unwrap_or("");
+        let tried = args["tried"].as_str().unwrap_or("");
+        let roadmap = std::fs::read_to_string(self.workspace_root.join(".ide/ARCHITECTURE_ROADMAP.md"))
+            .unwrap_or_default();
+        let roadmap_excerpt: String = roadmap.chars().take(2_500).collect();
+
+        let backends = if !self.router.backends.is_empty() {
+            self.router.backends.clone()
+        } else {
+            LLMRouter::from_db(self.conn).backends
+        };
+        let Some(base_backend) = backends
+            .iter()
+            .find(|b| b.model == target_model || b.name == target_model)
+            .or_else(|| backends.first())
+        else {
+            return serde_json::json!({"status": "error", "error": "Aucun backend LLM configuré pour l'Architecte."}).to_string();
+        };
+
+        push_live_log("ARCH", &format!("🏛️ [ESCALADE ARCHITECTE → {}] {}", target_model, problem));
+
+        let prompt = format!(
+            "Tu es l'Architecte Mode 3 d'Earnest IDE. Le modèle d'exécution Mode 2 est bloqué et te demande conseil.\n\n\
+            Feuille de route :\n{}\n\n\
+            Blocage signalé :\n{}\n\n\
+            Sortie d'erreur :\n{}\n\n\
+            Déjà tenté :\n{}\n\n\
+            Réponds de façon chirurgicale : (1) cause racine exacte, (2) correction concrète fichier par fichier (signatures/code exacts à appliquer avec `write_code`).",
+            roadmap_excerpt,
+            problem,
+            error_output.chars().take(2_000).collect::<String>(),
+            tried
+        );
+
+        let msgs = vec![
+            crate::llm::client::ChatMessage {
+                role: "system".to_string(),
+                content: "Tu es un architecte logiciel senior. Sois bref, factuel et directement actionnable.".to_string(),
+                images: None,
+            },
+            crate::llm::client::ChatMessage {
+                role: "user".to_string(),
+                content: prompt,
+                images: None,
+            },
+        ];
+
+        let client = crate::llm::client::LLMClient::new(
+            &base_backend.provider_type,
+            &base_backend.base_url,
+            &target_model,
+            base_backend.api_key.clone(),
+        );
+        match client.chat_completion(&msgs, None) {
+            Ok(res) => serde_json::json!({
+                "status": "ok",
+                "architect_model": target_model,
+                "guidance": res.content,
+            })
+            .to_string(),
+            Err(e) => serde_json::json!({
+                "status": "error",
+                "architect_model": target_model,
+                "error": format!("Échec consultation Architecte : {}", e),
+            })
+            .to_string(),
+        }
     }
 }
 

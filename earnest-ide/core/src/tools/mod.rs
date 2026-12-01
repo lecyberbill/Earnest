@@ -626,6 +626,22 @@ pub fn get_governance_tools_schemas() -> Vec<Value> {
                     "required": ["target_contract_id"]
                 }
             }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "ask_architect",
+                "description": "Escalade un blocage ou une erreur persistante en Mode 2 vers le modèle Architecte (configuré dans LLM Choose) pour obtenir un diagnostic précis et les étapes de correction sans écrire de code à ta place.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "problem": { "type": "string", "description": "Description concise du blocage" },
+                        "error_output": { "type": "string", "description": "Sortie d'erreur exacte (stacktrace, pytest, cargo, clippy)" },
+                        "tried": { "type": "string", "description": "Ce qui a déjà été tenté" }
+                    },
+                    "required": ["problem"]
+                }
+            }
         })
     ]
 }

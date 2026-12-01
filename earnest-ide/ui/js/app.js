@@ -3290,7 +3290,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 govModeText.textContent = window.t ? window.t('gov.mode_archi') : 'Mode 3: Archi';
                 govBadge.title = 'Mode Architecture Spec-First : Zéro code, conception invariants';
                 const pair = getGovLlmPair();
-                if (pair && pair.arch_model && chatModelSel && chatModelSel.value !== pair.arch_model) {
+                if (pair && pair.arch_model && pair.real_model && pair.arch_model !== pair.real_model && chatModelSel && chatModelSel.value !== pair.arch_model) {
                     await applyActiveModel(pair.arch_model);
                 }
             } else if (mode === 'constrained') {
@@ -3303,7 +3303,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     ? `Mode Contraint : ${data.contracts.count} contrat(s) scellé(s) SHA-256`
                     : 'Alerte : Sceau cryptographique non vérifié !';
                 const pair = getGovLlmPair();
-                if (pair && pair.real_model && chatModelSel && chatModelSel.value !== pair.real_model) {
+                if (pair && pair.arch_model && pair.real_model && pair.arch_model !== pair.real_model && chatModelSel && chatModelSel.value !== pair.real_model) {
                     await applyActiveModel(pair.real_model);
                 }
             }

@@ -79,19 +79,49 @@ impl CdpClient {
 pub(crate) fn http_get_local(port: u16, path: &str) -> Result<String, String> {
     let mut stream = TcpStream::connect(("127.0.0.1", port))
         .map_err(|e| format!("Port CDP {port} injoignable: {e}"))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
     stream
         .write_all(req.as_bytes())
         .map_err(|e| format!("Écriture HTTP CDP: {e}"))?;
-    let mut raw = String::new();
-    stream
-        .read_to_string(&mut raw)
-        .map_err(|e| format!("Lecture HTTP CDP: {e}"))?;
-    let body = raw
-        .split_once("\r\n\r\n")
-        .map(|(_, b)| b)
-        .unwrap_or(&raw);
+
+    let mut buf = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 2048];
+    let mut header_end: Option<usize> = None;
+    let mut content_len: Option<usize> = None;
+
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                buf.extend_from_slice(&chunk[..n]);
+                if header_end.is_none() {
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = Some(pos + 4);
+                        let hdr = String::from_utf8_lossy(&buf[..pos]);
+                        for line in hdr.lines() {
+                            if let Some((k, v)) = line.split_once(':') {
+                                if k.trim().eq_ignore_ascii_case("content-length") {
+                                    content_len = v.trim().parse::<usize>().ok();
+                                }
+                            }
+                        }
+                    }
+                }
+                if let (Some(h_end), Some(c_len)) = (header_end, content_len) {
+                    if buf.len() >= h_end + c_len {
+                        let body = &buf[h_end..h_end + c_len];
+                        return Ok(String::from_utf8_lossy(body).into_owned());
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => break,
+            Err(e) => return Err(format!("Lecture HTTP CDP: {e}")),
+        }
+    }
+
+    let raw = String::from_utf8_lossy(&buf);
+    let body = raw.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or(&raw);
     Ok(body.to_string())
 }
 

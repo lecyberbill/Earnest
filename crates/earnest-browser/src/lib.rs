@@ -16,7 +16,18 @@ struct BrowserSession {
     child: Child,
     port: u16,
     visible: bool,
+    temp_profile: Option<PathBuf>,
     cdp: CdpClient,
+}
+
+impl Drop for BrowserSession {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if let Some(dir) = &self.temp_profile {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
 }
 
 static GLOBAL_SESSION: OnceLock<Mutex<Option<BrowserSession>>> = OnceLock::new();
@@ -46,14 +57,14 @@ pub fn find_browser_binary() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
         let mut candidates = vec![
-            PathBuf::from(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
-            PathBuf::from(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
             PathBuf::from(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
             PathBuf::from(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
         ];
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
             candidates.push(PathBuf::from(local).join(r"Google\Chrome\Application\chrome.exe"));
         }
+        candidates.push(PathBuf::from(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"));
+        candidates.push(PathBuf::from(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"));
         for c in candidates {
             if c.is_file() {
                 return Some(c);
@@ -90,18 +101,25 @@ fn profile_dir() -> PathBuf {
     }
 }
 
-fn spawn_browser(visible: bool, profile: &Path) -> Result<BrowserSession, String> {
+fn spawn_browser(visible: bool, profile_opt: Option<&Path>) -> Result<BrowserSession, String> {
     let bin = find_browser_binary()
         .ok_or_else(|| "Aucun navigateur Chrome/Edge détecté (définis EARNEST_BROWSER_BIN).".to_string())?;
     let port = free_local_port()?;
-    let _ = std::fs::create_dir_all(profile);
+    let (profile, temp_profile) = match profile_opt {
+        Some(p) => (p.to_path_buf(), None),
+        None => {
+            let tmp = std::env::temp_dir().join(format!("earnest_cdp_{}_{}", std::process::id(), port));
+            (tmp.clone(), Some(tmp))
+        }
+    };
+    let _ = std::fs::create_dir_all(&profile);
 
     let mut cmd = Command::new(&bin);
     cmd.arg(format!("--remote-debugging-port={port}"))
+        .arg("--remote-allow-origins=*")
         .arg(format!("--user-data-dir={}", profile.display()))
         .arg("--no-first-run")
         .arg("--no-default-browser-check")
-        .arg("--disable-gpu")
         .arg("about:blank")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -119,23 +137,43 @@ fn spawn_browser(visible: bool, profile: &Path) -> Result<BrowserSession, String
 
     let deadline = Instant::now() + Duration::from_secs(12);
     let mut ws_url = None;
+    let mut last_err = String::new();
     while Instant::now() < deadline {
-        if let Ok(body) = http_get_local(port, "/json/list") {
-            if let Ok(Value::Array(targets)) = serde_json::from_str::<Value>(&body) {
-                if let Some(t) = targets.iter().find(|t| t["type"] == "page") {
-                    if let Some(u) = t["webSocketDebuggerUrl"].as_str() {
-                        ws_url = Some(u.to_string());
-                        break;
+        if let Ok(Some(st)) = child.try_wait() {
+            return Err(format!("Navigateur {} fermé prématurément ({st})", bin.display()));
+        }
+        match http_get_local(port, "/json/list") {
+            Ok(body) => match serde_json::from_str::<Value>(&body) {
+                Ok(Value::Array(targets)) => {
+                    let page_target = targets
+                        .iter()
+                        .find(|t| {
+                            t["type"] == "page"
+                                && t["url"]
+                                    .as_str()
+                                    .is_some_and(|u| !u.starts_with("edge://") && !u.starts_with("chrome://"))
+                        })
+                        .or_else(|| targets.iter().find(|t| t["type"] == "page"));
+                    if let Some(t) = page_target {
+                        if let Some(u) = t["webSocketDebuggerUrl"].as_str() {
+                            ws_url = Some(u.to_string());
+                            break;
+                        }
+                    } else {
+                        last_err = format!("no page target in {} targets", targets.len());
                     }
                 }
-            }
+                Ok(_) => last_err = format!("non-array JSON: {}", &body[..body.len().min(120)]),
+                Err(e) => last_err = format!("JSON parse err: {e}; body={}", &body[..body.len().min(120)]),
+            },
+            Err(e) => last_err = e,
         }
         std::thread::sleep(Duration::from_millis(150));
     }
 
     let Some(ws) = ws_url else {
         let _ = child.kill();
-        return Err("Timeout en attendant le port DevTools CDP".to_string());
+        return Err(format!("Timeout en attendant le port DevTools CDP ({bin:?} port={port}: {last_err})"));
     };
 
     let mut cdp = CdpClient::connect(&ws)?;
@@ -146,6 +184,7 @@ fn spawn_browser(visible: bool, profile: &Path) -> Result<BrowserSession, String
         child,
         port,
         visible,
+        temp_profile,
         cdp,
     })
 }
@@ -156,11 +195,9 @@ fn ensure_session(guard: &mut Option<BrowserSession>, visible: bool) -> Result<&
         None => true,
     };
     if needs_recreate {
-        if let Some(mut old) = guard.take() {
-            let _ = old.child.kill();
-            let _ = old.child.wait();
-        }
-        *guard = Some(spawn_browser(visible, &profile_dir())?);
+        let _ = guard.take();
+        let prof = if visible { Some(profile_dir()) } else { None };
+        *guard = Some(spawn_browser(visible, prof.as_deref())?);
     }
     guard.as_mut().ok_or_else(|| "Session navigateur indisponible".to_string())
 }
@@ -258,34 +295,24 @@ pub fn browser_screenshot(out_path: &Path) -> Result<u64, String> {
 /// Ferme proprement la session navigateur active.
 pub fn browser_close() -> Result<(), String> {
     let mut guard = session_mutex().lock().map_err(|_| "Verrou navigateur corrompu".to_string())?;
-    if let Some(mut sess) = guard.take() {
-        let _ = sess.child.kill();
-        let _ = sess.child.wait();
-    }
+    let _ = guard.take();
     Ok(())
 }
 
 /// Fallback headless ponctuel pour `web_fetch` sur les pages SPA rendues en JavaScript.
 pub fn fetch_rendered_text(url: &str, max_chars: usize) -> Result<Value, String> {
     validate_http_url(url)?;
-    let tmp_prof = std::env::temp_dir().join(format!("earnest_cdp_fetch_{}", std::process::id()));
-    let mut sess = spawn_browser(false, &tmp_prof)?;
-    let res = (|| -> Result<Value, String> {
-        let _ = sess.cdp.call("Page.navigate", serde_json::json!({ "url": url }));
-        wait_for_ready(&mut sess.cdp, 8_000);
-        let snap = sess.cdp.eval_json(snapshot::SNAPSHOT_JS)?;
-        let raw_text = snap["text"].as_str().unwrap_or("");
-        let truncated = raw_text.chars().count() > max_chars;
-        let content: String = raw_text.chars().take(max_chars).collect();
-        Ok(serde_json::json!({
-            "title": snap["title"].as_str().unwrap_or(""),
-            "url": snap["url"].as_str().unwrap_or(url),
-            "truncated": truncated,
-            "content": content,
-        }))
-    })();
-    let _ = sess.child.kill();
-    let _ = sess.child.wait();
-    let _ = std::fs::remove_dir_all(&tmp_prof);
-    res
+    let mut sess = spawn_browser(false, None)?;
+    let _ = sess.cdp.call("Page.navigate", serde_json::json!({ "url": url }));
+    wait_for_ready(&mut sess.cdp, 8_000);
+    let snap = sess.cdp.eval_json(snapshot::SNAPSHOT_JS)?;
+    let raw_text = snap["text"].as_str().unwrap_or("");
+    let truncated = raw_text.chars().count() > max_chars;
+    let content: String = raw_text.chars().take(max_chars).collect();
+    Ok(serde_json::json!({
+        "title": snap["title"].as_str().unwrap_or(""),
+        "url": snap["url"].as_str().unwrap_or(url),
+        "truncated": truncated,
+        "content": content,
+    }))
 }

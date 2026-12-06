@@ -1,3 +1,12 @@
+function escapeHtmlKb(str) {
+    return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
 export class KbView {
     constructor(containerId) {
         this.container = document.getElementById(containerId);
@@ -14,8 +23,11 @@ export class KbView {
 
     init() {
         this.renderLayout();
-        this.bindEvents();
-        this.loadProducts();
+        try {
+            this.bindEvents();
+        } catch (err) {
+            console.error('KbView bindEvents error:', err);
+        }
         this.loadEntries();
         window.addEventListener('earnest:lang_changed', () => {
             this.renderLayout();
@@ -427,7 +439,8 @@ export class KbView {
 
     async loadProducts() {
         try {
-            const res = await fetch('/api/ide/kb/products');
+            const opts = typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? { signal: AbortSignal.timeout(8000) } : {};
+            const res = await fetch('/api/ide/kb/products', opts);
             const data = await res.json();
             this.products = Array.isArray(data.products) ? data.products : [];
             this.renderProductSelectors();
@@ -469,7 +482,8 @@ export class KbView {
     async loadEntries() {
         try {
             await this.loadProducts();
-            const res = await fetch('/api/ide/kb/entries');
+            const opts = typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? { signal: AbortSignal.timeout(8000) } : {};
+            const res = await fetch('/api/ide/kb/entries', opts);
             const data = await res.json();
             this.entries = data.entries || [];
             const badge = this.container.querySelector('#kb-count-badge');
@@ -560,10 +574,10 @@ export class KbView {
                     <div style="font-family: var(--font-mono); font-size: 0.68rem;">${statusIcon}</div>
                 </div>
                 <div style="font-weight: 700; font-size: 0.82rem; color: var(--text-primary); line-height: 1.35; margin-top: 2px;">
-                    ${item.title}
+                    ${escapeHtmlKb(item.title)}
                 </div>
                 <div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.68rem; color: var(--text-muted); font-family: var(--font-mono); margin-top: 4px;">
-                    <span>#${item.entry_id} • ${item.product_id}</span>
+                    <span>#${item.entry_id} • ${escapeHtmlKb(item.product_id)}</span>
                     <span>${t('kb.card_hits')} <strong style="color: #34d399;">${item.use_count}x</strong></span>
                 </div>
             </div>
@@ -594,17 +608,17 @@ export class KbView {
                 <div style="display: flex; flex-direction: column; gap: 0.4rem; max-width: 70%;">
                     <div style="display: flex; align-items: center; gap: 0.6rem;">
                         ${kindBadge}
-                        <span style="font-size: 0.72rem; color: var(--text-muted); font-family: var(--font-mono);">ID #${item.entry_id} • ${t('kb.detail_key')} <code>${item.subject_key}</code></span>
+                        <span style="font-size: 0.72rem; color: var(--text-muted); font-family: var(--font-mono);">ID #${item.entry_id} • ${t('kb.detail_key')} <code>${escapeHtmlKb(item.subject_key)}</code></span>
                     </div>
                     <div style="font-size: 1.2rem; font-weight: 800; color: var(--text-primary); line-height: 1.3;">
-                        ${item.title}
+                        ${escapeHtmlKb(item.title)}
                     </div>
                 </div>
 
                 <div style="display: flex; flex-direction: column; align-items: flex-end; gap: 0.4rem;">
                     ${isValide ? `
                         <div style="display: flex; align-items: center; gap: 5px; color: #34d399; font-size: 0.78rem; font-family: var(--font-mono); background: rgba(16, 185, 129, 0.15); border: 1px solid rgba(16, 185, 129, 0.3); padding: 4px 10px; border-radius: 6px;">
-                            <span>✓</span> ${t('kb.status_validated_by')} <strong>${item.validated_by || 'human'}</strong>
+                            <span>✓</span> ${t('kb.status_validated_by')} <strong>${escapeHtmlKb(item.validated_by || 'human')}</strong>
                         </div>
                         <button id="kb-btn-revisit" class="icon-btn" style="border: 1px solid var(--border-subtle); padding: 4px 10px; font-size: 0.72rem; border-radius: 4px; color: var(--accent-amber);">
                             ${t('kb.btn_revisit')}
@@ -630,10 +644,10 @@ export class KbView {
 
             <!-- Stats & Audit -->
             <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.75rem; background: var(--surface-low); padding: 0.75rem; border-radius: 6px; border: 1px solid var(--border-subtle); font-family: var(--font-mono); font-size: 0.72rem;">
-                <div><span style="color: var(--text-muted);">${t('kb.stat_component')}</span> <strong style="color: var(--accent-cyan);">${item.product_id}</strong></div>
+                <div><span style="color: var(--text-muted);">${t('kb.stat_component')}</span> <strong style="color: var(--accent-cyan);">${escapeHtmlKb(item.product_id)}</strong></div>
                 <div><span style="color: var(--text-muted);">${t('kb.stat_reuses')}</span> <strong style="color: #34d399;">${item.use_count} ${t('kb.stat_times')}</strong></div>
                 <div><span style="color: var(--text-muted);">${t('kb.stat_prevented')}</span> <strong style="color: #fb7185;">${item.fail_count}</strong></div>
-                <div><span style="color: var(--text-muted);">${t('kb.stat_origin')}</span> <strong>${item.source}</strong></div>
+                <div><span style="color: var(--text-muted);">${t('kb.stat_origin')}</span> <strong>${escapeHtmlKb(item.source)}</strong></div>
             </div>
 
             <!-- Section 1 : Symptôme & Cause -->
@@ -642,8 +656,8 @@ export class KbView {
                     <div style="font-weight: 800; font-family: var(--font-mono); color: #fb7185; font-size: 0.8rem; display: flex; align-items: center; gap: 6px;">
                         <span>💥</span> ${t('kb.sec_symptom')}
                     </div>
-                    <div style="color: #fecdd3; font-size: 0.85rem; line-height: 1.5;">${item.symptom}</div>
-                    ${item.cause ? `<div style="font-size: 0.78rem; color: #fda4af; margin-top: 4px;"><strong>${t('kb.root_cause')}</strong> ${item.cause}</div>` : ''}
+                    <div style="color: #fecdd3; font-size: 0.85rem; line-height: 1.5;">${escapeHtmlKb(item.symptom)}</div>
+                    ${item.cause ? `<div style="font-size: 0.78rem; color: #fda4af; margin-top: 4px;"><strong>${t('kb.root_cause')}</strong> ${escapeHtmlKb(item.cause)}</div>` : ''}
                 </div>
             ` : ''}
 
@@ -653,7 +667,7 @@ export class KbView {
                     <span>🛡️</span> ${t('kb.sec_solution')}
                 </div>
                 <div style="color: #d1fae5; font-size: 0.88rem; line-height: 1.5; font-weight: 500;">
-                    ${item.correction}
+                    ${escapeHtmlKb(item.correction)}
                 </div>
             </div>
 
@@ -664,7 +678,7 @@ export class KbView {
                         <span>💻 ${t('kb.sec_snippet')}</span>
                         <button id="kb-btn-copy-code" class="icon-btn" style="font-size: 0.7rem; border: 1px solid var(--border-subtle); padding: 2px 8px; border-radius: 4px;">${t('kb.btn_copy')}</button>
                     </div>
-                    <pre style="margin: 0; font-family: var(--font-mono); font-size: 0.8rem; color: #38bdf8; overflow-x: auto; white-space: pre-wrap; line-height: 1.45;">${item.example}</pre>
+                    <pre style="margin: 0; font-family: var(--font-mono); font-size: 0.8rem; color: #38bdf8; overflow-x: auto; white-space: pre-wrap; line-height: 1.45;">${escapeHtmlKb(item.example)}</pre>
                 </div>
             ` : ''}
         `;

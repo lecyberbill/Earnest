@@ -188,6 +188,9 @@ impl ShadowRunner {
             raw_norm.clone()
         };
 
+        let rel = rel.trim_start_matches("./");
+        let rel = rel.strip_prefix(".ide/shadow_worktree/").unwrap_or(rel).to_string();
+
         if Path::new(&rel).is_absolute() || rel.split('/').any(|seg| seg == "..") {
             return Err(format!(
                 "Chemin cible hors du workspace refusé : '{}' (workspace: '{}')",
@@ -361,7 +364,7 @@ impl ShadowRunner {
 
                         let zero_tests_trap = expected_code == 0
                             && stdout.contains("running 0 tests")
-                            && !stdout.contains("1 passed")
+                            && !has_any_passed_tests(&stdout)
                             && cmd_str.contains("cargo test");
                         let passed = actual_code == expected_code && !zero_tests_trap;
                         let error_message = if zero_tests_trap {
@@ -820,8 +823,8 @@ impl ShadowRunner {
         let cmd_display = format!("{} {}", program, args_owned.join(" "));
         let out = run_command_with_timeout(&mut cmd, 60, &cmd_display)?;
         let exit_code = out.status.code().unwrap_or(-1);
-        let stdout: String = String::from_utf8_lossy(&out.stdout).chars().take(8_000).collect();
-        let stderr: String = String::from_utf8_lossy(&out.stderr).chars().take(8_000).collect();
+        let stdout = prioritize_diagnostic_output(&String::from_utf8_lossy(&out.stdout), 8_000);
+        let stderr = prioritize_diagnostic_output(&String::from_utf8_lossy(&out.stderr), 8_000);
 
         Ok(serde_json::json!({
             "status": if out.status.success() { "ok" } else { "failed" },
@@ -831,6 +834,37 @@ impl ShadowRunner {
             "stderr": stderr,
         }))
     }
+}
+
+fn prioritize_diagnostic_output(raw: &str, max_chars: usize) -> String {
+    if raw.chars().count() <= max_chars {
+        return raw.to_string();
+    }
+    let mut errors = Vec::new();
+    let mut others = Vec::new();
+    for block in raw.split("\n\n") {
+        let trimmed = block.trim_start();
+        if trimmed.starts_with("error")
+            || trimmed.contains("\nerror[")
+            || trimmed.contains("\nerror:")
+            || trimmed.contains("FAILED")
+            || trimmed.contains("panicked at")
+            || trimmed.starts_with("failures:")
+        {
+            errors.push(block);
+        } else {
+            others.push(block);
+        }
+    }
+    if errors.is_empty() {
+        return raw.chars().take(max_chars).collect();
+    }
+    let mut out = errors.join("\n\n");
+    if out.chars().count() < max_chars && !others.is_empty() {
+        out.push_str("\n\n--- [warnings / contexte] ---\n");
+        out.push_str(&others.join("\n\n"));
+    }
+    out.chars().take(max_chars).collect()
 }
 
 fn run_command_with_timeout(
@@ -896,11 +930,50 @@ fn run_command_with_timeout(
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
-            Err(e) => {
-                let _ = child.kill();
-                return Err(format!("Erreur attente '{}': {}", label, e));
+                Err(e) => {
+                    let _ = child.kill();
+                    return Err(format!("Erreur attente '{}': {}", label, e));
+                }
+        }
+    }
+}
+
+/// Retourne `true` si la sortie de `cargo test` contient au moins une section ayant
+/// exécuté `N >= 1` test(s) réussi(s) (ex: `15 passed;`), afin de ne pas rejeter
+/// à tort une suite verte dont la section Doc-tests affiche `running 0 tests`.
+fn has_any_passed_tests(stdout: &str) -> bool {
+    for line in stdout.lines() {
+        if let Some(pos) = line.find(" passed") {
+            let prefix = line[..pos].trim_end();
+            let digits: String = prefix
+                .chars()
+                .rev()
+                .take_while(|c| c.is_ascii_digit())
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect();
+            if let Ok(n) = digits.parse::<usize>() {
+                if n > 0 {
+                    return true;
+                }
             }
         }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_any_passed_tests;
+
+    #[test]
+    fn has_any_passed_tests_ignores_empty_doctests_when_suite_passed() {
+        let out = "running 15 tests\ntest result: ok. 15 passed; 0 failed;\n\nDoc-tests dag_engine\nrunning 0 tests\ntest result: ok. 0 passed; 0 failed;\n";
+        assert!(has_any_passed_tests(out));
+
+        let none = "running 0 tests\ntest result: ok. 0 passed; 0 failed;\n";
+        assert!(!has_any_passed_tests(none));
     }
 }
 

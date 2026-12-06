@@ -3,5 +3,12 @@
 version = 4
 
 [[package]]
+name = "dotenv_shield"
+version = "0.1.0"
+
+[[package]]
 name = "log-sanitizer"
 version = "0.1.0"
+dependencies = [
+ "dotenv_shield",
+]

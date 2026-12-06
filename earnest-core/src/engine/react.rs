@@ -159,6 +159,13 @@ impl<'a> ReActEngine<'a> {
                     | "read_file"
                     | "edit_file"
                     | "write_file"
+                    | "find_files"
+                    | "delete_file"
+                    | "move_file"
+                    | "read_pdf"
+                    | "read_docx"
+                    | "read_xlsx"
+                    | "read_image"
                     | "list_dir"
                     | "list_files"
                     | "grep_search"
@@ -168,13 +175,19 @@ impl<'a> ReActEngine<'a> {
                     | "git_status"
                     | "git_diff"
                     | "git_rollback"
+                    | "git_commit"
+                    | "git_branch"
                     | "restore_snapshot"
                     | "verify_tests"
+                    | "check_diagnostics"
                     | "browser_open"
                     | "browser_click"
                     | "browser_type"
                     | "browser_screenshot"
                     | "browser_close"
+                    | "browser_scroll"
+                    | "browser_wait"
+                    | "browser_eval"
                     | "check_js_syntax"
                     | "create_docx"
                     | "create_xlsx"
@@ -222,12 +235,18 @@ impl<'a> ReActEngine<'a> {
                 }
                 match parse_pdf_spec(args) {
                     Ok(spec) => {
-                        let options = earnest_pdf::PdfOptions {
-                            include_toc: args["include_toc"].as_bool().unwrap_or(false),
-                            images: Vec::new(),
-                        };
-                        match earnest_pdf::create_pdf_with_options(&out_path, &spec, &options) {
-                            Ok(bytes) => serde_json::json!({"status": "ok", "path": out_path.display().to_string(), "bytes": bytes}).to_string(),
+                        let base_dir = out_path.parent().unwrap_or_else(|| std::path::Path::new("."));
+                        match parse_pdf_images(args, base_dir, self.output_dir.as_deref()) {
+                            Ok(images) => {
+                                let options = earnest_pdf::PdfOptions {
+                                    include_toc: args["include_toc"].as_bool().unwrap_or(false),
+                                    images,
+                                };
+                                match earnest_pdf::create_pdf_with_options(&out_path, &spec, &options) {
+                                    Ok(bytes) => serde_json::json!({"status": "ok", "path": out_path.display().to_string(), "bytes": bytes}).to_string(),
+                                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                                }
+                            }
                             Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
                         }
                     }
@@ -244,10 +263,29 @@ impl<'a> ReActEngine<'a> {
                     out_path = out_path.join(p);
                 }
                 match serde_json::from_value::<earnest_office::DocxSpec>(args.clone()) {
-                    Ok(spec) => match earnest_office::create_docx(&out_path, &spec) {
-                        Ok(bytes) => serde_json::json!({"status": "ok", "path": out_path.display().to_string(), "bytes": bytes}).to_string(),
-                        Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
-                    },
+                    Ok(mut spec) => {
+                        let base_dir = out_path.parent().unwrap_or_else(|| std::path::Path::new("."));
+                        let mut prep_err: Option<String> = None;
+                        for sec in &mut spec.sections {
+                            if let Err(e) = prepare_docx_images(&mut sec.images, base_dir, self.output_dir.as_deref()) {
+                                prep_err = Some(e);
+                                break;
+                            }
+                        }
+                        if prep_err.is_none() {
+                            if let Err(e) = prepare_docx_images(&mut spec.images, base_dir, self.output_dir.as_deref()) {
+                                prep_err = Some(e);
+                            }
+                        }
+                        if let Some(e) = prep_err {
+                            serde_json::json!({"status": "error", "error": e}).to_string()
+                        } else {
+                            match earnest_office::create_docx(&out_path, &spec) {
+                                Ok(bytes) => serde_json::json!({"status": "ok", "path": out_path.display().to_string(), "bytes": bytes}).to_string(),
+                                Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                            }
+                        }
+                    }
                     Err(e) => serde_json::json!({"status": "error", "error": format!("Paramètres DocxSpec invalides: {}", e)}).to_string(),
                 }
             }
@@ -310,6 +348,17 @@ impl<'a> ReActEngine<'a> {
                     Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
                 }
             }
+            "fact_check" => {
+                let query = args["query"].as_str().unwrap_or("");
+                let max = args["max_results"].as_u64().unwrap_or(3) as usize;
+                let deep_fetch = args["deep_fetch"].as_bool().unwrap_or(true);
+                let synthesize = args["synthesize"].as_bool().unwrap_or(true);
+                let router_opt = if synthesize { Some(self.router) } else { None };
+                match crate::tools::web::fact_check(query, max, deep_fetch, router_opt) {
+                    Ok(res) => res.to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                }
+            }
             "web_fetch" => {
                 let url = args["url"].as_str().unwrap_or("");
                 let max = args["max_chars"].as_u64().unwrap_or(6000) as usize;
@@ -356,6 +405,109 @@ impl<'a> ReActEngine<'a> {
             "git_rollback" => dispatch_git_rollback(args),
             "restore_snapshot" => dispatch_restore_snapshot(args),
             "verify_tests" => dispatch_verify_tests(args),
+            "find_files" => {
+                let path = args["path"].as_str().unwrap_or(".");
+                let pattern = args["pattern"].as_str().unwrap_or("**/*");
+                let max_results = args["max_results"].as_u64().unwrap_or(100) as usize;
+                match crate::tools::fs::find_files_tool(path, pattern, max_results) {
+                    Ok(v) => v.to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                }
+            }
+            "delete_file" => {
+                let path = args["path"].as_str().unwrap_or("");
+                match crate::tools::fs::delete_file_tool(path) {
+                    Ok(v) => v.to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                }
+            }
+            "move_file" => {
+                let from = args["from"].as_str().unwrap_or("");
+                let to = args["to"].as_str().unwrap_or("");
+                match crate::tools::fs::move_file_tool(from, to) {
+                    Ok(v) => v.to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                }
+            }
+            "read_pdf" => {
+                let path = args["path"].as_str().unwrap_or("");
+                let max_chars = args["max_chars"].as_u64().unwrap_or(12000) as usize;
+                match crate::tools::docs_read::read_pdf_tool(path, max_chars) {
+                    Ok(v) => v.to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                }
+            }
+            "read_docx" => {
+                let path = args["path"].as_str().unwrap_or("");
+                let max_chars = args["max_chars"].as_u64().unwrap_or(12000) as usize;
+                match crate::tools::docs_read::read_docx_tool(path, max_chars) {
+                    Ok(v) => v.to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                }
+            }
+            "read_xlsx" => {
+                let path = args["path"].as_str().unwrap_or("");
+                let max_rows = args["max_rows_per_sheet"].as_u64().unwrap_or(100) as usize;
+                match crate::tools::docs_read::read_xlsx_tool(path, max_rows) {
+                    Ok(v) => v.to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                }
+            }
+            "read_image" => {
+                let path = args["path"].as_str().unwrap_or("");
+                let question = args["question"].as_str();
+                match crate::tools::docs_read::read_image_tool(path, question, self.router) {
+                    Ok(v) => v.to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                }
+            }
+            "update_plan" => dispatch_update_plan(args),
+            "ask_user" => {
+                let question = args["question"].as_str().unwrap_or("").trim();
+                if question.is_empty() {
+                    serde_json::json!({"status": "error", "error": "ask_user: question vide"}).to_string()
+                } else {
+                    let options: Vec<String> = args["options"]
+                        .as_array()
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                                .filter(|s| !s.is_empty())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let context = args["context"].as_str();
+                    crate::tools::terminal::ask_user_live(question, &options, context).to_string()
+                }
+            }
+            "spawn_subagent" => self.dispatch_spawn_subagent(args),
+            "eval_expr" => dispatch_eval_expr(args),
+            "browser_scroll" => {
+                let dir = args["direction"].as_str().unwrap_or("down");
+                let px = args["pixels"].as_i64().unwrap_or(600);
+                match earnest_browser::browser_scroll(dir, px) {
+                    Ok(v) => v.to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                }
+            }
+            "browser_wait" => {
+                let sel = args["selector"].as_str();
+                let ms = args["timeout_ms"].as_u64().unwrap_or(5000);
+                match earnest_browser::browser_wait(sel, ms) {
+                    Ok(v) => v.to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                }
+            }
+            "browser_eval" => {
+                let script = args["script"].as_str().unwrap_or("");
+                match earnest_browser::browser_eval(script) {
+                    Ok(v) => v.to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                }
+            }
+            "git_commit" => dispatch_git_commit(args),
+            "git_branch" => dispatch_git_branch(args),
+            "check_diagnostics" => dispatch_check_diagnostics(args),
             "browser_open" => {
                 let url = args["url"].as_str().unwrap_or("");
                 let visible = args["visible"].as_bool().unwrap_or(false);
@@ -573,6 +725,10 @@ impl<'a> ReActEngine<'a> {
                 if let Some(e) = args["example"].as_str() { propose_args["example"] = serde_json::json!(e); }
                 call_kb_mcp_tool("kb_propose", &propose_args)
             }
+            "kb_get" => call_kb_mcp_tool("kb_get", args),
+            "kb_report_incident" => call_kb_mcp_tool("kb_report_incident", args),
+            "kb_record_outcome" => call_kb_mcp_tool("kb_record_outcome", args),
+            "kb_confirm" => call_kb_mcp_tool("kb_confirm", args),
             n if n.starts_with("mcp__") => {
                 match crate::mcp::client::call_prefixed_mcp_tool(self.conn, n, args) {
                     Ok(res) => res.to_string(),
@@ -1691,6 +1847,274 @@ fn json_str_array(val: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn svg_fontdb() -> &'static std::sync::Arc<resvg::usvg::fontdb::Database> {
+    static DB: std::sync::OnceLock<std::sync::Arc<resvg::usvg::fontdb::Database>> = std::sync::OnceLock::new();
+    DB.get_or_init(|| {
+        let mut db = resvg::usvg::fontdb::Database::new();
+        db.load_system_fonts();
+        std::sync::Arc::new(db)
+    })
+}
+
+fn is_svg_payload(path: &std::path::Path, bytes: &[u8]) -> bool {
+    if path.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("svg")).unwrap_or(false) {
+        return true;
+    }
+    let head = std::str::from_utf8(&bytes[..bytes.len().min(256)]).unwrap_or("");
+    let t = head.trim_start();
+    t.starts_with("<svg") || (t.starts_with("<?xml") && t.contains("<svg"))
+}
+
+fn svg_to_png_bytes(svg: &[u8]) -> Result<Vec<u8>, String> {
+    let mut opt = resvg::usvg::Options::default();
+    opt.fontdb = std::sync::Arc::clone(svg_fontdb());
+    let tree = resvg::usvg::Tree::from_data(svg, &opt)
+        .map_err(|e| format!("Parsing SVG impossible : {}", e))?;
+    let size = tree.size();
+    let scale = 2.0f32;
+    let w = (size.width() * scale).ceil().max(1.0) as u32;
+    let h = (size.height() * scale).ceil().max(1.0) as u32;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h)
+        .ok_or_else(|| "Allocation Pixmap SVG impossible".to_string())?;
+    pixmap.fill(resvg::tiny_skia::Color::WHITE);
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    pixmap
+        .encode_png()
+        .map_err(|e| format!("Encodage PNG depuis SVG impossible : {}", e))
+}
+
+fn prepare_docx_images(
+    images: &mut [earnest_office::DocxImage],
+    out_parent: &std::path::Path,
+    output_dir: Option<&str>,
+) -> Result<(), String> {
+    for img in images {
+        let resolved = resolve_doc_image_path(&img.path, out_parent, output_dir);
+        let bytes = std::fs::read(&resolved)
+            .map_err(|e| format!("Lecture image '{}' impossible : {}", resolved.display(), e))?;
+        if is_svg_payload(&resolved, &bytes) {
+            img.bytes = Some(svg_to_png_bytes(&bytes)?);
+        } else {
+            img.path = resolved.display().to_string();
+        }
+    }
+    Ok(())
+}
+
+fn resolve_doc_image_path(
+    raw: &str,
+    out_parent: &std::path::Path,
+    output_dir: Option<&str>,
+) -> std::path::PathBuf {
+    let p = std::path::Path::new(raw);
+    if p.is_absolute() {
+        return p.to_path_buf();
+    }
+    let cand1 = out_parent.join(p);
+    if cand1.exists() {
+        return cand1;
+    }
+    let cand2 = ReActEngine::resolve_output_dir(output_dir).join(p);
+    if cand2.exists() {
+        return cand2;
+    }
+    cand1
+}
+
+fn png_paeth(a: u8, b: u8, c: u8) -> u8 {
+    let p = i32::from(a) + i32::from(b) - i32::from(c);
+    let pa = (p - i32::from(a)).abs();
+    let pb = (p - i32::from(b)).abs();
+    let pc = (p - i32::from(c)).abs();
+    if pa <= pb && pa <= pc {
+        a
+    } else if pb <= pc {
+        b
+    } else {
+        c
+    }
+}
+
+fn png_to_ergb(png: &[u8]) -> Result<Vec<u8>, String> {
+    use std::io::{Read, Write};
+    if png.len() < 33 || &png[0..8] != b"\x89PNG\r\n\x1a\n" {
+        return Err("Signature PNG invalide".to_string());
+    }
+    let mut i = 8usize;
+    let mut width = 0u32;
+    let mut height = 0u32;
+    let mut bit_depth = 0u8;
+    let mut color_type = 0u8;
+    let mut palette: Vec<[u8; 3]> = Vec::new();
+    let mut idat = Vec::new();
+    while i + 12 <= png.len() {
+        let len = u32::from_be_bytes([png[i], png[i + 1], png[i + 2], png[i + 3]]) as usize;
+        let kind = &png[i + 4..i + 8];
+        if i + 12 + len > png.len() {
+            break;
+        }
+        let payload = &png[i + 8..i + 8 + len];
+        match kind {
+            b"IHDR" if len >= 13 => {
+                width = u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]);
+                height = u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]]);
+                bit_depth = payload[8];
+                color_type = payload[9];
+                if payload[12] != 0 {
+                    return Err("PNG entrelacé (Adam7) non supporté".to_string());
+                }
+            }
+            b"PLTE" => {
+                for chunk in payload.chunks_exact(3) {
+                    palette.push([chunk[0], chunk[1], chunk[2]]);
+                }
+            }
+            b"IDAT" => idat.extend_from_slice(payload),
+            b"IEND" => break,
+            _ => {}
+        }
+        i += 12 + len;
+    }
+    if width == 0 || height == 0 || bit_depth != 8 {
+        return Err("PNG 8-bit requis pour embarquement PDF".to_string());
+    }
+    let bpp: usize = match color_type {
+        0 => 1,
+        2 => 3,
+        3 => 1,
+        4 => 2,
+        6 => 4,
+        _ => return Err(format!("Type couleur PNG {} non supporté", color_type)),
+    };
+    let mut dec = flate2::read::ZlibDecoder::new(&idat[..]);
+    let mut raw = Vec::new();
+    dec.read_to_end(&mut raw)
+        .map_err(|e| format!("Décompression PNG IDAT impossible : {}", e))?;
+
+    let stride = (width as usize) * bpp;
+    let expected = (height as usize) * (stride + 1);
+    if raw.len() < expected {
+        return Err("Données PNG tronquées".to_string());
+    }
+    let mut prev = vec![0u8; stride];
+    let mut curr = vec![0u8; stride];
+    let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
+    for y in 0..(height as usize) {
+        let row_start = y * (stride + 1);
+        let ftype = raw[row_start];
+        let src = &raw[row_start + 1..row_start + 1 + stride];
+        for x in 0..stride {
+            let a = if x >= bpp { curr[x - bpp] } else { 0 };
+            let b = prev[x];
+            let c = if x >= bpp { prev[x - bpp] } else { 0 };
+            curr[x] = match ftype {
+                0 => src[x],
+                1 => src[x].wrapping_add(a),
+                2 => src[x].wrapping_add(b),
+                3 => src[x].wrapping_add(((u16::from(a) + u16::from(b)) / 2) as u8),
+                4 => src[x].wrapping_add(png_paeth(a, b, c)),
+                _ => return Err(format!("Filtre PNG inconnu : {}", ftype)),
+            };
+        }
+        match color_type {
+            0 => {
+                for &g in &curr {
+                    rgb.extend_from_slice(&[g, g, g]);
+                }
+            }
+            2 => rgb.extend_from_slice(&curr),
+            3 => {
+                for &idx in &curr {
+                    let c = palette.get(idx as usize).copied().unwrap_or([0, 0, 0]);
+                    rgb.extend_from_slice(&c);
+                }
+            }
+            4 => {
+                for px in curr.chunks_exact(2) {
+                    let a = u16::from(px[1]);
+                    let g = ((u16::from(px[0]) * a + 255 * (255 - a)) / 255) as u8;
+                    rgb.extend_from_slice(&[g, g, g]);
+                }
+            }
+            6 => {
+                for px in curr.chunks_exact(4) {
+                    let a = u16::from(px[3]);
+                    let r = ((u16::from(px[0]) * a + 255 * (255 - a)) / 255) as u8;
+                    let g = ((u16::from(px[1]) * a + 255 * (255 - a)) / 255) as u8;
+                    let b = ((u16::from(px[2]) * a + 255 * (255 - a)) / 255) as u8;
+                    rgb.extend_from_slice(&[r, g, b]);
+                }
+            }
+            _ => {}
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+
+    let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    enc.write_all(&rgb).map_err(|e| e.to_string())?;
+    let zlib_rgb = enc.finish().map_err(|e| e.to_string())?;
+    let mut out = Vec::with_capacity(12 + zlib_rgb.len());
+    out.extend_from_slice(b"ERGB");
+    out.extend_from_slice(&width.to_be_bytes());
+    out.extend_from_slice(&height.to_be_bytes());
+    out.extend_from_slice(&zlib_rgb);
+    Ok(out)
+}
+
+fn push_pdf_image_items(
+    arr: Option<&Vec<Value>>,
+    out: &mut Vec<earnest_pdf::PdfImage>,
+    out_parent: &std::path::Path,
+    output_dir: Option<&str>,
+) -> Result<(), String> {
+    let Some(items) = arr else {
+        return Ok(());
+    };
+    for item in items {
+        let Some(raw_path) = item["path"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let resolved = resolve_doc_image_path(raw_path, out_parent, output_dir);
+        let bytes = std::fs::read(&resolved)
+            .map_err(|e| format!("Lecture image '{}' impossible : {}", resolved.display(), e))?;
+        let data = if is_svg_payload(&resolved, &bytes) {
+            let png = svg_to_png_bytes(&bytes)?;
+            png_to_ergb(&png)?
+        } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            png_to_ergb(&bytes)?
+        } else if bytes.starts_with(&[0xFF, 0xD8]) {
+            bytes
+        } else {
+            return Err(format!("Format image non supporté pour PDF (PNG/JPEG/SVG requis) : '{}'", resolved.display()));
+        };
+        out.push(earnest_pdf::PdfImage {
+            data,
+            caption: item["caption"].as_str().map(str::to_string),
+            max_width_pt: item["max_width_pt"].as_f64().map(|v| v as f32),
+        });
+    }
+    Ok(())
+}
+
+fn parse_pdf_images(
+    args: &Value,
+    out_parent: &std::path::Path,
+    output_dir: Option<&str>,
+) -> Result<Vec<earnest_pdf::PdfImage>, String> {
+    let mut out = Vec::new();
+    if let Some(secs) = args["sections"].as_array() {
+        for s in secs {
+            push_pdf_image_items(s["images"].as_array(), &mut out, out_parent, output_dir)?;
+        }
+    }
+    push_pdf_image_items(args["images"].as_array(), &mut out, out_parent, output_dir)?;
+    Ok(out)
+}
+
 fn parse_pdf_spec(args: &Value) -> Result<earnest_pdf::PdfSpec, String> {
     let title = args["title"]
         .as_str()
@@ -2294,5 +2718,367 @@ fn inspect_test_diff_for_weakening(diff: &str) -> Option<String> {
             "ALERTE INTÉGRITÉ : modification suspecte dans un fichier de test ({}). Vérifie que les tests n'ont pas été affaiblis.",
             flags.join(", ")
         ))
+    }
+}
+
+fn dispatch_update_plan(args: &Value) -> String {
+    let Some(arr) = args["steps"].as_array() else {
+        return serde_json::json!({"status": "error", "error": "update_plan: tableau 'steps' requis"}).to_string();
+    };
+    let mut steps = Vec::with_capacity(arr.len().min(20));
+    let mut done_count = 0usize;
+    let mut in_progress_count = 0usize;
+    for item in arr.iter().take(20) {
+        let title = item["title"].as_str().unwrap_or("").trim();
+        if title.is_empty() {
+            continue;
+        }
+        let status = match item["status"].as_str().unwrap_or("pending").trim() {
+            "in_progress" => {
+                in_progress_count += 1;
+                "in_progress"
+            }
+            "done" => {
+                done_count += 1;
+                "done"
+            }
+            "failed" => "failed",
+            "skipped" => "skipped",
+            _ => "pending",
+        };
+        steps.push(serde_json::json!({
+            "title": title,
+            "status": status
+        }));
+    }
+    let note = args["note"].as_str().unwrap_or("").trim();
+    let payload = serde_json::json!({
+        "steps": steps,
+        "note": note,
+        "done_count": done_count,
+        "total_count": steps.len()
+    });
+    crate::tools::terminal::emit_live_sse("plan_update", &payload);
+    push_live_log(
+        "PLAN",
+        &format!("Plan mis à jour ({}/{} terminées)", done_count, steps.len()),
+    );
+    serde_json::json!({
+        "status": "ok",
+        "steps_count": steps.len(),
+        "done": done_count,
+        "in_progress": in_progress_count
+    })
+    .to_string()
+}
+
+thread_local! {
+    static SUBAGENT_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+struct SubagentDepthGuard;
+impl Drop for SubagentDepthGuard {
+    fn drop(&mut self) {
+        SUBAGENT_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    }
+}
+
+impl<'a> ReActEngine<'a> {
+    fn dispatch_spawn_subagent(&self, args: &Value) -> String {
+        let task = args["task"].as_str().unwrap_or("").trim();
+        if task.is_empty() {
+            return serde_json::json!({"status": "error", "error": "spawn_subagent: 'task' requis"}).to_string();
+        }
+        let depth = SUBAGENT_DEPTH.with(|d| d.get());
+        if depth >= 2 {
+            return serde_json::json!({
+                "status": "error",
+                "error": "Profondeur maximale de sous-agents atteinte (max 2)."
+            })
+            .to_string();
+        }
+        SUBAGENT_DEPTH.with(|d| d.set(depth + 1));
+        let _guard = SubagentDepthGuard;
+
+        let role = args["role"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("specialist");
+        let context = args["context"].as_str().map(str::trim).unwrap_or("");
+        let max_steps = args["max_steps"].as_u64().unwrap_or(12).clamp(1, 25) as usize;
+
+        let mut sub_engine = ReActEngine::new(self.conn, self.router, &self.project_id);
+        sub_engine.max_steps = max_steps;
+        sub_engine.think_effort = self.think_effort.clone();
+        sub_engine.output_dir = self.output_dir.clone();
+        sub_engine.paranoid_mode = self.paranoid_mode;
+        sub_engine.goal_mode = false;
+
+        let sub_prompt = if context.is_empty() {
+            format!(
+                "RÔLE SOUS-AGENT : {}\nTÂCHE DÉLÉGUÉE :\n{}\n\nTravaille de manière autonome et concisément. Termine par un résumé factuel (fichiers lus/modifiés, vérifications et résultats).",
+                role, task
+            )
+        } else {
+            format!(
+                "RÔLE SOUS-AGENT : {}\nCONTEXTE :\n{}\n\nTÂCHE DÉLÉGUÉE :\n{}\n\nTravaille de manière autonome et concisément. Termine par un résumé factuel (fichiers lus/modifiés, vérifications et résultats).",
+                role, context, task
+            )
+        };
+
+        push_live_log("SUBAGENT", &format!("🚀 Démarrage sous-agent '{}' (max_steps={})", role, max_steps));
+        let role_owned = role.to_string();
+        let cb = move |_rid: &str, step_order: usize, step_type: &str, tool_name: Option<&str>, payload: &str, backend: &str| {
+            let tag = format!("[subagent:{}] {}", role_owned, payload);
+            push_live_log("SUBAGENT", &tag);
+            let trace_obj = serde_json::json!({
+                "step_order": step_order,
+                "step_type": step_type,
+                "tool_name": tool_name.map(|t| format!("{}:{}", role_owned, t)),
+                "payload": tag,
+                "active_backend": backend,
+                "timestamp": ""
+            });
+            crate::tools::terminal::emit_live_sse("trace", &trace_obj);
+        };
+
+        match sub_engine.run_with_callback(&sub_prompt, cb) {
+            Ok(res) => serde_json::json!({
+                "status": res.status,
+                "role": role,
+                "run_id": res.run_id,
+                "steps_count": res.steps_count,
+                "total_tokens": res.total_tokens,
+                "answer": res.answer
+            })
+            .to_string(),
+            Err(e) => serde_json::json!({
+                "status": "error",
+                "role": role,
+                "error": e
+            })
+            .to_string(),
+        }
+    }
+}
+
+fn json_to_expr_val(v: &Value) -> expr_eval::Value {
+    match v {
+        Value::Null => expr_eval::Value::Null,
+        Value::Bool(b) => expr_eval::Value::Bool(*b),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                expr_eval::Value::Int(i)
+            } else {
+                expr_eval::Value::Float(n.as_f64().unwrap_or(0.0))
+            }
+        }
+        Value::String(s) => expr_eval::Value::Str(s.clone()),
+        Value::Array(arr) => expr_eval::Value::List(arr.iter().map(json_to_expr_val).collect()),
+        Value::Object(map) => {
+            let mut m = std::collections::BTreeMap::new();
+            for (k, val) in map {
+                m.insert(k.clone(), json_to_expr_val(val));
+            }
+            expr_eval::Value::Map(m)
+        }
+    }
+}
+
+fn expr_val_to_json(v: expr_eval::Value) -> Value {
+    match v {
+        expr_eval::Value::Null => Value::Null,
+        expr_eval::Value::Bool(b) => Value::Bool(b),
+        expr_eval::Value::Int(i) => serde_json::json!(i),
+        expr_eval::Value::Float(f) => serde_json::json!(f),
+        expr_eval::Value::Str(s) => Value::String(s),
+        expr_eval::Value::List(arr) => Value::Array(arr.into_iter().map(expr_val_to_json).collect()),
+        expr_eval::Value::Map(map) => {
+            let mut obj = serde_json::Map::new();
+            for (k, val) in map {
+                obj.insert(k, expr_val_to_json(val));
+            }
+            Value::Object(obj)
+        }
+    }
+}
+
+fn dispatch_eval_expr(args: &Value) -> String {
+    let expr_str = args["expression"].as_str().unwrap_or("").trim();
+    if expr_str.is_empty() {
+        return serde_json::json!({"status": "error", "error": "eval_expr: 'expression' requis"}).to_string();
+    }
+    let compiled = match expr_eval::compile(expr_str) {
+        Ok(c) => c,
+        Err(e) => return serde_json::json!({"status": "error", "error": e.to_string()}).to_string(),
+    };
+    let mut ctx = expr_eval::EvalContext::new();
+    if let Some(vars) = args["variables"].as_object() {
+        for (k, v) in vars {
+            ctx.set_variable(k.clone(), json_to_expr_val(v));
+        }
+    }
+    match compiled.eval(&ctx) {
+        Ok(res) => serde_json::json!({
+            "status": "ok",
+            "expression": expr_str,
+            "result": expr_val_to_json(res)
+        })
+        .to_string(),
+        Err(e) => serde_json::json!({"status": "error", "error": e.to_string()}).to_string(),
+    }
+}
+
+fn dispatch_git_commit(args: &Value) -> String {
+    let msg = args["message"].as_str().unwrap_or("").trim();
+    if msg.is_empty() {
+        return serde_json::json!({"status": "error", "error": "git_commit: 'message' requis"}).to_string();
+    }
+    let workdir = args["workdir"].as_str().unwrap_or(".");
+    if let Some(files) = args["files"].as_array() {
+        let paths: Vec<&str> = files.iter().filter_map(|v| v.as_str()).filter(|s| !s.trim().is_empty()).collect();
+        if !paths.is_empty() {
+            let mut add_cmd = std::process::Command::new("git");
+            add_cmd.arg("-C").arg(workdir).arg("add").arg("--");
+            for p in &paths {
+                add_cmd.arg(p);
+            }
+            if let Ok(out) = add_cmd.output() {
+                if !out.status.success() {
+                    return serde_json::json!({"status": "error", "error": String::from_utf8_lossy(&out.stderr).trim()}).to_string();
+                }
+            }
+        }
+    } else {
+        let _ = std::process::Command::new("git")
+            .args(["-C", workdir, "add", "-u"])
+            .output();
+    }
+    match std::process::Command::new("git")
+        .args(["-C", workdir, "commit", "-m", msg])
+        .output()
+    {
+        Ok(out) => serde_json::json!({
+            "status": if out.status.success() { "ok" } else { "error" },
+            "stdout": String::from_utf8_lossy(&out.stdout).trim(),
+            "stderr": String::from_utf8_lossy(&out.stderr).trim()
+        })
+        .to_string(),
+        Err(e) => serde_json::json!({"status": "error", "error": e.to_string()}).to_string(),
+    }
+}
+
+fn dispatch_git_branch(args: &Value) -> String {
+    let action = args["action"].as_str().unwrap_or("list").trim();
+    let workdir = args["workdir"].as_str().unwrap_or(".");
+    let name = args["name"].as_str().unwrap_or("").trim();
+    let mut cmd = std::process::Command::new("git");
+    cmd.arg("-C").arg(workdir);
+    match action {
+        "create" => {
+            if name.is_empty() {
+                return serde_json::json!({"status": "error", "error": "git_branch: 'name' requis pour create"}).to_string();
+            }
+            cmd.args(["checkout", "-b", name]);
+        }
+        "switch" => {
+            if name.is_empty() {
+                return serde_json::json!({"status": "error", "error": "git_branch: 'name' requis pour switch"}).to_string();
+            }
+            cmd.args(["checkout", name]);
+        }
+        _ => {
+            cmd.args(["branch", "--list"]);
+        }
+    }
+    match cmd.output() {
+        Ok(out) => serde_json::json!({
+            "status": if out.status.success() { "ok" } else { "error" },
+            "action": action,
+            "output": String::from_utf8_lossy(&out.stdout).trim(),
+            "stderr": String::from_utf8_lossy(&out.stderr).trim()
+        })
+        .to_string(),
+        Err(e) => serde_json::json!({"status": "error", "error": e.to_string()}).to_string(),
+    }
+}
+
+fn dispatch_check_diagnostics(args: &Value) -> String {
+    let raw_path = args["path"].as_str().unwrap_or(".").trim();
+    let p = std::path::Path::new(raw_path);
+    if tool_guard::path::is_system_sensitive(p) {
+        return serde_json::json!({"status": "error", "error": "Chemin système interdit"}).to_string();
+    }
+    let req_kind = args["kind"].as_str().unwrap_or("auto").trim();
+    let kind = if req_kind != "auto" {
+        req_kind
+    } else if raw_path.ends_with(".rs") || p.join("Cargo.toml").exists() {
+        "rust"
+    } else if raw_path.ends_with(".ts") || raw_path.ends_with(".tsx") || p.join("tsconfig.json").exists() {
+        "ts"
+    } else if raw_path.ends_with(".py") {
+        "python"
+    } else if raw_path.ends_with(".js") || raw_path.ends_with(".mjs") {
+        "js"
+    } else {
+        return serde_json::json!({"status": "error", "error": "Type de projet non détecté automatiquement (précise kind: rust/ts/js/python)"}).to_string();
+    };
+
+    if kind == "js" {
+        return js_syntax_check::check_file(p).to_json().to_string();
+    }
+
+    let output = match kind {
+        "rust" => {
+            let manifest = if p.is_dir() && p.join("Cargo.toml").exists() {
+                p.join("Cargo.toml")
+            } else {
+                std::path::PathBuf::from("Cargo.toml")
+            };
+            std::process::Command::new("cargo")
+                .args(["check", "--message-format=short", "--manifest-path"])
+                .arg(&manifest)
+                .output()
+        }
+        "ts" => {
+            let dir = if p.is_dir() { p } else { p.parent().unwrap_or(std::path::Path::new(".")) };
+            std::process::Command::new("npx")
+                .args(["tsc", "--noEmit"])
+                .current_dir(dir)
+                .output()
+        }
+        "python" => std::process::Command::new("python")
+            .args(["-m", "py_compile", raw_path])
+            .output(),
+        other => {
+            return serde_json::json!({"status": "error", "error": format!("kind inconnu: {}", other)}).to_string();
+        }
+    };
+
+    match output {
+        Ok(out) => {
+            let ok = out.status.success();
+            let combined = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let lines: Vec<&str> = combined
+                .lines()
+                .map(str::trim_end)
+                .filter(|l| !l.trim().is_empty())
+                .take(60)
+                .collect();
+            serde_json::json!({
+                "status": if ok { "ok" } else { "diagnostics" },
+                "ok": ok,
+                "kind": kind,
+                "exit_code": out.status.code(),
+                "diagnostics": lines
+            })
+            .to_string()
+        }
+        Err(e) => serde_json::json!({"status": "error", "kind": kind, "error": e.to_string()}).to_string(),
     }
 }

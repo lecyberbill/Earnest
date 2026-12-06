@@ -4,6 +4,8 @@ pub mod terminal;
 pub mod web;
 pub mod git;
 pub mod diagnostics;
+pub mod docs_read;
+pub mod hitl;
 
 use serde_json::Value;
 
@@ -190,12 +192,29 @@ pub fn get_ide_tools_schemas() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "web_search",
-                "description": "Recherche sur le web des documentations d'API, bibliothèques ou résolutions de bugs.",
+                "description": "Méta-recherche web parallèle sans API key (DuckDuckGo, Bing RSS, HackerNews Algolia, GitHub Repos, crates.io, Wikipedia) avec fusion RRF et déduplication.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "query": { "type": "string", "description": "Mots-clés de recherche" },
                         "max_results": { "type": "integer", "description": "Nombre max de résultats" }
+                    },
+                    "required": ["query"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "fact_check",
+                "description": "Recherche web 1-shot style GhostQuery : méta-recherche parallèle + deep-fetch Markdown des top URLs + synthèse RAG factuelle par le LLM local/actif. Économise des tours et des tokens.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string", "description": "Question ou mots-clés à vérifier" },
+                        "max_results": { "type": "integer", "description": "Nombre max de sources (défaut: 3)" },
+                        "deep_fetch": { "type": "boolean", "description": "Télécharger et extraire le contenu Markdown complet des top URLs (défaut: true)" },
+                        "synthesize": { "type": "boolean", "description": "Synthétiser une réponse factuelle via le LLM local (défaut: true)" }
                     },
                     "required": ["query"]
                 }
@@ -419,6 +438,255 @@ pub fn get_ide_tools_schemas() -> Vec<Value> {
                     "required": ["name"]
                 }
             }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "find_files",
+                "description": "Recherche des fichiers par motif glob (ex: '**/*.rs', 'src/*.ts') dans un répertoire en ignorant .git/target/node_modules.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Dossier racine (défaut: '.')" },
+                        "pattern": { "type": "string", "description": "Motif glob (ex: '**/*.rs', '*.md')" },
+                        "max_results": { "type": "integer", "description": "Nombre max de fichiers retournés (défaut: 100)" }
+                    },
+                    "required": ["pattern"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "delete_file",
+                "description": "Supprime un fichier unique du disque (refuse les dossiers et chemins système sensibles).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Chemin exact du fichier à supprimer" }
+                    },
+                    "required": ["path"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "move_file",
+                "description": "Déplace ou renomme un fichier (crée les dossiers parents de destination si besoin).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "from": { "type": "string", "description": "Chemin source" },
+                        "to": { "type": "string", "description": "Chemin destination" }
+                    },
+                    "required": ["from", "to"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "eval_expr",
+                "description": "Évalue de manière déterministe et sécurisée une expression mathématique, logique ou sur chaînes/listes.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "expression": { "type": "string", "description": "Expression à évaluer" },
+                        "variables": { "type": "object", "description": "Variables nommées optionnelles" }
+                    },
+                    "required": ["expression"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "read_pdf",
+                "description": "Extrait le texte lisible d'un fichier PDF local (y compris flux FlateDecode).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Chemin du fichier .pdf" },
+                        "max_chars": { "type": "integer", "description": "Nombre max de caractères retournés (défaut: 12000)" }
+                    },
+                    "required": ["path"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "read_docx",
+                "description": "Extrait le texte structuré d'un document Word .docx.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Chemin du fichier .docx" },
+                        "max_chars": { "type": "integer", "description": "Nombre max de caractères retournés (défaut: 12000)" }
+                    },
+                    "required": ["path"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "read_image",
+                "description": "Analyse une image locale (.png, .jpg, .webp, .gif) via le modèle vision.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Chemin du fichier image" },
+                        "question": { "type": "string", "description": "Question ou consigne d'analyse (optionnel)" }
+                    },
+                    "required": ["path"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "browser_open",
+                "description": "Ouvre une URL dans Edge/Chrome (CDP), attend le rendu JS et renvoie le snapshot DOM numéroté.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": { "type": "string", "description": "URL HTTP/HTTPS à ouvrir" },
+                        "visible": { "type": "boolean", "description": "true pour afficher la fenêtre (défaut: false)" }
+                    },
+                    "required": ["url"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "browser_click",
+                "description": "Clique sur un élément ([ref_id] ou sélecteur CSS) dans l'onglet actif.",
+                "parameters": {
+                    "type": "object",
+                    "properties": { "target": { "type": "string", "description": "ref_id ou sélecteur CSS" } },
+                    "required": ["target"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "browser_type",
+                "description": "Saisit du texte dans un champ ([ref_id] ou sélecteur CSS) dans l'onglet actif.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "target": { "type": "string" },
+                        "text": { "type": "string" },
+                        "submit": { "type": "boolean" }
+                    },
+                    "required": ["target", "text"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "browser_scroll",
+                "description": "Fait défiler la page active (down, up, top, bottom) et retourne le snapshot.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "direction": { "type": "string", "enum": ["down", "up", "top", "bottom"] },
+                        "pixels": { "type": "integer" }
+                    }
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "browser_wait",
+                "description": "Attend un sélecteur CSS ou un délai (ms) dans l'onglet actif.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "selector": { "type": "string" },
+                        "timeout_ms": { "type": "integer" }
+                    }
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "browser_eval",
+                "description": "Exécute une expression JavaScript dans l'onglet actif et retourne son résultat JSON.",
+                "parameters": {
+                    "type": "object",
+                    "properties": { "script": { "type": "string" } },
+                    "required": ["script"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "browser_screenshot",
+                "description": "Capture une image PNG de la page courante vers le chemin indiqué.",
+                "parameters": {
+                    "type": "object",
+                    "properties": { "path": { "type": "string" } },
+                    "required": ["path"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "browser_close",
+                "description": "Ferme proprement la session navigateur active.",
+                "parameters": { "type": "object", "properties": {} }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "update_plan",
+                "description": "Met à jour la checklist d'étapes visible en direct dans l'IDE pendant le run.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "steps": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "title": { "type": "string" },
+                                    "status": { "type": "string", "enum": ["pending", "in_progress", "done", "failed", "skipped"] }
+                                },
+                                "required": ["title", "status"]
+                            }
+                        },
+                        "note": { "type": "string" }
+                    },
+                    "required": ["steps"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "ask_user",
+                "description": "Met le run en pause en direct pour demander une précision ou un arbitrage à l'utilisateur sans interrompre le run.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "question": { "type": "string" },
+                        "options": { "type": "array", "items": { "type": "string" } },
+                        "context": { "type": "string" }
+                    },
+                    "required": ["question"]
+                }
+            }
         })
     ]
 }
@@ -437,7 +705,14 @@ pub fn get_governance_tools_schemas() -> Vec<Value> {
                         "target_file": { "type": "string", "description": "Fichier source cible (mode mono-fichier)" },
                         "patch": { "type": "string", "description": "Diff unifié ou contenu complet à écrire (mode mono-fichier)" },
                         "target": { "type": "string", "description": "Bloc exact à remplacer dans target_file (édition ciblée, alternatif à patch)" },
-                        "replacement": { "type": "string", "description": "Nouveau bloc de remplacement (utilisé avec target)" },
+                        "replacement": { "type": "string", "description": "Nouveau bloc de remplacement (utilisé avec target ou start_line/end_line)" },
+                        "start_line": { "type": "integer", "description": "Première ligne (1-based, inclusive) à remplacer dans target_file (avec end_line + replacement)" },
+                        "end_line": { "type": "integer", "description": "Dernière ligne (1-based, inclusive) à remplacer dans target_file" },
+                        "edits": {
+                            "type": "array",
+                            "description": "Plusieurs éditions ciblées sur target_file en un seul appel : [{ target, replacement }] ou [{ start_line, end_line, replacement }]",
+                            "items": { "type": "object" }
+                        },
                         "append": { "type": "boolean", "description": "Si true, ajoute `patch` à la fin du fichier existant au lieu de l'écraser" },
                         "stage_only": { "type": "boolean", "description": "Si true, écrit dans le shadow worktree sans lancer les sondes (permet d'écrire fichier par fichier avant la validation finale)" },
                         "files": {
@@ -449,7 +724,10 @@ pub fn get_governance_tools_schemas() -> Vec<Value> {
                                     "target_file": { "type": "string", "description": "Chemin du fichier cible" },
                                     "patch": { "type": "string", "description": "Contenu complet ou diff unifié" },
                                     "target": { "type": "string", "description": "Bloc exact à remplacer (édition ciblée)" },
-                                    "replacement": { "type": "string", "description": "Nouveau bloc de remplacement" }
+                                    "replacement": { "type": "string", "description": "Nouveau bloc de remplacement" },
+                                    "start_line": { "type": "integer", "description": "Première ligne (1-based) à remplacer" },
+                                    "end_line": { "type": "integer", "description": "Dernière ligne (1-based) à remplacer" },
+                                    "edits": { "type": "array", "items": { "type": "object" }, "description": "Éditions ciblées multiples sur ce fichier" }
                                 },
                                 "required": ["target_file"]
                             }
@@ -631,7 +909,7 @@ pub fn get_governance_tools_schemas() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "ask_architect",
-                "description": "Escalade un blocage ou une erreur persistante en Mode 2 vers le modèle Architecte (configuré dans LLM Choose) pour obtenir un diagnostic précis et les étapes de correction sans écrire de code à ta place.",
+                "description": "Escalade un blocage ou une erreur persistante (Mode 2 ou Mode 1 Phase 2) vers le modèle Architecte configuré dans LLM Choose pour obtenir un diagnostic précis et les étapes de correction sans écrire de code à ta place.",
                 "parameters": {
                     "type": "object",
                     "properties": {

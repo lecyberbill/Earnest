@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 pub fn read_file(path_str: &str, start_line: Option<usize>, end_line: Option<usize>) -> Result<Value, String> {
@@ -159,6 +159,132 @@ pub fn create_directory(path_str: &str) -> Result<Value, String> {
     Ok(serde_json::json!({
         "status": "success",
         "path": path_str
+    }))
+}
+
+const IGNORED_WALK_DIRS: &[&str] = &[".git", "target", "node_modules", ".next", "dist", "build"];
+
+pub fn find_files_tool(
+    root_str: &str,
+    pattern: &str,
+    max_results: usize,
+) -> Result<Value, String> {
+    let trimmed = root_str.trim();
+    let root = Path::new(if trimmed.is_empty() { "." } else { trimmed });
+    if tool_guard::path::is_system_sensitive(root) {
+        return Err(format!("Chemin système interdit: {}", root_str));
+    }
+    if !root.exists() {
+        return Err(format!("find_files '{}': chemin introuvable", root_str));
+    }
+    let pat_str = if pattern.trim().is_empty() { "**/*" } else { pattern.trim() };
+    let glob = glob_ignore::GlobPattern::parse(pat_str)
+        .map_err(|e| format!("find_files pattern invalide '{}': {}", pat_str, e))?;
+    let limit = max_results.clamp(1, 300);
+    let mut results = Vec::new();
+    find_walk_ide(root, root, &glob, limit, &mut results);
+    results.sort();
+    Ok(serde_json::json!({
+        "status": "ok",
+        "root": root_str,
+        "pattern": pat_str,
+        "count": results.len(),
+        "files": results
+    }))
+}
+
+fn find_walk_ide(
+    root: &Path,
+    dir: &Path,
+    glob: &glob_ignore::GlobPattern,
+    limit: usize,
+    results: &mut Vec<String>,
+) {
+    if results.len() >= limit {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for entry in rd.flatten() {
+        if results.len() >= limit {
+            break;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if IGNORED_WALK_DIRS.contains(&name.as_str()) {
+            continue;
+        }
+        let p = entry.path();
+        if p.is_dir() {
+            find_walk_ide(root, &p, glob, limit, results);
+        } else if p.is_file() {
+            let rel = p
+                .strip_prefix(root)
+                .unwrap_or(&p)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if glob.matches(&rel) || glob.matches(&name) {
+                results.push(p.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+}
+
+pub fn delete_file_tool(path_str: &str) -> Result<Value, String> {
+    let trimmed = path_str.trim();
+    if trimmed.is_empty() {
+        return Err("Chemin vide refusé".to_string());
+    }
+    let p = Path::new(trimmed);
+    if tool_guard::path::is_system_sensitive(p) {
+        return Err(format!("Chemin système interdit: {}", trimmed));
+    }
+    if !p.exists() {
+        return Err(format!("delete_file '{}': fichier introuvable", trimmed));
+    }
+    if p.is_dir() {
+        return Err(format!(
+            "delete_file '{}': suppression de dossier refusée par sécurité (fichier uniquement)",
+            trimmed
+        ));
+    }
+    let size = fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+    fs::remove_file(p).map_err(|e| format!("delete_file '{}': {}", trimmed, e))?;
+    Ok(serde_json::json!({
+        "status": "ok",
+        "path": trimmed,
+        "deleted_bytes": size
+    }))
+}
+
+pub fn move_file_tool(src_str: &str, dst_str: &str) -> Result<Value, String> {
+    let src = Path::new(src_str.trim());
+    let dst = Path::new(dst_str.trim());
+    if src_str.trim().is_empty() || dst_str.trim().is_empty() {
+        return Err("move_file: chemins source et destination requis".to_string());
+    }
+    if tool_guard::path::is_system_sensitive(src) || tool_guard::path::is_system_sensitive(dst) {
+        return Err("move_file: chemin système interdit".to_string());
+    }
+    if !src.exists() {
+        return Err(format!("move_file '{}': source introuvable", src_str));
+    }
+    if let Some(parent) = dst.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("move_file mkdir '{}': {}", parent.display(), e))?;
+        }
+    }
+    if let Err(e) = fs::rename(src, dst) {
+        if src.is_file() {
+            fs::copy(src, dst).map_err(|ce| format!("move_file copy ({}) : {}", e, ce))?;
+            fs::remove_file(src).map_err(|re| format!("move_file remove src: {}", re))?;
+        } else {
+            return Err(format!("move_file '{}' -> '{}': {}", src_str, dst_str, e));
+        }
+    }
+    Ok(serde_json::json!({
+        "status": "ok",
+        "from": src_str,
+        "to": dst_str
     }))
 }
 

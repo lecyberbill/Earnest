@@ -1,6 +1,17 @@
-use crate::xml::{escape_xml, write_zip_entries};
+use crate::xml::{escape_xml, write_zip_bytes};
 use serde::Deserialize;
 use std::path::Path;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct DocxImage {
+    pub path: String,
+    #[serde(default)]
+    pub caption: Option<String>,
+    #[serde(default)]
+    pub max_width_inches: Option<f64>,
+    #[serde(skip)]
+    pub bytes: Option<Vec<u8>>,
+}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct DocxTable {
@@ -20,6 +31,8 @@ pub struct DocxSection {
     pub bullets: Vec<String>,
     #[serde(default)]
     pub table: Option<DocxTable>,
+    #[serde(default)]
+    pub images: Vec<DocxImage>,
 }
 
 fn default_level() -> u8 {
@@ -35,6 +48,131 @@ pub struct DocxSpec {
     pub author: Option<String>,
     #[serde(default)]
     pub sections: Vec<DocxSection>,
+    #[serde(default)]
+    pub images: Vec<DocxImage>,
+}
+
+struct EmbeddedMedia {
+    rel_id: String,
+    zip_path: String,
+    rel_target: String,
+    bytes: Vec<u8>,
+}
+
+fn parse_png_dims(data: &[u8]) -> Option<(u32, u32)> {
+    if data.len() >= 24 && &data[0..8] == b"\x89PNG\r\n\x1a\n" && &data[12..16] == b"IHDR" {
+        let w = u32::from_be_bytes([data[16], data[17], data[18], data[19]]);
+        let h = u32::from_be_bytes([data[20], data[21], data[22], data[23]]);
+        if w > 0 && h > 0 {
+            return Some((w, h));
+        }
+    }
+    None
+}
+
+fn parse_jpeg_dims(data: &[u8]) -> Option<(u32, u32)> {
+    if data.len() < 4 || data[0] != 0xFF || data[1] != 0xD8 {
+        return None;
+    }
+    let mut i = 2usize;
+    while i + 3 < data.len() {
+        if data[i] != 0xFF {
+            i += 1;
+            continue;
+        }
+        while i < data.len() && data[i] == 0xFF {
+            i += 1;
+        }
+        if i >= data.len() {
+            break;
+        }
+        let marker = data[i];
+        i += 1;
+        if marker == 0xD9 || marker == 0xDA {
+            break;
+        }
+        if (0xD0..=0xD7).contains(&marker) || marker == 0x01 {
+            continue;
+        }
+        if i + 1 >= data.len() {
+            break;
+        }
+        let seg_len = usize::from(u16::from_be_bytes([data[i], data[i + 1]]));
+        if seg_len < 2 || i + seg_len > data.len() {
+            break;
+        }
+        if matches!(marker, 0xC0..=0xC3) && seg_len >= 8 {
+            let h = u32::from(u16::from_be_bytes([data[i + 3], data[i + 4]]));
+            let w = u32::from(u16::from_be_bytes([data[i + 5], data[i + 6]]));
+            if w > 0 && h > 0 {
+                return Some((w, h));
+            }
+            return None;
+        }
+        i += seg_len;
+    }
+    None
+}
+
+fn append_docx_image(
+    body: &mut String,
+    media: &mut Vec<EmbeddedMedia>,
+    img: &DocxImage,
+    doc_pr_id: &mut usize,
+) -> Result<(), String> {
+    let bytes = match &img.bytes {
+        Some(b) => b.clone(),
+        None => std::fs::read(&img.path)
+            .map_err(|e| format!("Lecture image '{}' impossible : {}", img.path, e))?,
+    };
+    let (ext, (px_w, px_h)) = if let Some(d) = parse_png_dims(&bytes) {
+        ("png", d)
+    } else if let Some(d) = parse_jpeg_dims(&bytes) {
+        ("jpg", d)
+    } else {
+        return Err(format!("Format image non supporté (PNG/JPEG requis) : '{}'", img.path));
+    };
+
+    let idx = media.len() + 1;
+    let rel_id = format!("rId{}", idx + 1);
+    let filename = format!("image{}.{}", idx, ext);
+    let rel_target = format!("media/{}", filename);
+    let zip_path = format!("word/{}", rel_target);
+    media.push(EmbeddedMedia {
+        rel_id: rel_id.clone(),
+        zip_path,
+        rel_target,
+        bytes,
+    });
+
+    const EMU_PER_INCH: f64 = 914_400.0;
+    let max_w_in = img.max_width_inches.unwrap_or(6.2).clamp(0.5, 6.8);
+    let natural_w_in = (px_w as f64) / 96.0;
+    let w_in = natural_w_in.min(max_w_in);
+    let h_in = w_in * (px_h as f64 / px_w as f64);
+    let cx = (w_in * EMU_PER_INCH).round() as u64;
+    let cy = (h_in * EMU_PER_INCH).round() as u64;
+    let id = *doc_pr_id;
+    *doc_pr_id += 1;
+
+    body.push_str(&format!(
+        r#"<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:before="120" w:after="60"/></w:pPr><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="{cx}" cy="{cy}"/><wp:docPr id="{id}" name="Image {id}"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="{id}" name="{name}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{rel_id}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#,
+        cx = cx,
+        cy = cy,
+        id = id,
+        name = escape_xml(&filename),
+        rel_id = rel_id,
+    ));
+
+    if let Some(cap) = &img.caption {
+        if !cap.trim().is_empty() {
+            body.push_str(&format!(
+                r#"<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:after="160"/></w:pPr><w:r><w:rPr><w:i/><w:sz w:val="18"/><w:color w:val="64748B"/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r></w:p>"#,
+                escape_xml(cap)
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub fn create_docx(path: &Path, spec: &DocxSpec) -> Result<u64, String> {
@@ -46,6 +184,9 @@ pub fn create_docx(path: &Path, spec: &DocxSpec) -> Result<u64, String> {
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
+  <Default Extension="png" ContentType="image/png"/>
+  <Default Extension="jpg" ContentType="image/jpeg"/>
+  <Default Extension="jpeg" ContentType="image/jpeg"/>
   <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
   <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
   <Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>
@@ -55,11 +196,6 @@ pub fn create_docx(path: &Path, spec: &DocxSpec) -> Result<u64, String> {
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
   <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>
-</Relationships>"#.to_string();
-
-    let doc_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
 </Relationships>"#.to_string();
 
     let author = escape_xml(spec.author.as_deref().unwrap_or("Earnest"));
@@ -115,6 +251,8 @@ pub fn create_docx(path: &Path, spec: &DocxSpec) -> Result<u64, String> {
 </w:styles>"#.to_string();
 
     let mut body = String::with_capacity(4096);
+    let mut media: Vec<EmbeddedMedia> = Vec::new();
+    let mut doc_pr_id: usize = 1;
     body.push_str(&format!(
         r#"<w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr><w:r><w:t xml:space="preserve">{}</w:t></w:r></w:p>"#,
         escape_xml(&spec.title)
@@ -196,11 +334,32 @@ pub fn create_docx(path: &Path, spec: &DocxSpec) -> Result<u64, String> {
             }
             body.push_str("</w:tbl><w:p/>");
         }
+        for img in &sec.images {
+            append_docx_image(&mut body, &mut media, img, &mut doc_pr_id)?;
+        }
     }
+
+    for img in &spec.images {
+        append_docx_image(&mut body, &mut media, img, &mut doc_pr_id)?;
+    }
+
+    let mut doc_rels = String::from(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#,
+    );
+    for m in &media {
+        doc_rels.push_str(&format!(
+            r#"
+  <Relationship Id="{}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="{}"/>"#,
+            m.rel_id, m.rel_target
+        ));
+    }
+    doc_rels.push_str("\n</Relationships>");
 
     let document_xml = format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
   <w:body>
     {}
     <w:sectPr>
@@ -212,15 +371,17 @@ pub fn create_docx(path: &Path, spec: &DocxSpec) -> Result<u64, String> {
         body
     );
 
-    write_zip_entries(
-        path,
-        &[
-            ("[Content_Types].xml", content_types),
-            ("_rels/.rels", rels),
-            ("docProps/core.xml", core_xml),
-            ("word/_rels/document.xml.rels", doc_rels),
-            ("word/styles.xml", styles_xml),
-            ("word/document.xml", document_xml),
-        ],
-    )
+    let mut entries: Vec<(&str, &[u8])> = vec![
+        ("[Content_Types].xml", content_types.as_bytes()),
+        ("_rels/.rels", rels.as_bytes()),
+        ("docProps/core.xml", core_xml.as_bytes()),
+        ("word/_rels/document.xml.rels", doc_rels.as_bytes()),
+        ("word/styles.xml", styles_xml.as_bytes()),
+        ("word/document.xml", document_xml.as_bytes()),
+    ];
+    for m in &media {
+        entries.push((&m.zip_path, &m.bytes));
+    }
+
+    write_zip_bytes(path, &entries)
 }

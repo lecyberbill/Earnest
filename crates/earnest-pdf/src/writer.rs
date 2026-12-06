@@ -94,8 +94,8 @@ pub(crate) fn render(pages: &[Page], spec: &PdfSpec, images: &[JpegInfo]) -> Vec
         offsets[img_id] = buf.len();
         let _ = writeln!(
             buf,
-            "{img_id} 0 obj\n<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /{cs} /BitsPerComponent 8 /Filter /DCTDecode /Length {len} >>\nstream",
-            img.width, img.height
+            "{img_id} 0 obj\n<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /{cs} /BitsPerComponent 8 /Filter /{} /Length {len} >>\nstream",
+            img.width, img.height, img.filter
         );
         buf.extend_from_slice(&img.data);
         buf.extend_from_slice(b"\nendstream\nendobj\n");

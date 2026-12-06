@@ -194,3 +194,140 @@ fn grep_file(
         }
     }
 }
+
+pub fn find_files_tool(
+    root_str: &str,
+    pattern: &str,
+    max_results: usize,
+) -> Result<Value, String> {
+    let root = guard_path(root_str)?;
+    if !root.exists() {
+        return Err(format!("find_files '{}': chemin introuvable", root_str));
+    }
+    let pat_str = if pattern.trim().is_empty() { "**/*" } else { pattern.trim() };
+    let glob = glob_ignore::GlobPattern::parse(pat_str)
+        .map_err(|e| format!("find_files pattern invalide '{}': {}", pat_str, e))?;
+    let limit = max_results.clamp(1, 300);
+    let mut results = Vec::new();
+    find_walk(root, root, &glob, limit, &mut results);
+    results.sort();
+    Ok(json!({
+        "status": "ok",
+        "root": root_str,
+        "pattern": pat_str,
+        "count": results.len(),
+        "files": results
+    }))
+}
+
+fn find_walk(
+    root: &Path,
+    dir: &Path,
+    glob: &glob_ignore::GlobPattern,
+    limit: usize,
+    results: &mut Vec<String>,
+) {
+    if results.len() >= limit {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for entry in rd.flatten() {
+        if results.len() >= limit {
+            break;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if IGNORED_DIRS.contains(&name.as_str()) {
+            continue;
+        }
+        let p = entry.path();
+        if p.is_dir() {
+            find_walk(root, &p, glob, limit, results);
+        } else if p.is_file() {
+            let rel = p
+                .strip_prefix(root)
+                .unwrap_or(&p)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if glob.matches(&rel) || glob.matches(&name) {
+                results.push(p.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+}
+
+pub fn delete_file_tool(path_str: &str) -> Result<Value, String> {
+    let p = guard_path(path_str)?;
+    if !p.exists() {
+        return Err(format!("delete_file '{}': fichier introuvable", path_str));
+    }
+    if p.is_dir() {
+        return Err(format!(
+            "delete_file '{}': suppression de dossier refusée par sécurité (fichier uniquement)",
+            path_str
+        ));
+    }
+    let size = fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+    fs::remove_file(p).map_err(|e| format!("delete_file '{}': {}", path_str, e))?;
+    Ok(json!({
+        "status": "ok",
+        "path": path_str,
+        "deleted_bytes": size
+    }))
+}
+
+pub fn move_file_tool(src_str: &str, dst_str: &str) -> Result<Value, String> {
+    let src = guard_path(src_str)?;
+    let dst = guard_path(dst_str)?;
+    if !src.exists() {
+        return Err(format!("move_file '{}': source introuvable", src_str));
+    }
+    if let Some(parent) = dst.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("move_file mkdir '{}': {}", parent.display(), e))?;
+        }
+    }
+    if let Err(e) = fs::rename(src, dst) {
+        if src.is_file() {
+            fs::copy(src, dst).map_err(|ce| format!("move_file copy ({}) : {}", e, ce))?;
+            fs::remove_file(src).map_err(|re| format!("move_file remove src: {}", re))?;
+        } else {
+            return Err(format!("move_file '{}' -> '{}': {}", src_str, dst_str, e));
+        }
+    }
+    Ok(json!({
+        "status": "ok",
+        "from": src_str,
+        "to": dst_str
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_move_and_delete_file_lifecycle() {
+        let dir = std::env::temp_dir().join(format!("earnest_fs_test_{}", uuid::Uuid::new_v4()));
+        let sub = dir.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        let f1 = sub.join("alpha.rs");
+        fs::write(&f1, "fn main() {}").unwrap();
+
+        let found = find_files_tool(&dir.to_string_lossy(), "**/*.rs", 50).unwrap();
+        assert_eq!(found["count"], 1);
+
+        let moved = dir.join("beta.rs");
+        let mv = move_file_tool(&f1.to_string_lossy(), &moved.to_string_lossy()).unwrap();
+        assert_eq!(mv["status"], "ok");
+        assert!(!f1.exists());
+        assert!(moved.exists());
+
+        let del = delete_file_tool(&moved.to_string_lossy()).unwrap();
+        assert_eq!(del["deleted_bytes"], 12);
+        assert!(!moved.exists());
+
+        assert!(delete_file_tool(&dir.to_string_lossy()).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

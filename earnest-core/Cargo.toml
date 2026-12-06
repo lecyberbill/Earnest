@@ -41,3 +41,7 @@ shell-guard = { path = "../crates/shell-guard" }
 cron_pulse = { path = "../crates/cron-pulse" }
 dotenv_shield = { path = "../crates/dotenv-shield" }
 circuit_guard = { path = "../crates/circuit-guard" }
+glob_ignore = { path = "../crates/glob-ignore" }
+flate2 = "1.1"
+expr_eval = { path = "../crates/expr-eval" }
+resvg = "0.45"

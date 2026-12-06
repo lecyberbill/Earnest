@@ -539,6 +539,73 @@ fn handle_request(mut req: tiny_http::Request) {
             return;
         }
 
+        if path == "/api/ide/runs/recent" {
+            let project = query.get("project").map(|s| s.as_str()).unwrap_or("");
+            let limit = query.get("limit").and_then(|s| s.parse::<i64>().ok()).unwrap_or(5).clamp(1, 20);
+            let conn = get_connection(None).unwrap();
+            let mut items = Vec::new();
+            let sql = if project.is_empty() {
+                "SELECT id, project_id, prompt, final_answer, status, total_tokens, duration_ms, created_at FROM runs ORDER BY rowid DESC LIMIT ?1"
+            } else {
+                "SELECT id, project_id, prompt, final_answer, status, total_tokens, duration_ms, created_at FROM runs WHERE project_id = ?1 ORDER BY rowid DESC LIMIT ?2"
+            };
+            if let Ok(mut stmt) = conn.prepare(sql) {
+                let mapper = |row: &rusqlite::Row| {
+                    Ok(serde_json::json!({
+                        "id": row.get::<_, String>(0)?,
+                        "project_id": row.get::<_, String>(1)?,
+                        "prompt": row.get::<_, String>(2)?,
+                        "final_answer": row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                        "status": row.get::<_, String>(4)?,
+                        "total_tokens": row.get::<_, Option<i64>>(5)?.unwrap_or(0),
+                        "duration_ms": row.get::<_, Option<i64>>(6)?.unwrap_or(0),
+                        "created_at": row.get::<_, Option<String>>(7)?.unwrap_or_default(),
+                    }))
+                };
+                let rows = if project.is_empty() {
+                    stmt.query_map(rusqlite::params![limit], mapper)
+                } else {
+                    stmt.query_map(rusqlite::params![project, limit], mapper)
+                };
+                if let Ok(r_iter) = rows {
+                    for r in r_iter.flatten() {
+                        items.push(r);
+                    }
+                }
+            }
+            items.reverse();
+            let resp = Response::from_string(serde_json::json!({"runs": items}).to_string())
+                .with_header(json_header)
+                .with_header(cors_header);
+            req.respond(resp).ok();
+            return;
+        }
+
+        if path == "/api/ide/kv_state" {
+            let wal_path = std::path::Path::new(".ide").join("ide_state.wal");
+            let key = req.url().split("key=").nth(1).unwrap_or("").split('&').next().unwrap_or("");
+            let key_decoded = urlencoding::decode(key).unwrap_or_default();
+            let resp = match kv_wal_engine::Engine::open(&wal_path) {
+                Ok(engine) => {
+                    let mut val = engine.get(key_decoded.as_bytes()).map(|b| String::from_utf8_lossy(b).to_string());
+                    if val.is_none() && key_decoded == "earnest_gov_llm_pair" {
+                        if let Ok(conn) = get_connection(None) {
+                            val = conn.query_row(
+                                "SELECT value FROM app_settings WHERE key = 'earnest_gov_llm_pair'",
+                                [],
+                                |r| r.get::<_, String>(0),
+                            ).ok();
+                        }
+                    }
+                    serde_json::json!({ "status": "ok", "key": key_decoded, "value": val })
+                }
+                Err(e) => serde_json::json!({ "status": "error", "error": e.to_string() }),
+            };
+            let cors = tiny_http::Header::from_bytes(&b"Access-Control-Allow-Origin"[..], &b"*"[..]).unwrap();
+            let _ = req.respond(tiny_http::Response::from_string(resp.to_string()).with_header(json_header).with_header(cors));
+            return;
+        }
+
         if path == "/api/ide/bootstrap" {
             let wal_path = std::path::Path::new(".ide").join("ide_state.wal");
             let (last_project_id, ui_lang) = match kv_wal_engine::Engine::open(&wal_path) {
@@ -553,22 +620,6 @@ fn handle_request(mut req: tiny_http::Request) {
                 "last_project_id": last_project_id,
                 "ui_lang": ui_lang,
             });
-            let cors = tiny_http::Header::from_bytes(&b"Access-Control-Allow-Origin"[..], &b"*"[..]).unwrap();
-            let _ = req.respond(tiny_http::Response::from_string(resp.to_string()).with_header(json_header).with_header(cors));
-            return;
-        }
-
-        if path == "/api/ide/kv_state" {
-            let wal_path = std::path::Path::new(".ide").join("ide_state.wal");
-            let key = req.url().split("key=").nth(1).unwrap_or("").split('&').next().unwrap_or("");
-            let key_decoded = urlencoding::decode(key).unwrap_or_default();
-            let resp = match kv_wal_engine::Engine::open(&wal_path) {
-                Ok(engine) => {
-                    let val = engine.get(key_decoded.as_bytes()).map(|b| String::from_utf8_lossy(b).to_string());
-                    serde_json::json!({ "status": "ok", "key": key_decoded, "value": val })
-                }
-                Err(e) => serde_json::json!({ "status": "error", "error": e.to_string() }),
-            };
             let cors = tiny_http::Header::from_bytes(&b"Access-Control-Allow-Origin"[..], &b"*"[..]).unwrap();
             let _ = req.respond(tiny_http::Response::from_string(resp.to_string()).with_header(json_header).with_header(cors));
             return;
@@ -736,6 +787,29 @@ fn handle_request(mut req: tiny_http::Request) {
             let logger = crate::governance::AuditLogger::new(&root_path, &policy.audit_log);
             let audit_entries = logger.read_entries().unwrap_or_default();
 
+            let (mode1_bicephale, mode1_phase) = get_connection(None)
+                .ok()
+                .map(|conn| {
+                    let pair = crate::engine::react::read_dual_head_pair_json(&conn, &root_path);
+                    let enabled = pair
+                        .as_ref()
+                        .map(|v| {
+                            let arch = v["arch_model"].as_str().map(str::trim).unwrap_or("");
+                            let real = v["real_model"].as_str().map(str::trim).unwrap_or("");
+                            v["mode1_bicephale"].as_bool().unwrap_or(false) && !arch.is_empty() && !real.is_empty() && arch != real
+                        })
+                        .unwrap_or(false);
+                    let phase = if !enabled {
+                        "off"
+                    } else if crate::engine::react::get_mode1_delegation_state(&conn).active {
+                        "executing"
+                    } else {
+                        "framing"
+                    };
+                    (enabled, phase)
+                })
+                .unwrap_or((false, "off"));
+
             let out = serde_json::json!({
                 "mode": policy.mode,
                 "version": policy.version,
@@ -746,7 +820,9 @@ fn handle_request(mut req: tiny_http::Request) {
                 "contracts": contracts_summary,
                 "audit_entries_count": audit_entries.len(),
                 "shadow_env": policy.shadow_env,
-                "guardrails": policy.guardrails
+                "guardrails": policy.guardrails,
+                "mode1_bicephale": mode1_bicephale,
+                "mode1_phase": mode1_phase
             });
 
             let resp = Response::from_string(out.to_string())
@@ -1358,22 +1434,6 @@ Garde l'indentation appropriée.";
             return;
         }
 
-        if path == "/api/ide/kv_state" {
-            let wal_path = std::path::Path::new(".ide").join("ide_state.wal");
-            let key = req.url().split("key=").nth(1).unwrap_or("").split('&').next().unwrap_or("");
-            let key_decoded = urlencoding::decode(key).unwrap_or_default();
-            let resp = match kv_wal_engine::Engine::open(&wal_path) {
-                Ok(engine) => {
-                    let val = engine.get(key_decoded.as_bytes()).map(|b| String::from_utf8_lossy(b).to_string());
-                    serde_json::json!({ "status": "ok", "key": key_decoded, "value": val })
-                }
-                Err(e) => serde_json::json!({ "status": "error", "error": e.to_string() }),
-            };
-            let cors = tiny_http::Header::from_bytes(&b"Access-Control-Allow-Origin"[..], &b"*"[..]).unwrap();
-            let _ = req.respond(tiny_http::Response::from_string(resp.to_string()).with_header(json_header).with_header(cors));
-            return;
-        }
-
         if path == "/api/ide/browse_folder" {
             let output = crate::hidden_command("powershell")
                 .args([
@@ -1671,6 +1731,106 @@ Garde l'indentation appropriée.";
             return;
         }
 
+        if path == "/api/ide/run/escalate_architect" {
+            ReActEngine::request_architect_escalation();
+            let resp = Response::from_string(serde_json::json!({"status": "escalating"}).to_string())
+                .with_header(json_header)
+                .with_header(cors_header);
+            req.respond(resp).ok();
+            return;
+        }
+
+        if path == "/api/ide/models/probe_dialect" {
+            let model_id = payload["model"].as_str().unwrap_or("");
+            let conn = get_connection(None).unwrap();
+            ensure_model_metadata_columns(&conn);
+            let router = crate::llm::router::LLMRouter::from_db(&conn);
+            let Some(b) = router.backends.iter()
+                .find(|b| b.id == model_id || b.name == model_id || b.model == model_id)
+                .or_else(|| router.backends.first())
+                .cloned()
+            else {
+                let resp = Response::from_string(serde_json::json!({"status": "error", "error": "Modèle introuvable"}).to_string())
+                    .with_status_code(404).with_header(json_header).with_header(cors_header);
+                req.respond(resp).ok();
+                return;
+            };
+
+            let client = crate::llm::client::LLMClient::new(&b.provider_type, &b.base_url, &b.model, b.api_key.clone());
+            let probe_tools = vec![serde_json::json!({
+                "type": "function",
+                "function": {
+                    "name": "edit_file",
+                    "description": "Edit a block in a file",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "path": { "type": "string" },
+                            "target": { "type": "string" },
+                            "replacement": { "type": "string" }
+                        },
+                        "required": ["path", "target", "replacement"]
+                    }
+                }
+            })];
+            let probe_msgs = vec![
+                crate::llm::client::ChatMessage {
+                    role: "system".to_string(),
+                    content: "Call edit_file immediately to replace `let x = 1;` with `let x = 2;` in `src/main.rs`.".to_string(),
+                    images: None,
+                },
+                crate::llm::client::ChatMessage {
+                    role: "user".to_string(),
+                    content: "Change `let x = 1;` to `let x = 2;` in `src/main.rs`.".to_string(),
+                    images: None,
+                },
+            ];
+
+            let mut aliases = serde_json::Map::new();
+            let mut patch_style = "target_replacement".to_string();
+            let mut observed_tool = String::new();
+            let mut probe_ok = false;
+
+            if let Ok(res) = client.chat_completion(&probe_msgs, Some(&probe_tools)) {
+                if let Some(tc) = res.tool_calls.first() {
+                    probe_ok = true;
+                    observed_tool = tc.name.clone();
+                    if let Some(obj) = tc.arguments.as_object() {
+                        if obj.contains_key("file_path") && !obj.contains_key("path") {
+                            aliases.insert("file_path".to_string(), serde_json::json!("path"));
+                        }
+                        if obj.contains_key("old_string") && !obj.contains_key("target") {
+                            aliases.insert("old_string".to_string(), serde_json::json!("target"));
+                        }
+                        if obj.contains_key("new_string") && !obj.contains_key("replacement") {
+                            aliases.insert("new_string".to_string(), serde_json::json!("replacement"));
+                        }
+                        if let Some(p) = obj.get("patch").and_then(|v| v.as_str()) {
+                            if p.contains("*** Begin Patch") {
+                                patch_style = "begin_patch".to_string();
+                            }
+                        }
+                    }
+                }
+            }
+
+            let profile = serde_json::json!({
+                "probe_ok": probe_ok,
+                "observed_tool": observed_tool,
+                "patch_style": patch_style,
+                "aliases": aliases,
+                "probed_at": chrono::Utc::now().to_rfc3339()
+            });
+            let _ = conn.execute(
+                "UPDATE model_providers SET dialect_profile = ?1 WHERE id = ?2",
+                rusqlite::params![profile.to_string(), b.id],
+            );
+            let resp = Response::from_string(serde_json::json!({"status": "ok", "model_id": b.id, "dialect_profile": profile}).to_string())
+                .with_header(json_header).with_header(cors_header);
+            req.respond(resp).ok();
+            return;
+        }
+
         if path == "/api/ide/terminal" {
             static TERMINAL_CWDS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, std::path::PathBuf>>> = std::sync::OnceLock::new();
             let cwds = TERMINAL_CWDS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
@@ -1756,39 +1916,40 @@ Garde l'indentation appropriée.";
             let prompt = payload["prompt"].as_str().unwrap_or("").to_string();
             let project = payload["project"].as_str().unwrap_or("earnest_ide_workspace").to_string();
             let effort = payload["effort"].as_str().unwrap_or("medium").to_string();
+            let images: Vec<String> = payload["images"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str())
+                        .map(|s| {
+                            s.split_once(";base64,")
+                                .map(|(_, b64)| b64.to_string())
+                                .unwrap_or_else(|| s.to_string())
+                        })
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
             ReActEngine::set_think_effort(&effort);
 
-            let sse_header = Header::from_bytes(&b"Content-Type"[..], &b"text/event-stream"[..]).unwrap();
-            let cache_header = Header::from_bytes(&b"Cache-Control"[..], &b"no-cache"[..]).unwrap();
-            let conn_header = Header::from_bytes(&b"Connection"[..], &b"keep-alive"[..]).unwrap();
-
-            let (reader, mut writer) = match std::io::pipe() {
-                Ok(p) => p,
-                Err(_) => {
-                    req.respond(Response::empty(500)).ok();
-                    return;
-                }
-            };
-            let resp = Response::empty(200)
-                .with_data(reader, None)
-                .with_header(sse_header)
-                .with_header(cache_header)
-                .with_header(conn_header)
-                .with_header(cors_header);
+            let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+            let _ = tx.send(format!("event: init\ndata: {}\n\n", serde_json::json!({"status": "started"})).into_bytes());
 
             thread::spawn(move || {
-                use std::io::Write;
                 let conn = match get_connection(None) {
                     Ok(c) => c,
                     Err(_) => return,
                 };
+                let project_path = PathBuf::from(&project);
+                if let Ok(policy) = crate::governance::PolicyManager::new(&project_path).load_or_init(None) {
+                    sync_dual_head_active_model(&conn, &project_path, &policy.mode);
+                }
                 let router = LLMRouter::from_db(&conn);
                 let engine = ReActEngine::new(&conn, &router, &project);
+                let _hitl_guard = crate::tools::hitl::attach_live_stream(tx.clone());
+                let tx_trace = tx.clone();
 
-                let _ = writeln!(writer, "event: init\ndata: {}\n\n", serde_json::json!({"status": "started"}));
-                writer.flush().ok();
-
-                let res = engine.run_with_callback(&prompt, |r_id, step, s_type, t_name, pay, backend| {
+                let res = engine.run_with_callback_and_images(&prompt, &images, |r_id, step, s_type, t_name, pay, backend| {
                     let trace_json = serde_json::json!({
                         "run_id": r_id,
                         "step": step,
@@ -1797,8 +1958,7 @@ Garde l'indentation appropriée.";
                         "payload": pay,
                         "backend": backend
                     });
-                    let _ = writeln!(writer, "event: trace\ndata: {}\n\n", trace_json);
-                    writer.flush().ok();
+                    let _ = tx_trace.send(format!("event: trace\ndata: {}\n\n", trace_json).into_bytes());
                 });
 
                 match res {
@@ -1808,17 +1968,43 @@ Garde l'indentation appropriée.";
                             "run_id": r.run_id,
                             "answer": r.answer,
                             "tokens": r.total_tokens,
-                            "duration_ms": r.duration_ms
+                            "local_tokens": r.local_tokens,
+                            "cloud_tokens": r.cloud_tokens,
+                            "duration_ms": r.duration_ms,
+                            "backend": r.backend_used
                         });
-                        let _ = writeln!(writer, "event: completed\ndata: {}\n\n", comp_json);
+                        let _ = tx.send(format!("event: completed\ndata: {}\n\n", comp_json).into_bytes());
                     }
                     Err(e) => {
-                        let _ = writeln!(writer, "event: error\ndata: {}\n\n", serde_json::json!({"error": e}));
+                        let _ = tx.send(format!("event: error\ndata: {}\n\n", serde_json::json!({"error": e})).into_bytes());
                     }
                 }
-                writer.flush().ok();
             });
 
+            use std::io::Write;
+            let mut writer = req.into_writer();
+            let headers = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n";
+            if writer.write_all(headers).is_ok() {
+                let _ = writer.flush();
+                while let Ok(chunk) = rx.recv() {
+                    if writer.write_all(&chunk).is_err() {
+                        break;
+                    }
+                    let _ = writer.flush();
+                }
+            }
+            return;
+        }
+        if path == "/api/ide/run/answer" {
+            let question_id = payload["question_id"].as_str().unwrap_or("");
+            let answer = payload["answer"].as_str().unwrap_or("");
+            let resolved = crate::tools::hitl::resolve_pending_question(question_id, answer);
+            let resp = Response::from_string(serde_json::json!({
+                "status": "ok",
+                "resolved": resolved
+            }).to_string())
+                .with_header(json_header)
+                .with_header(cors_header);
             req.respond(resp).ok();
             return;
         }
@@ -1998,6 +2184,48 @@ Garde l'indentation appropriée.";
         }
 
         // --- GOUVERNANCE : CHANGEMENT DE MODE MANUEL ---
+        if path == "/api/ide/runs/recent" {
+            let project = query.get("project").map(|s| s.as_str()).unwrap_or("");
+            let limit = query.get("limit").and_then(|s| s.parse::<i64>().ok()).unwrap_or(5).clamp(1, 20);
+            let conn = get_connection(None).unwrap();
+            let mut items = Vec::new();
+            let sql = if project.is_empty() {
+                "SELECT id, project_id, prompt, final_answer, status, total_tokens, duration_ms, created_at FROM runs ORDER BY rowid DESC LIMIT ?1"
+            } else {
+                "SELECT id, project_id, prompt, final_answer, status, total_tokens, duration_ms, created_at FROM runs WHERE project_id = ?1 ORDER BY rowid DESC LIMIT ?2"
+            };
+            if let Ok(mut stmt) = conn.prepare(sql) {
+                let mapper = |row: &rusqlite::Row| {
+                    Ok(serde_json::json!({
+                        "id": row.get::<_, String>(0)?,
+                        "project_id": row.get::<_, String>(1)?,
+                        "prompt": row.get::<_, String>(2)?,
+                        "final_answer": row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                        "status": row.get::<_, String>(4)?,
+                        "total_tokens": row.get::<_, Option<i64>>(5)?.unwrap_or(0),
+                        "duration_ms": row.get::<_, Option<i64>>(6)?.unwrap_or(0),
+                        "created_at": row.get::<_, Option<String>>(7)?.unwrap_or_default(),
+                    }))
+                };
+                let rows = if project.is_empty() {
+                    stmt.query_map(rusqlite::params![limit], mapper)
+                } else {
+                    stmt.query_map(rusqlite::params![project, limit], mapper)
+                };
+                if let Ok(r_iter) = rows {
+                    for r in r_iter.flatten() {
+                        items.push(r);
+                    }
+                }
+            }
+            items.reverse();
+            let resp = Response::from_string(serde_json::json!({"runs": items}).to_string())
+                .with_header(json_header)
+                .with_header(cors_header);
+            req.respond(resp).ok();
+            return;
+        }
+
         if path == "/api/ide/kv_state" {
             let wal_path = std::path::Path::new(".ide").join("ide_state.wal");
             if let Some(parent) = wal_path.parent() {
@@ -2017,11 +2245,16 @@ Garde l'indentation appropriée.";
                 let _ = req.respond(tiny_http::Response::from_string(resp.to_string()).with_header(json_header).with_header(cors));
                 return;
             } else if req.method().as_str() == "POST" {
-                let mut body = String::new();
-                let _ = req.as_reader().read_to_string(&mut body);
-                let parsed: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
-                let key = parsed["key"].as_str().unwrap_or("");
-                let value = parsed["value"].as_str().unwrap_or("");
+                let key = payload["key"].as_str().unwrap_or("");
+                let value = payload["value"].as_str().unwrap_or("");
+                if key == "earnest_gov_llm_pair" && !value.trim().is_empty() {
+                    if let Ok(conn) = get_connection(None) {
+                        let _ = conn.execute(
+                            "INSERT INTO app_settings (key, value, is_secret, updated_at) VALUES ('earnest_gov_llm_pair', ?, 0, CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP",
+                            rusqlite::params![value],
+                        );
+                    }
+                }
                 let resp = match kv_wal_engine::Engine::open(&wal_path) {
                     Ok(mut engine) => match engine.put(key.as_bytes(), value.as_bytes()) {
                         Ok(ts) => serde_json::json!({ "status": "ok", "key": key, "commit_ts": ts }),
@@ -2092,9 +2325,19 @@ Garde l'indentation appropriée.";
             };
             match pm.save(&policy) {
                 Ok(_) => {
+                    let active_model = get_connection(None).ok().and_then(|conn| {
+                        if policy.mode != crate::governance::GovernanceMode::Normal {
+                            crate::engine::react::set_mode1_delegation_state(
+                                &conn,
+                                &crate::engine::react::Mode1DelegationState::default(),
+                            );
+                        }
+                        sync_dual_head_active_model(&conn, &root_path, &policy.mode)
+                    });
                     let resp = Response::from_string(serde_json::json!({
                         "status": "ok",
-                        "mode": policy.mode
+                        "mode": policy.mode,
+                        "active_model": active_model
                     }).to_string()).with_header(json_header).with_header(cors_header);
                     req.respond(resp).ok();
                 }
@@ -2106,6 +2349,43 @@ Garde l'indentation appropriée.";
                     req.respond(resp).ok();
                 }
             }
+            return;
+        }
+
+        if path == "/api/ide/governance/mode1_delegate_approve" {
+            let root_path = PathBuf::from(payload["root"].as_str().unwrap_or("."));
+            let st = crate::engine::react::Mode1DelegationState {
+                active: true,
+                brief: payload["brief"].as_str().unwrap_or("").trim().to_string(),
+                target_files: payload["target_files"].as_str().unwrap_or("").trim().to_string(),
+                verification_cmd: payload["verification_cmd"].as_str().unwrap_or("").trim().to_string(),
+            };
+            let active_model = get_connection(None).ok().and_then(|conn| {
+                crate::engine::react::set_mode1_delegation_state(&conn, &st);
+                sync_dual_head_active_model(&conn, &root_path, &crate::governance::GovernanceMode::Normal)
+            });
+            let resp = Response::from_string(serde_json::json!({
+                "status": "DELEGATED",
+                "active_model": active_model
+            }).to_string()).with_header(json_header).with_header(cors_header);
+            req.respond(resp).ok();
+            return;
+        }
+
+        if path == "/api/ide/governance/mode1_delegate_cancel" {
+            let root_path = PathBuf::from(payload["root"].as_str().unwrap_or("."));
+            let active_model = get_connection(None).ok().and_then(|conn| {
+                crate::engine::react::set_mode1_delegation_state(
+                    &conn,
+                    &crate::engine::react::Mode1DelegationState::default(),
+                );
+                sync_dual_head_active_model(&conn, &root_path, &crate::governance::GovernanceMode::Normal)
+            });
+            let resp = Response::from_string(serde_json::json!({
+                "status": "CANCELLED",
+                "active_model": active_model
+            }).to_string()).with_header(json_header).with_header(cors_header);
+            req.respond(resp).ok();
             return;
         }
 
@@ -2148,6 +2428,9 @@ Garde l'indentation appropriée.";
                     // Transition d'état : Passage en Mode 2 Contraint
                     policy.mode = crate::governance::GovernanceMode::Constrained;
                     pm.save(&policy).ok();
+                    let active_model = get_connection(None)
+                        .ok()
+                        .and_then(|conn| sync_dual_head_active_model(&conn, &root_path, &policy.mode));
 
                     // Journal d'audit
                     let logger = crate::governance::AuditLogger::new(&root_path, &policy.audit_log);
@@ -2168,7 +2451,8 @@ Garde l'indentation appropriée.";
                         "status": "SEALED",
                         "new_mode": "constrained",
                         "sealed_hash": sealed_hash,
-                        "contracts_count": inv_file.contracts.len()
+                        "contracts_count": inv_file.contracts.len(),
+                        "active_model": active_model
                     }).to_string()).with_header(json_header).with_header(cors_header);
                     req.respond(resp).ok();
                 }
@@ -2494,6 +2778,137 @@ Garde l'indentation appropriée.";
         }
 
         // --- BASE DE CONNAISSANCES D'EXPÉRIENCE (BCPE) : CRÉATION D'UNE RÈGLE/PIÈGE ---
+        if path == "/api/ide/preview/stop" {
+            let old = preview_proc_slot().lock().ok().and_then(|mut g| g.take());
+            let stopped = if let Some((_, mut child)) = old {
+                let _ = child.kill();
+                let _ = child.wait();
+                true
+            } else {
+                false
+            };
+            let resp = Response::from_string(serde_json::json!({ "status": "stopped", "was_running": stopped }).to_string())
+                .with_header(json_header)
+                .with_header(cors_header);
+            req.respond(resp).ok();
+            return;
+        }
+
+        if path == "/api/ide/preview/start" {
+            let root_str = payload["root"].as_str().unwrap_or(".");
+            let root_path = PathBuf::from(root_str);
+            if let Some((_, mut old)) = preview_proc_slot().lock().ok().and_then(|mut g| g.take()) {
+                let _ = old.kill();
+                let _ = old.wait();
+            }
+
+            let port: u16 = payload["port"]
+                .as_u64()
+                .and_then(|p| u16::try_from(p).ok())
+                .filter(|&p| p > 0)
+                .unwrap_or_else(|| {
+                    std::net::TcpListener::bind("127.0.0.1:0")
+                        .ok()
+                        .and_then(|l| l.local_addr().ok().map(|a| a.port()))
+                        .unwrap_or(3456)
+                });
+
+            let pkg_path = root_path.join("package.json");
+            let has_pkg_start = fs::read_to_string(&pkg_path)
+                .ok()
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                .and_then(|v| v["scripts"]["start"].as_str().map(|st| !st.trim().is_empty()))
+                .unwrap_or(false);
+
+            let (mut cmd, label, workdir) = if root_path.join("src").join("server.js").exists() {
+                let mut c = crate::hidden_command("node");
+                c.arg("src/server.js");
+                (c, "node src/server.js".to_string(), root_path.clone())
+            } else if root_path.join("server.js").exists() {
+                let mut c = crate::hidden_command("node");
+                c.arg("server.js");
+                (c, "node server.js".to_string(), root_path.clone())
+            } else if has_pkg_start {
+                let mut c = if cfg!(target_os = "windows") {
+                    let mut w = crate::hidden_command("cmd");
+                    w.args(["/C", "npm", "start"]);
+                    w
+                } else {
+                    let mut u = crate::hidden_command("npm");
+                    u.arg("start");
+                    u
+                };
+                (c, "npm start".to_string(), root_path.clone())
+            } else if root_path.join("public").join("index.html").exists() {
+                let mut c = crate::hidden_command("py");
+                c.args(["-3", "-m", "http.server", &port.to_string()]);
+                (c, format!("http.server {}", port), root_path.join("public"))
+            } else if root_path.join("index.html").exists() {
+                let mut c = crate::hidden_command("py");
+                c.args(["-3", "-m", "http.server", &port.to_string()]);
+                (c, format!("http.server {}", port), root_path.clone())
+            } else {
+                let resp = Response::from_string(serde_json::json!({
+                    "status": "error",
+                    "error": "Aucun point d'entrée web détecté (src/server.js, server.js, package.json scripts.start, ou index.html)."
+                }).to_string()).with_status_code(400).with_header(json_header).with_header(cors_header);
+                req.respond(resp).ok();
+                return;
+            };
+
+            cmd.current_dir(&workdir)
+                .env("PORT", port.to_string())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+
+            match cmd.spawn() {
+                Ok(mut child) => {
+                    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+                    let mut ready = false;
+                    let mut exited_status: Option<std::process::ExitStatus> = None;
+                    for _ in 0..20 {
+                        if let Ok(Some(st)) = child.try_wait() {
+                            exited_status = Some(st);
+                            break;
+                        }
+                        if std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(150)).is_ok() {
+                            ready = true;
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                    if let Some(st) = exited_status {
+                        let resp = Response::from_string(serde_json::json!({
+                            "status": "error",
+                            "error": format!("Le serveur '{}' s'est arrêté immédiatement (code {:?}).", label, st.code())
+                        }).to_string()).with_status_code(500).with_header(json_header).with_header(cors_header);
+                        req.respond(resp).ok();
+                        return;
+                    }
+                    if let Ok(mut guard) = preview_proc_slot().lock() {
+                        *guard = Some((port, child));
+                    }
+                    let url = format!("http://127.0.0.1:{}", port);
+                    let resp = Response::from_string(serde_json::json!({
+                        "status": "running",
+                        "url": url,
+                        "port": port,
+                        "cmd": label,
+                        "ready": ready
+                    }).to_string()).with_header(json_header).with_header(cors_header);
+                    req.respond(resp).ok();
+                }
+                Err(e) => {
+                    let resp = Response::from_string(serde_json::json!({
+                        "status": "error",
+                        "error": format!("Impossible de démarrer '{}' : {}", label, e)
+                    }).to_string()).with_status_code(500).with_header(json_header).with_header(cors_header);
+                    req.respond(resp).ok();
+                }
+            }
+            return;
+        }
+
         if path == "/api/ide/kb/create" {
             let product_id = payload["product_id"].as_str().unwrap_or("earnest");
             let kind = payload["kind"].as_str().unwrap_or("regle");
@@ -2633,6 +3048,7 @@ fn ensure_model_metadata_columns(conn: &rusqlite::Connection) {
     let _ = conn.execute("ALTER TABLE model_providers ADD COLUMN thinking_values TEXT", []);
     let _ = conn.execute("ALTER TABLE model_providers ADD COLUMN default_thinking TEXT", []);
     let _ = conn.execute("ALTER TABLE model_providers ADD COLUMN context_chars INTEGER", []);
+    let _ = conn.execute("ALTER TABLE model_providers ADD COLUMN dialect_profile TEXT", []);
 }
 
 fn probe_model_capabilities(provider_type: &str, base_url: &str, model: &str) -> (Vec<String>, String, usize) {
@@ -2697,4 +3113,62 @@ fn probe_model_capabilities(provider_type: &str, base_url: &str, model: &str) ->
 
 fn resolve_kb_db_path() -> PathBuf {
     crate::tools::resolve_kb_db_path()
+}
+
+/// Synchronizes `app_settings.default_model` and `model_providers.priority` with the
+/// configured dual-head pair (`arch_model` in Mode 3 / Mode 1 framing, `real_model` in Mode 2 / Mode 1 execution).
+fn sync_dual_head_active_model(
+    conn: &rusqlite::Connection,
+    root_path: &std::path::Path,
+    mode: &crate::governance::GovernanceMode,
+) -> Option<String> {
+    let val = crate::engine::react::read_dual_head_pair_json(conn, root_path)?;
+    let arch = val["arch_model"].as_str().map(str::trim).unwrap_or("");
+    let real = val["real_model"].as_str().map(str::trim).unwrap_or("");
+    if arch.is_empty() || real.is_empty() || arch == real {
+        return None;
+    }
+
+    let wanted = match mode {
+        crate::governance::GovernanceMode::Architecture => arch,
+        crate::governance::GovernanceMode::Constrained => real,
+        crate::governance::GovernanceMode::Normal => {
+            if !val["mode1_bicephale"].as_bool().unwrap_or(false) {
+                return None;
+            }
+            if crate::engine::react::get_mode1_delegation_state(conn).active {
+                real
+            } else {
+                arch
+            }
+        }
+    };
+    let resolved_id: String = match conn.query_row(
+        "SELECT id FROM model_providers WHERE is_enabled = 1 AND (id = ?1 OR model = ?1 OR name = ?1) LIMIT 1",
+        rusqlite::params![wanted],
+        |r| r.get(0),
+    ) {
+        Ok(id) => id,
+        Err(_) => {
+            eprintln!(
+                "[dual-head] Bascule ignorée : le provider '{}' est introuvable ou désactivé (is_enabled = 0).",
+                wanted
+            );
+            return None;
+        }
+    };
+
+    let _ = conn.execute(
+        "INSERT INTO app_settings (key, value, is_secret, updated_at) VALUES ('default_model', ?, 0, CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP",
+        rusqlite::params![resolved_id],
+    );
+    let _ = conn.execute("UPDATE model_providers SET priority = 10 WHERE id != ?", rusqlite::params![resolved_id]);
+    let _ = conn.execute("UPDATE model_providers SET priority = 0 WHERE id = ?", rusqlite::params![resolved_id]);
+    Some(resolved_id)
+}
+
+fn preview_proc_slot() -> &'static std::sync::Mutex<Option<(u16, std::process::Child)>> {
+    static PREVIEW_PROC: std::sync::OnceLock<std::sync::Mutex<Option<(u16, std::process::Child)>>> =
+        std::sync::OnceLock::new();
+    PREVIEW_PROC.get_or_init(|| std::sync::Mutex::new(None))
 }

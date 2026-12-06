@@ -32,7 +32,9 @@ fn generates_valid_docx_with_escaping_and_table() {
                 headers: vec!["Modèle".to_string(), "Score".to_string()],
                 rows: vec![vec!["Qwen".to_string(), "9.5".to_string()]],
             }),
+            images: vec![],
         }],
+        images: vec![],
     };
     let size = create_docx(&path, &spec).unwrap();
     assert!(size > 500);

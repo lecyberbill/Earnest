@@ -1,10 +1,60 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+static OLLAMA_SAFE_NUM_CTX: OnceLock<Mutex<HashMap<(String, String), u64>>> = OnceLock::new();
+
+fn cached_ollama_num_ctx(base_url: &str, model: &str) -> Option<u64> {
+    OLLAMA_SAFE_NUM_CTX
+        .get()
+        .and_then(|m| m.lock().ok())
+        .and_then(|map| map.get(&(base_url.to_string(), model.to_string())).copied())
+}
+
+fn store_ollama_num_ctx(base_url: &str, model: &str, num_ctx: u64) {
+    let lock = OLLAMA_SAFE_NUM_CTX.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut map) = lock.lock() {
+        map.insert((base_url.to_string(), model.to_string()), num_ctx);
+    }
+}
+
+fn is_ollama_oom_error(status: u16, body: &str) -> bool {
+    if status != 500 && status != 503 {
+        return false;
+    }
+    let low = body.to_ascii_lowercase();
+    [
+        "out of memory",
+        "failed to allocate",
+        "cudamalloc",
+        "hipmalloc",
+        "unable to allocate",
+        "insufficient memory",
+        "vram",
+        "memory fitting",
+        "llama-server process has terminated",
+        "llama-server startup failed",
+    ]
+    .iter()
+    .any(|needle| low.contains(needle))
+}
+
+fn next_smaller_num_ctx(cur: u64) -> Option<u64> {
+    if cur > 32768 {
+        Some(32768)
+    } else if cur > 16384 {
+        Some(16384)
+    } else if cur > 8192 {
+        Some(8192)
+    } else {
+        None
+    }
+}
 
 pub static CANCEL_RUN: AtomicBool = AtomicBool::new(false);
 
@@ -51,6 +101,70 @@ pub struct LLMClient {
     pub base_url: String,
     pub model: String,
     pub api_key: Option<String>,
+}
+
+#[derive(Clone)]
+struct OllamaThinkCaps {
+    values: Vec<String>,
+    default_effort: Option<String>,
+}
+
+static OLLAMA_THINK_CAPS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, OllamaThinkCaps>>> =
+    std::sync::OnceLock::new();
+
+pub fn inspect_ollama_think_caps(base_url: &str, model: &str) -> (Vec<String>, Option<String>) {
+    let key = format!("{}|{}", base_url.trim_end_matches('/'), model);
+    let cache = OLLAMA_THINK_CAPS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Some(c) = cache.lock().ok().and_then(|g| g.get(&key).cloned()) {
+        return (c.values, c.default_effort);
+    }
+
+    let mut values = Vec::new();
+    let mut default_effort = None;
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(3))
+        .build();
+    if let Ok(c) = client {
+        let show_url = format!("{}/api/show", base_url.trim_end_matches('/'));
+        if let Ok(resp) = c.post(&show_url).json(&serde_json::json!({ "model": model })).send() {
+            if let Ok(data) = resp.json::<Value>() {
+                if let Some(arr) = data["thinking"]["values"].as_array() {
+                    for item in arr {
+                        if let Some(s) = item.as_str() {
+                            values.push(s.to_lowercase());
+                        }
+                    }
+                }
+                default_effort = data["thinking"]["default"].as_str().map(|s| s.to_lowercase());
+            }
+        }
+    }
+    if let Ok(mut g) = cache.lock() {
+        g.insert(key, OllamaThinkCaps {
+            values: values.clone(),
+            default_effort: default_effort.clone(),
+        });
+    }
+    (values, default_effort)
+}
+
+fn resolve_ollama_think(base_url: &str, model: &str, effort: &str) -> Value {
+    let eff = effort.trim().to_lowercase();
+    if matches!(eff.as_str(), "off" | "none" | "false" | "") {
+        return serde_json::json!(false);
+    }
+    let (vals, _) = inspect_ollama_think_caps(base_url, model);
+    if vals.is_empty() {
+        return serde_json::json!(true);
+    }
+    let tier = if eff == "on" || eff == "true" { "low" } else { eff.as_str() };
+    if vals.iter().any(|v| v == tier) {
+        serde_json::json!(tier)
+    } else if tier == "xhigh" && vals.iter().any(|v| v == "high") {
+        serde_json::json!("high")
+    } else {
+        serde_json::json!(true)
+    }
 }
 
 impl LLMClient {
@@ -112,36 +226,59 @@ impl LLMClient {
         think_effort: &str,
     ) -> Result<ChatResponse, String> {
         let url = format!("{}/api/chat", self.base_url);
-        let enable_think = !matches!(think_effort.to_lowercase().as_str(), "off" | "none" | "false" | "");
-        let num_ctx: u64 = std::env::var("EARNEST_OLLAMA_NUM_CTX")
+        let think_val = resolve_ollama_think(&self.base_url, &self.model, think_effort);
+        let env_num_ctx: Option<u64> = std::env::var("EARNEST_OLLAMA_NUM_CTX")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
-            .filter(|&v| v >= 2048)
-            .unwrap_or(65536);
-        let mut body = serde_json::json!({
-            "model": self.model,
-            "messages": messages,
-            "stream": true,
-            "think": enable_think,
-            "options": {
-                "num_ctx": num_ctx
+            .filter(|&v| v >= 2048);
+        let mut num_ctx = env_num_ctx
+            .unwrap_or_else(|| cached_ollama_num_ctx(&self.base_url, &self.model).unwrap_or(65536));
+
+        let num_predict: i64 = std::env::var("EARNEST_OLLAMA_NUM_PREDICT")
+            .ok()
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(-1);
+
+        let resp = loop {
+            let mut body = serde_json::json!({
+                "model": self.model,
+                "messages": messages,
+                "stream": true,
+                "think": think_val,
+                "options": {
+                    "num_predict": num_predict,
+                    "num_ctx": num_ctx
+                }
+            });
+
+            if think_val != serde_json::json!(false) {
+                body["preserve_thinking"] = serde_json::json!(true);
             }
-        });
-
-        if let Some(t) = tools {
-            if !t.is_empty() {
-                body["tools"] = serde_json::json!(t);
+            if let Some(t) = tools {
+                if !t.is_empty() {
+                    body["tools"] = serde_json::json!(t);
+                }
             }
-        }
 
-        let resp = self.client.post(&url)
-            .json(&body)
-            .send()
-            .map_err(|e| format!("Erreur réseau Ollama: {}", e))?;
+            let resp = self.client.post(&url)
+                .json(&body)
+                .send()
+                .map_err(|e| format!("Erreur réseau Ollama: {}", e))?;
 
-        if !resp.status().is_success() {
-            return Err(format!("Erreur Ollama statut {}", resp.status()));
-        }
+            if resp.status().is_success() {
+                break resp;
+            }
+            let status = resp.status();
+            let err_body = resp.text().unwrap_or_default();
+            if env_num_ctx.is_none() && is_ollama_oom_error(status.as_u16(), &err_body) {
+                if let Some(smaller) = next_smaller_num_ctx(num_ctx) {
+                    store_ollama_num_ctx(&self.base_url, &self.model, smaller);
+                    num_ctx = smaller;
+                    continue;
+                }
+            }
+            return Err(format!("Erreur Ollama statut {}", status));
+        };
 
         let mut content = String::new();
         let mut reasoning = String::new();
@@ -226,9 +363,27 @@ impl LLMClient {
         let url = format!("{}/v1/chat/completions", self.base_url);
         let effort_low = think_effort.to_lowercase();
         let enable_think = !matches!(effort_low.as_str(), "off" | "none" | "false" | "");
+        let openai_messages: Vec<Value> = messages
+            .iter()
+            .map(|m| {
+                if let Some(imgs) = &m.images {
+                    if !imgs.is_empty() {
+                        let mut parts = vec![serde_json::json!({ "type": "text", "text": m.content })];
+                        for b64 in imgs {
+                            parts.push(serde_json::json!({
+                                "type": "image_url",
+                                "image_url": { "url": format!("data:image/png;base64,{}", b64) }
+                            }));
+                        }
+                        return serde_json::json!({ "role": m.role, "content": parts });
+                    }
+                }
+                serde_json::json!({ "role": m.role, "content": m.content })
+            })
+            .collect();
         let mut body = serde_json::json!({
             "model": self.model,
-            "messages": messages,
+            "messages": openai_messages,
             "temperature": 0.2,
             "stream": true
         });
@@ -237,6 +392,12 @@ impl LLMClient {
             body["thinking"] = serde_json::json!({
                 "type": if ds_think { "enabled" } else { "disabled" }
             });
+            let ds_max_tokens: u64 = std::env::var("EARNEST_DEEPSEEK_MAX_TOKENS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|&v| v >= 1024)
+                .unwrap_or(65536);
+            body["max_tokens"] = serde_json::json!(ds_max_tokens);
             if ds_think {
                 body.as_object_mut().map(|o| o.remove("temperature"));
             }

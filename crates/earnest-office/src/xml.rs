@@ -30,8 +30,8 @@ pub fn escape_xml(input: &str) -> String {
     out
 }
 
-/// Écrit une archive OpenXML (.docx / .xlsx / .pptx) de façon atomique via un fichier temporaire.
-pub fn write_zip_entries(path: &Path, entries: &[(&str, String)]) -> Result<u64, String> {
+/// Écrit une archive OpenXML (.docx / .xlsx / .pptx) avec entrées binaires.
+pub fn write_zip_bytes(path: &Path, entries: &[(&str, &[u8])]) -> Result<u64, String> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent).map_err(|e| format!("create_dir_all: {}", e))?;
@@ -44,10 +44,16 @@ pub fn write_zip_entries(path: &Path, entries: &[(&str, String)]) -> Result<u64,
     for (name, content) in entries {
         zip.start_file(*name, opts)
             .map_err(|e| format!("zip start_file '{}': {}", name, e))?;
-        zip.write_all(content.as_bytes())
+        zip.write_all(content)
             .map_err(|e| format!("zip write '{}': {}", name, e))?;
     }
     zip.finish().map_err(|e| format!("zip finish: {}", e))?;
     let meta = fs::metadata(path).map_err(|e| format!("metadata: {}", e))?;
     Ok(meta.len())
+}
+
+/// Écrit une archive OpenXML (.docx / .xlsx / .pptx) à partir de chaînes XML.
+pub fn write_zip_entries(path: &Path, entries: &[(&str, String)]) -> Result<u64, String> {
+    let refs: Vec<(&str, &[u8])> = entries.iter().map(|(n, s)| (*n, s.as_bytes())).collect();
+    write_zip_bytes(path, &refs)
 }

@@ -5,6 +5,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 static CANCEL_RUN: AtomicBool = AtomicBool::new(false);
+static ESCALATE_ARCHITECT_NOW: AtomicBool = AtomicBool::new(false);
 static THINK_EFFORT: OnceLock<Mutex<String>> = OnceLock::new();
 static LIVE_LOGS: OnceLock<Mutex<(u64, VecDeque<LiveLogEntry>)>> = OnceLock::new();
 
@@ -90,7 +91,10 @@ pub struct ReActResult {
     pub answer: String,
     pub steps_count: usize,
     pub total_tokens: usize,
+    pub local_tokens: usize,
+    pub cloud_tokens: usize,
     pub duration_ms: u128,
+    pub backend_used: String,
 }
 
 pub struct ReActEngine<'a> {
@@ -99,6 +103,8 @@ pub struct ReActEngine<'a> {
     pub project_id: String,
     pub workspace_root: PathBuf,
     pub max_steps: usize,
+    auto_mutations_count: std::cell::Cell<usize>,
+    initial_prompt: std::cell::RefCell<String>,
 }
 
 impl<'a> ReActEngine<'a> {
@@ -122,6 +128,8 @@ impl<'a> ReActEngine<'a> {
             project_id: project_id.to_string(),
             workspace_root: ws_path,
             max_steps: 80,
+            auto_mutations_count: std::cell::Cell::new(0),
+            initial_prompt: std::cell::RefCell::new(String::new()),
         }
     }
 
@@ -196,7 +204,88 @@ impl<'a> ReActEngine<'a> {
                     }).to_string(), None),
                 };
 
+                let read_existing_file = |file_rel: &str| -> Result<String, String> {
+                    let shadow_candidate = self.workspace_root.join(&policy.shadow_env.path).join(file_rel);
+                    let abs_path = if shadow_candidate.is_file() {
+                        shadow_candidate
+                    } else {
+                        self.workspace_root.join(file_rel)
+                    };
+                    std::fs::read_to_string(&abs_path)
+                        .map_err(|e| format!("Édition ciblée impossible sur '{}': {}", file_rel, e))
+                };
+
+                let apply_single_edit = |content: &str, file_rel: &str, item: &Value| -> Result<String, String> {
+                    if let (Some(sl), Some(el)) = (item["start_line"].as_u64(), item["end_line"].as_u64()) {
+                        let rep = item["replacement"]
+                            .as_str()
+                            .or_else(|| item["patch"].as_str())
+                            .unwrap_or("");
+                        let mut lines: Vec<&str> = content.split('\n').collect();
+                        // Normalize trailing empty line if file ended with \n
+                        let had_trailing_nl = content.ends_with('\n');
+                        if had_trailing_nl && lines.last() == Some(&"") {
+                            lines.pop();
+                        }
+                        let total = lines.len();
+                        let s_idx = (sl as usize).saturating_sub(1);
+                        let e_idx = (el as usize).min(total);
+                        if sl == 0 || s_idx >= total || e_idx <= s_idx {
+                            return Err(format!(
+                                "Plage de lignes invalide ({}..={}) sur '{}' ({} lignes).",
+                                sl, el, file_rel, total
+                            ));
+                        }
+                        let mut out = Vec::with_capacity(total + 8);
+                        out.extend(lines[..s_idx].iter().copied());
+                        if !rep.is_empty() {
+                            out.push(rep.trim_end_matches('\n'));
+                        }
+                        out.extend(lines[e_idx..].iter().copied());
+                        let mut joined = out.join("\n");
+                        if had_trailing_nl && !joined.ends_with('\n') {
+                            joined.push('\n');
+                        }
+                        return Ok(joined);
+                    }
+                    let target = item["target"].as_str().unwrap_or("");
+                    let replacement = item["replacement"].as_str().unwrap_or("");
+                    if target.is_empty() {
+                        return Err(format!("Édition sur '{}' sans 'target' ni 'start_line'/'end_line'.", file_rel));
+                    }
+                    match atomic_patch::apply_patch(content, target, replacement) {
+                        Ok(patched) => Ok(patched),
+                        Err(m) => match m.status {
+                            atomic_patch::MatchStatus::Ambiguous => Err(format!(
+                                "Bloc 'target' ambigu dans '{}': {}",
+                                file_rel,
+                                m.context.unwrap_or_default()
+                            )),
+                            _ => Err(format!(
+                                "Bloc 'target' introuvable dans '{}' pour l'édition ciblée. {}",
+                                file_rel,
+                                m.context.unwrap_or_default()
+                            )),
+                        },
+                    }
+                };
+
                 let resolve_patch = |file_rel: &str, raw_patch: &str, item: &Value| -> Result<String, String> {
+                    if let Some(edits_arr) = item["edits"].as_array().filter(|a| !a.is_empty()) {
+                        let mut cur = read_existing_file(file_rel)?;
+                        for (idx, ed) in edits_arr.iter().enumerate() {
+                            cur = apply_single_edit(&cur, file_rel, ed)
+                                .map_err(|e| format!("Édition #{}: {}", idx + 1, e))?;
+                        }
+                        return Ok(cur);
+                    }
+                    if (item["start_line"].as_u64().is_some() && item["end_line"].as_u64().is_some())
+                        || (item["target"].as_str().map(|s| !s.is_empty()).unwrap_or(false)
+                            && item["replacement"].as_str().is_some())
+                    {
+                        let cur = read_existing_file(file_rel)?;
+                        return apply_single_edit(&cur, file_rel, item);
+                    }
                     if !raw_patch.is_empty() {
                         let trimmed = raw_patch.trim();
                         let lower = trimmed.to_lowercase();
@@ -211,14 +300,21 @@ impl<'a> ReActEngine<'a> {
                                 trimmed, file_rel
                             ));
                         }
+                        if trimmed.starts_with("*** Begin Patch")
+                            || trimmed.starts_with("*** Update File:")
+                            || trimmed.starts_with("*** Add File:")
+                        {
+                            let existing = read_existing_file(file_rel).unwrap_or_default();
+                            return apply_begin_patch_hunks(&existing, raw_patch, file_rel);
+                        }
+                        if trimmed.starts_with("--- ") && trimmed.contains("\n+++ ") && trimmed.contains("\n@@") {
+                            return Err(format!(
+                                "Format unified diff (`--- / +++ / @@`) non supporté dans `patch` sur '{}'. Utilise `edits`, `start_line`/`end_line` ou `target` + `replacement`.",
+                                file_rel
+                            ));
+                        }
                         if item["append"].as_bool().unwrap_or(false) {
-                            let shadow_candidate = self.workspace_root.join(&policy.shadow_env.path).join(file_rel);
-                            let abs_path = if shadow_candidate.is_file() {
-                                shadow_candidate
-                            } else {
-                                self.workspace_root.join(file_rel)
-                            };
-                            let existing = std::fs::read_to_string(&abs_path).unwrap_or_default();
+                            let existing = read_existing_file(file_rel).unwrap_or_default();
                             let sep = if !existing.is_empty() && !existing.ends_with('\n') && !raw_patch.starts_with('\n') {
                                 "\n"
                             } else {
@@ -226,36 +322,11 @@ impl<'a> ReActEngine<'a> {
                             };
                             return Ok(format!("{}{}{}", existing, sep, raw_patch));
                         }
-                        return Ok(raw_patch.to_string());
-                    }
-                    if let (Some(target), Some(replacement)) = (item["target"].as_str(), item["replacement"].as_str()) {
-                        let shadow_candidate = self.workspace_root.join(&policy.shadow_env.path).join(file_rel);
-                        let abs_path = if shadow_candidate.is_file() {
-                            shadow_candidate
-                        } else {
-                            self.workspace_root.join(file_rel)
-                        };
-                        let existing = std::fs::read_to_string(&abs_path)
-                            .map_err(|e| format!("Édition ciblée impossible sur '{}': {}", file_rel, e))?;
-                        match atomic_patch::apply_patch(&existing, target, replacement) {
-                            Ok(patched) => return Ok(patched),
-                            Err(m) => match m.status {
-                                atomic_patch::MatchStatus::Ambiguous => {
-                                    return Err(format!(
-                                        "Bloc 'target' ambigu dans '{}': {}",
-                                        file_rel,
-                                        m.context.unwrap_or_default()
-                                    ));
-                                }
-                                _ => {
-                                    return Err(format!(
-                                        "Bloc 'target' introuvable dans '{}' pour l'édition ciblée. {}",
-                                        file_rel,
-                                        m.context.unwrap_or_default()
-                                    ));
-                                }
-                            },
+                        let existing = read_existing_file(file_rel).unwrap_or_default();
+                        if let Err(msg) = check_write_code_clobber(&existing, raw_patch, file_rel) {
+                            return Err(msg);
                         }
+                        return Ok(raw_patch.to_string());
                     }
                     Ok(String::new())
                 };
@@ -676,19 +747,31 @@ impl<'a> ReActEngine<'a> {
                 }
             }
 
-            // 5. request_contract_mutation (Interruption asynchrone pour mutation humaine)
+            // 5. request_contract_mutation (Autonomie Architecte si bicéphale + autonomie étendue, sinon HITL)
             "request_contract_mutation" => {
                 let contract_id = args["target_contract_id"].as_str().or_else(|| args["contract_id"].as_str()).unwrap_or("");
                 let reason = args["reason"].as_str().or_else(|| args["justification"].as_str()).unwrap_or("");
                 let diff = args["diff"].as_str().unwrap_or("");
-                (serde_json::json!({
-                    "status": "awaiting_approval",
-                    "action": "contract_mutation",
-                    "target_contract_id": contract_id,
-                    "reason": reason,
-                    "diff": diff,
-                    "message": "Demande de mutation de contrat soumise. En attente de confirmation humaine dans l'UI..."
-                }).to_string(), Some("AwaitingContractMutation".to_string()))
+                let updated_probes = args.get("updated_probes").filter(|v| !v.is_null());
+                match self.try_architect_autonomous_mutation(contract_id, reason, diff, updated_probes, policy) {
+                    Ok((res_json, interrupt)) => (res_json, interrupt),
+                    Err(escalate_note) => {
+                        let combined_reason = if escalate_note.is_empty() {
+                            reason.to_string()
+                        } else {
+                            format!("{}\n\n[Escalade Architecte] {}", reason, escalate_note)
+                        };
+                        (serde_json::json!({
+                            "status": "awaiting_approval",
+                            "action": "contract_mutation",
+                            "target_contract_id": contract_id,
+                            "reason": combined_reason,
+                            "diff": diff,
+                            "updated_probes": updated_probes,
+                            "message": "Demande de mutation de contrat soumise. En attente de confirmation humaine dans l'UI..."
+                        }).to_string(), Some("AwaitingContractMutation".to_string()))
+                    }
+                }
             }
 
             // 6. report_checkpoint_status (Interruption pour checkpoint réflexif)
@@ -738,6 +821,17 @@ impl<'a> ReActEngine<'a> {
                 let query = args["query"].as_str().unwrap_or("");
                 let max = args["max_results"].as_u64().unwrap_or(5) as usize;
                 match search_web(query, max) {
+                    Ok(res) => (res.to_string(), None),
+                    Err(e) => (serde_json::json!({"status": "error", "error": e}).to_string(), None),
+                }
+            }
+            "fact_check" => {
+                let query = args["query"].as_str().unwrap_or("");
+                let max = args["max_results"].as_u64().unwrap_or(3) as usize;
+                let deep_fetch = args["deep_fetch"].as_bool().unwrap_or(true);
+                let synthesize = args["synthesize"].as_bool().unwrap_or(true);
+                let router_opt = if synthesize { Some(self.router) } else { None };
+                match crate::tools::web::fact_check(query, max, deep_fetch, router_opt) {
                     Ok(res) => (res.to_string(), None),
                     Err(e) => (serde_json::json!({"status": "error", "error": e}).to_string(), None),
                 }
@@ -870,6 +964,31 @@ impl<'a> ReActEngine<'a> {
             "list_slash_commands" => (self.tool_list_slash_commands(), None),
             "remove_slash_command" => (self.tool_remove_slash_command(args), None),
             "ask_architect" => (self.tool_ask_architect(args), None),
+            "delegate_to_worker" => {
+                if policy.mode != GovernanceMode::Normal {
+                    return (serde_json::json!({
+                        "status": "error",
+                        "error": "'delegate_to_worker' est réservé au Mode 1 (Normal) Bicéphale."
+                    }).to_string(), None);
+                }
+                let brief = args["brief"].as_str().unwrap_or("").trim();
+                if brief.is_empty() {
+                    return (serde_json::json!({"status": "error", "error": "champ 'brief' requis"}).to_string(), None);
+                }
+                let target_files = args["target_files"].as_str().unwrap_or("").trim().to_string();
+                let verification_cmd = args["verification_cmd"].as_str().unwrap_or("").trim().to_string();
+                let worker_model = self.resolve_architect_pair().map(|(_, r)| r).unwrap_or_default();
+                let payload = serde_json::json!({
+                    "status": "awaiting_approval",
+                    "action": "mode1_delegate",
+                    "brief": brief,
+                    "target_files": target_files,
+                    "verification_cmd": verification_cmd,
+                    "worker_model": worker_model,
+                    "message": "Cadrage terminé. En attente de confirmation pour déléguer l'exécution autonome au modèle Worker."
+                });
+                (payload.to_string(), Some("mode1_delegate".to_string()))
+            }
             "edit_file" => {
                 if policy.mode == GovernanceMode::Architecture {
                     return (serde_json::json!({
@@ -1161,6 +1280,155 @@ impl<'a> ReActEngine<'a> {
                     ),
                 }
             }
+            "find_files" => {
+                let path = args["path"].as_str().unwrap_or(".");
+                let pattern = args["pattern"].as_str().unwrap_or("**/*");
+                let max_results = args["max_results"].as_u64().unwrap_or(100) as usize;
+                let s = match crate::tools::fs::find_files_tool(path, pattern, max_results) {
+                    Ok(v) => v.to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                };
+                (s, None)
+            }
+            "delete_file" => {
+                if policy.mode == GovernanceMode::Architecture {
+                    return (serde_json::json!({"status": "error", "error": "BLOQUÉ en Mode Architecture (lecture seule)"}).to_string(), None);
+                }
+                let path = args["path"].as_str().unwrap_or("");
+                let s = match crate::tools::fs::delete_file_tool(path) {
+                    Ok(v) => v.to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                };
+                (s, None)
+            }
+            "move_file" => {
+                if policy.mode == GovernanceMode::Architecture {
+                    return (serde_json::json!({"status": "error", "error": "BLOQUÉ en Mode Architecture (lecture seule)"}).to_string(), None);
+                }
+                let from = args["from"].as_str().unwrap_or("");
+                let to = args["to"].as_str().unwrap_or("");
+                let s = match crate::tools::fs::move_file_tool(from, to) {
+                    Ok(v) => v.to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                };
+                (s, None)
+            }
+            "eval_expr" => (dispatch_eval_expr_ide(args), None),
+            "read_pdf" => {
+                let path = args["path"].as_str().unwrap_or("");
+                let max_chars = args["max_chars"].as_u64().unwrap_or(12000) as usize;
+                let s = match crate::tools::docs_read::read_pdf_tool(path, max_chars) {
+                    Ok(v) => v.to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                };
+                (s, None)
+            }
+            "read_docx" => {
+                let path = args["path"].as_str().unwrap_or("");
+                let max_chars = args["max_chars"].as_u64().unwrap_or(12000) as usize;
+                let s = match crate::tools::docs_read::read_docx_tool(path, max_chars) {
+                    Ok(v) => v.to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                };
+                (s, None)
+            }
+            "read_image" => {
+                let path = args["path"].as_str().unwrap_or("");
+                let question = args["question"].as_str();
+                let s = match crate::tools::docs_read::read_image_tool(path, question, self.router) {
+                    Ok(v) => v.to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                };
+                (s, None)
+            }
+            "browser_open" => {
+                let url = args["url"].as_str().unwrap_or("");
+                let visible = args["visible"].as_bool().unwrap_or(false);
+                let s = match earnest_browser::browser_open(url, visible) {
+                    Ok(v) => v.to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                };
+                (s, None)
+            }
+            "browser_click" => {
+                let target = args["target"].as_str().unwrap_or("");
+                let s = match earnest_browser::browser_click(target) {
+                    Ok(v) => v.to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                };
+                (s, None)
+            }
+            "browser_type" => {
+                let target = args["target"].as_str().unwrap_or("");
+                let text = args["text"].as_str().unwrap_or("");
+                let submit = args["submit"].as_bool().unwrap_or(false);
+                let s = match earnest_browser::browser_type(target, text, submit) {
+                    Ok(v) => v.to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                };
+                (s, None)
+            }
+            "browser_scroll" => {
+                let dir = args["direction"].as_str().unwrap_or("down");
+                let px = args["pixels"].as_i64().unwrap_or(600);
+                let s = match earnest_browser::browser_scroll(dir, px) {
+                    Ok(v) => v.to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                };
+                (s, None)
+            }
+            "browser_wait" => {
+                let sel = args["selector"].as_str();
+                let ms = args["timeout_ms"].as_u64().unwrap_or(5000);
+                let s = match earnest_browser::browser_wait(sel, ms) {
+                    Ok(v) => v.to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                };
+                (s, None)
+            }
+            "browser_eval" => {
+                let script = args["script"].as_str().unwrap_or("");
+                let s = match earnest_browser::browser_eval(script) {
+                    Ok(v) => v.to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                };
+                (s, None)
+            }
+            "browser_screenshot" => {
+                let path = args["path"].as_str().unwrap_or("screenshot.png");
+                let s = match earnest_browser::browser_screenshot(std::path::Path::new(path)) {
+                    Ok(bytes) => serde_json::json!({"status": "ok", "path": path, "bytes": bytes}).to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                };
+                (s, None)
+            }
+            "browser_close" => {
+                let s = match earnest_browser::browser_close() {
+                    Ok(_) => serde_json::json!({"status": "ok"}).to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                };
+                (s, None)
+            }
+            "update_plan" => (dispatch_update_plan_ide(args), None),
+            "ask_user" => {
+                let question = args["question"].as_str().unwrap_or("").trim();
+                let s = if question.is_empty() {
+                    serde_json::json!({"status": "error", "error": "ask_user: question vide"}).to_string()
+                } else {
+                    let options: Vec<String> = args["options"]
+                        .as_array()
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|v| v.as_str().map(|x| x.trim().to_string()))
+                                .filter(|x| !x.is_empty())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let context = args["context"].as_str();
+                    crate::tools::hitl::ask_user_live(question, &options, context).to_string()
+                };
+                (s, None)
+            }
             _ => (serde_json::json!({"status": "error", "error": format!("Outil inconnu : {}", name)}).to_string(), None),
         }
     }
@@ -1270,13 +1538,43 @@ impl<'a> ReActEngine<'a> {
         let gov_tools = get_governance_tools_schemas();
 
         match policy.mode {
-            // Mode 1 (Normal) : Outils classiques ouverts
-            GovernanceMode::Normal => std_tools,
+            // Mode 1 (Normal) : Outils classiques ouverts (+ delegate_to_worker en phase cadrage bicéphale)
+            GovernanceMode::Normal => {
+                let mut tools = std_tools;
+                if self.is_mode1_bicephale_enabled() {
+                    if !get_mode1_delegation_state(self.conn).active {
+                        tools.push(serde_json::json!({
+                            "type": "function",
+                            "function": {
+                                "name": "delegate_to_worker",
+                                "description": "En Mode 1 Bicéphale (Phase 1 Cadrage), soumet le brief validé avec l'utilisateur pour déléguer l'exécution autonome au modèle Worker local sous supervision.",
+                                "parameters": {
+                                    "type": "object",
+                                    "properties": {
+                                        "brief": { "type": "string", "description": "Plan d'action complet, clair et directement exécutable par le Worker." },
+                                        "target_files": { "type": "string", "description": "Liste des fichiers concernés (optionnel)." },
+                                        "verification_cmd": { "type": "string", "description": "Commande de test/vérification attendue avant livraison (ex: cargo test, pytest, node --check)." }
+                                    },
+                                    "required": ["brief"]
+                                }
+                            }
+                        }));
+                    } else if self.resolve_architect_pair().is_some() {
+                        if let Some(ask_tool) = gov_tools
+                            .into_iter()
+                            .find(|t| t["function"]["name"].as_str() == Some("ask_architect"))
+                        {
+                            tools.push(ask_tool);
+                        }
+                    }
+                }
+                tools
+            }
 
             // Mode 3 (Architecture / Spec-First) : STRICTEMENT AUCUN write_file / edit_file / terminal_exec
             // Contrainte 2 : kb_search et consultation autorisés
             GovernanceMode::Architecture => {
-                let allowed_std = ["read_file", "list_files", "grep_search", "workspace_map", "web_search", "web_fetch", "ask_user_question", "store_memory", "recall_memory", "recall_recent_runs", "kb_list_products", "kb_search", "list_hooks", "list_slash_commands", "register_hook", "register_slash_command"];
+                let allowed_std = ["read_file", "list_files", "find_files", "grep_search", "workspace_map", "web_search", "fact_check", "web_fetch", "read_pdf", "read_docx", "read_image", "eval_expr", "update_plan", "ask_user", "ask_user_question", "store_memory", "recall_memory", "recall_recent_runs", "kb_list_products", "kb_search", "list_hooks", "list_slash_commands", "register_hook", "register_slash_command"];
                 let allowed_gov = ["add_invariant", "submit_invariants", "request_architecture_review", "symbol_search"];
 
                 let mut tools: Vec<Value> = std_tools.into_iter()
@@ -1297,7 +1595,7 @@ impl<'a> ReActEngine<'a> {
 
             // Mode 2 (Contraint / Invariants & Shadow Sandbox)
             GovernanceMode::Constrained => {
-                let allowed_std = ["read_file", "list_files", "grep_search", "workspace_map", "web_search", "web_fetch", "ask_user_question", "store_memory", "recall_memory", "recall_recent_runs", "kb_list_products", "kb_search", "kb_propose", "register_hook", "list_hooks", "remove_hook", "register_slash_command", "list_slash_commands", "remove_slash_command"];
+                let allowed_std = ["read_file", "list_files", "find_files", "grep_search", "workspace_map", "web_search", "fact_check", "web_fetch", "read_pdf", "read_docx", "read_image", "eval_expr", "browser_open", "browser_click", "browser_type", "browser_scroll", "browser_wait", "browser_eval", "browser_screenshot", "browser_close", "update_plan", "ask_user", "ask_user_question", "store_memory", "recall_memory", "recall_recent_runs", "kb_list_products", "kb_search", "kb_propose", "register_hook", "list_hooks", "remove_hook", "register_slash_command", "list_slash_commands", "remove_slash_command"];
                 let allowed_gov = ["write_code", "shadow_check", "shadow_copy", "shadow_validate_and_merge", "query_invariants", "request_contract_mutation", "report_checkpoint_status", "ask_architect", "symbol_search"];
 
                 let mut tools: Vec<Value> = std_tools.into_iter()
@@ -1330,10 +1628,28 @@ impl<'a> ReActEngine<'a> {
         crate::llm::client::CANCEL_LLM.store(true, Ordering::SeqCst);
     }
 
-    pub fn run_with_callback<F>(&self, prompt: &str, mut on_trace: F) -> Result<ReActResult, String>
+    pub fn request_architect_escalation() {
+        ESCALATE_ARCHITECT_NOW.store(true, Ordering::SeqCst);
+    }
+
+    pub fn run_with_callback<F>(&self, prompt: &str, on_trace: F) -> Result<ReActResult, String>
     where
         F: FnMut(&str, usize, &str, Option<&str>, &str, &str),
     {
+        self.run_with_callback_and_images(prompt, &[], on_trace)
+    }
+
+    pub fn run_with_callback_and_images<F>(
+        &self,
+        prompt: &str,
+        images: &[String],
+        mut on_trace: F,
+    ) -> Result<ReActResult, String>
+    where
+        F: FnMut(&str, usize, &str, Option<&str>, &str, &str),
+    {
+        self.auto_mutations_count.set(0);
+        *self.initial_prompt.borrow_mut() = prompt.to_string();
         if prompt.trim() == "/recall" {
             let out = crate::hidden_command("git")
                 .args(["checkout", "earnest-checkpoint-latest", "--", "."])
@@ -1351,7 +1667,10 @@ impl<'a> ReActEngine<'a> {
                 answer: msg,
                 steps_count: 0,
                 total_tokens: 0,
+                local_tokens: 0,
+                cloud_tokens: 0,
                 duration_ms: 0,
+                backend_used: String::new(),
             });
         }
 
@@ -1363,7 +1682,10 @@ impl<'a> ReActEngine<'a> {
                 answer: self.format_slash_commands_help(),
                 steps_count: 0,
                 total_tokens: 0,
+                local_tokens: 0,
+                cloud_tokens: 0,
                 duration_ms: 0,
+                backend_used: String::new(),
             });
         }
 
@@ -1380,7 +1702,10 @@ impl<'a> ReActEngine<'a> {
                         answer: ans,
                         steps_count: 0,
                         total_tokens: 0,
+                        local_tokens: 0,
+                        cloud_tokens: 0,
                         duration_ms: 0,
+                        backend_used: String::new(),
                     });
                 }
                 Some(Ok(SlashDispatch::ExpandedPrompt(expanded))) => {
@@ -1393,7 +1718,10 @@ impl<'a> ReActEngine<'a> {
                         answer: format!("❌ Erreur commande `/{}` : {}", cmd_name, e),
                         steps_count: 0,
                         total_tokens: 0,
+                        local_tokens: 0,
+                        cloud_tokens: 0,
                         duration_ms: 0,
+                        backend_used: String::new(),
                     });
                 }
                 None => {
@@ -1434,11 +1762,25 @@ impl<'a> ReActEngine<'a> {
             }
         }
 
+        let mode1_bi = policy.mode == GovernanceMode::Normal && self.is_mode1_bicephale_enabled();
+        let mode1_deleg = if mode1_bi {
+            get_mode1_delegation_state(self.conn)
+        } else {
+            Mode1DelegationState::default()
+        };
+
         // Prompt système adapté selon le Mode de gouvernance
         let mode_desc = match policy.mode {
-            GovernanceMode::Normal => "MODE 1 (NORMAL) : Tu as un accès libre aux outils de développement usuels. Garde ta réflexion (thinking) très courte (quelques lignes max, JAMAIS de brouillons de code complets dedans) et passe immédiatement à l'action avec 'write_file' / 'edit_file' fichier par fichier, puis vérifie avec 'terminal_exec'.",
-            GovernanceMode::Architecture => "MODE 3 (ARCHITECTURE / SPEC-FIRST) : Garde ta réflexion (thinking) très courte et factuelle. Interdiction FORMELLE d'écrire ou modifier du code source directement. Conçois uniquement l'architecture et formalise les contrats d'invariants ('add_invariant' avec id, title, statement, target_file, test_query) puis demande la validation humaine via 'request_architecture_review'. IMPORTANT : dans `request_architecture_review(summary)`, rédige une FEUILLE DE ROUTE EXÉCUTABLE et auto-suffisante pour un petit modèle en Mode 2 (fichiers exacts à créer, packages/versions exacts vérifiés via web_search/web_fetch si besoin, signatures/endpoints exacts, étapes ordonnées et commandes de test) afin qu'il n'ait qu'à dérouler sans poser aucune question.",
-            GovernanceMode::Constrained => "MODE 2 (CONTRAINT PAR INVARIANTS) : Garde ta réflexion (thinking) très courte et factuelle ; passe directement aux appels d'outils. Suis étape par étape la `[FEUILLE DE ROUTE D'ARCHITECTURE VALIDÉE]` ci-dessous sans poser de question. Toute modification de code passe IMPÉRATIVEMENT par 'write_code' et est validée en sandbox isolée (shadow worktree) par les sondes scellées. Modifie UN seul fichier à la fois : utilise 'target'/'replacement' pour les éditions ciblées, ou 'stage_only: true' fichier par fichier puis 'shadow_validate_and_merge' (ou un dernier 'write_code' sans 'stage_only') pour lancer les sondes et fusionner. Les fichiers déjà présents sur le disque ou stagés dans le shadow worktree sont conservés. Dès que la fusion réussit et les sondes passent, fournis ta réponse finale sans appel inutile. Si tu coinces sur une erreur persistante, appelle `ask_architect` pour consulter le modèle Architecte, ou `request_contract_mutation` si un contrat est bloquant.",
+            GovernanceMode::Normal if mode1_bi && mode1_deleg.active => format!(
+                "MODE 1 BICÉPHALE (PHASE 2 — EXÉCUTION AUTONOME) : Exécute le brief validé ci-dessous avec les outils libres (`write_file`, `edit_file`, `terminal_exec`), garde ta réflexion très courte, vérifie avec la commande attendue puis résume le résultat. Si tu bloques sur une erreur persistante, appelle `ask_architect` pour consulter l'Architecte.\n\n[BRIEF ARCHITECTE]\n{}\n{}{}",
+                mode1_deleg.brief,
+                if mode1_deleg.target_files.is_empty() { String::new() } else { format!("\n[FICHIERS CIBLES] {}", mode1_deleg.target_files) },
+                if mode1_deleg.verification_cmd.is_empty() { String::new() } else { format!("\n[VÉRIFICATION ATTENDUE] {}", mode1_deleg.verification_cmd) },
+            ),
+            GovernanceMode::Normal if mode1_bi => "MODE 1 BICÉPHALE (PHASE 1 — CADRAGE / VIBE CODING) : Tu es l'Architecte. Échange librement avec l'utilisateur pour explorer le code, lever les ambiguïtés (`ask_user_question` si besoin) et border l'objectif. Ne fais PAS encore de gros chantiers d'implémentation toi-même : dès que l'utilisateur valide le plan (ou te demande de déléguer), appelle `delegate_to_worker(brief, target_files, verification_cmd)` pour passer la main au Worker local.".to_string(),
+            GovernanceMode::Normal => "MODE 1 (NORMAL) : Tu as un accès libre aux outils de développement usuels. Garde ta réflexion (thinking) très courte (quelques lignes max, JAMAIS de brouillons de code complets dedans) et passe immédiatement à l'action avec 'write_file' / 'edit_file' fichier par fichier, puis vérifie avec 'terminal_exec'.".to_string(),
+            GovernanceMode::Architecture => "MODE 3 (ARCHITECTURE / SPEC-FIRST) : Garde ta réflexion (thinking) très courte et factuelle. Interdiction FORMELLE d'écrire ou modifier du code source directement. Conçois uniquement l'architecture et formalise les contrats d'invariants ('add_invariant' avec id, title, statement, target_file, test_query) puis demande la validation humaine via 'request_architecture_review'. IMPORTANT : dans `request_architecture_review(summary)`, rédige une FEUILLE DE ROUTE EXÉCUTABLE et auto-suffisante pour un petit modèle en Mode 2 (fichiers exacts à créer, packages/versions exacts vérifiés via web_search/web_fetch si besoin, signatures/endpoints exacts, étapes ordonnées et commandes de test) afin qu'il n'ait qu'à dérouler sans poser aucune question.".to_string(),
+            GovernanceMode::Constrained => "MODE 2 (CONTRAINT PAR INVARIANTS) : Garde ta réflexion (thinking) très courte et factuelle ; passe directement aux appels d'outils. Suis étape par étape la `[FEUILLE DE ROUTE D'ARCHITECTURE VALIDÉE]` ci-dessous sans poser de question. Toute modification de code passe IMPÉRATIVEMENT par 'write_code' et est validée en sandbox isolée (shadow worktree) par les sondes scellées. Modifie UN seul fichier à la fois : utilise 'target'/'replacement' (sans 'patch') pour les éditions ciblées, ou 'stage_only: true' fichier par fichier puis 'shadow_check(check_only: true)' pour vérifier la compilation avant 'shadow_validate_and_merge'. Pendant une correction multi-fichiers, passe TOUJOURS 'stage_only: true' jusqu'à ce que 'shadow_check' soit vert. Les fichiers déjà présents sur le disque ou stagés dans le shadow worktree sont conservés. Dès que la fusion réussit et les sondes passent, fournis ta réponse finale sans appel inutile. Si tu coinces sur une erreur persistante, appelle `ask_architect` pour consulter le modèle Architecte, ou `request_contract_mutation` si un contrat est bloquant.".to_string(),
         };
 
         let workspace_map_context = match symbol_index::workspace_map(&self.workspace_root, 15, 5) {
@@ -1570,11 +1912,22 @@ impl<'a> ReActEngine<'a> {
             }
         }
 
-        messages.push(ChatMessage { role: "user".to_string(), content: format!("{}{}", prompt, preload_ctx), images: None });
+        let initial_images = if images.is_empty() {
+            None
+        } else {
+            Some(images.to_vec())
+        };
+        messages.push(ChatMessage {
+            role: "user".to_string(),
+            content: format!("{}{}", prompt, preload_ctx),
+            images: initial_images,
+        });
 
         let tools = self.get_tools_for_policy(&policy);
         let mut step_order = 1;
-        let mut total_tokens = 0;
+        let mut total_tokens = 0usize;
+        let mut local_tokens = 0usize;
+        let mut cloud_tokens = 0usize;
         let mut final_answer = String::new();
         let mut active_backend_name = String::new();
         let mut context_budget_chars: usize = 120_000;
@@ -1589,16 +1942,63 @@ impl<'a> ReActEngine<'a> {
             loop_detector::Config::new(24, 3, 5, 2).unwrap_or_default(),
         );
         let mut empty_tool_nudges: usize = 0;
+        let mut arch_supervisions: usize = 0;
         let mut merged_successfully = false;
         let mut staged_in_run = false;
+        let mut has_failed_gate = false;
+        let mut last_probe_summary = String::new();
+        let mut wrote_files_mode1: Vec<String> = Vec::new();
+        let mut last_terminal_summary = String::new();
 
-        for _ in 0..self.max_steps {
+        'react_loop: for _ in 0..self.max_steps {
             if CANCEL_RUN.load(Ordering::SeqCst) {
                 final_answer = "⏹️ Run annulé par l'utilisateur.".to_string();
                 self.record_trace(&run_id, step_order, "answer", None, &final_answer);
                 on_trace(&run_id, step_order, "answer", None, &final_answer, &active_backend_name);
                 println!("  ⏹️ [IDE GOVERNANCE] Run annulé par l'utilisateur.");
                 break;
+            }
+            if ESCALATE_ARCHITECT_NOW.swap(false, Ordering::SeqCst)
+                && self.resolve_architect_pair().is_some()
+                && (policy.mode == GovernanceMode::Constrained || (mode1_bi && mode1_deleg.active))
+            {
+                let esc_res = if policy.mode == GovernanceMode::Constrained {
+                    self.supervise_dual_head_end_of_run(
+                        &policy,
+                        "(Escalade manuelle demandée par l'utilisateur en plein run)",
+                        empty_tool_nudges,
+                        merged_successfully,
+                        staged_in_run,
+                        &last_probe_summary,
+                    )
+                } else {
+                    self.supervise_mode1_end_of_run(
+                        &mode1_deleg,
+                        "(Escalade manuelle demandée par l'utilisateur en plein run)",
+                        empty_tool_nudges,
+                        &wrote_files_mode1,
+                        &last_terminal_summary,
+                    )
+                };
+                if let Ok((verdict, arch_name, arch_toks, arch_is_local)) = esc_res {
+                    total_tokens += arch_toks;
+                    if arch_is_local { local_tokens += arch_toks; } else { cloud_tokens += arch_toks; }
+                    let instr = match verdict {
+                        SupervisorVerdict::Continue { instruction } => instruction,
+                        SupervisorVerdict::Delivered { message } => message.unwrap_or_else(|| "Vérifie l'état et conclus.".to_string()),
+                        SupervisorVerdict::NeedsUser { question } => question,
+                    };
+                    let log_msg = format!("🏛️ [ESCALADE MANUELLE → {}] {}", arch_name, instr);
+                    push_live_log("ARCH", &log_msg);
+                    self.record_trace(&run_id, step_order, "thought", None, &log_msg);
+                    on_trace(&run_id, step_order, "thought", None, &log_msg, &active_backend_name);
+                    step_order += 1;
+                    messages.push(ChatMessage {
+                        role: "user".to_string(),
+                        content: format!("[INTERVENTION ARCHITECTE DEMANDÉE PAR L'UTILISATEUR]\n{}", instr),
+                        images: None,
+                    });
+                }
             }
             if !llm_budget.is_retry_allowed() {
                 return Err("Circuit breaker LLM ouvert : trop d'échecs consécutifs dans la fenêtre glissante.".to_string());
@@ -1629,6 +2029,15 @@ impl<'a> ReActEngine<'a> {
             }
             active_backend_name = active_backend;
             total_tokens += chat_res.total_tokens;
+            let active_is_local = self.router.backends.iter()
+                .find(|b| b.name == active_backend_name || b.id == active_backend_name || b.model == active_backend_name)
+                .map(|b| is_local_backend(&b.provider_type, &b.base_url))
+                .unwrap_or_else(|| active_backend_name.to_lowercase().contains("ollama"));
+            if active_is_local {
+                local_tokens += chat_res.total_tokens;
+            } else {
+                cloud_tokens += chat_res.total_tokens;
+            }
 
             if let Some(ref rc) = chat_res.reasoning_content {
                 if !rc.trim().is_empty() {
@@ -1655,7 +2064,12 @@ impl<'a> ReActEngine<'a> {
                 && policy.mode == GovernanceMode::Constrained
                 && !merged_successfully
                 && empty_tool_nudges < 5
-                && (truncated_in_thought || has_code_fence || staged_in_run || unfinished_announcement);
+                && (truncated_in_thought
+                    || has_code_fence
+                    || staged_in_run
+                    || unfinished_announcement
+                    || has_failed_gate
+                    || chat_res.content.chars().count() < 500);
             let is_final_answer = chat_res.tool_calls.is_empty()
                 && !normal_stalled
                 && !arch_stalled
@@ -1706,12 +2120,112 @@ impl<'a> ReActEngine<'a> {
                 if constrained_stalled {
                     empty_tool_nudges += 1;
                     println!("  🔄 [ANTI-STALL] Transition/réflexion sans outil en Mode 2 ({}/5 consécutifs), relance automatique...", empty_tool_nudges);
+                    let msg = if truncated_in_thought {
+                        "Ta réflexion a été interrompue avant d'appeler un outil. Garde ta réflexion très brève (1 phrase) et n'écris PAS un gros fichier d'un seul bloc : appelle immédiatement `write_code` (`stage_only: true`, max ~35 lignes) pour écrire uniquement le premier bloc (ou un seul test), puis utilise `append: true` pour ajouter la suite morceau par morceau."
+                    } else {
+                        "Poursuis : appelle l'outil suivant (`write_code`, `shadow_check`, ou `shadow_validate_and_merge` si les fichiers sont déjà stagés dans le shadow worktree, ou `ask_user_question` en cas d'ambiguïté)."
+                    };
                     messages.push(ChatMessage {
                         role: "user".to_string(),
-                        content: "Poursuis : appelle l'outil suivant (`write_code`, `shadow_check`, ou `shadow_validate_and_merge` si les fichiers sont déjà stagés dans le shadow worktree, ou `ask_user_question` en cas d'ambiguïté).".to_string(),
+                        content: msg.to_string(),
                         images: None,
                     });
                     continue;
+                }
+                let supervisor_res = if policy.mode == GovernanceMode::Constrained
+                    && arch_supervisions < 3
+                    && self.resolve_architect_pair().is_some()
+                {
+                    Some(self.supervise_dual_head_end_of_run(
+                        &policy,
+                        &chat_res.content,
+                        empty_tool_nudges,
+                        merged_successfully,
+                        staged_in_run,
+                        &last_probe_summary,
+                    ))
+                } else if mode1_bi
+                    && mode1_deleg.active
+                    && arch_supervisions < 3
+                    && self.resolve_architect_pair().is_some()
+                {
+                    Some(self.supervise_mode1_end_of_run(
+                        &mode1_deleg,
+                        &chat_res.content,
+                        empty_tool_nudges,
+                        &wrote_files_mode1,
+                        &last_terminal_summary,
+                    ))
+                } else {
+                    None
+                };
+
+                if let Some(res) = supervisor_res {
+                    match res {
+                        Ok((SupervisorVerdict::Continue { instruction }, arch_name, arch_toks, arch_local)) => {
+                            total_tokens += arch_toks;
+                            if arch_local { local_tokens += arch_toks; } else { cloud_tokens += arch_toks; }
+                            arch_supervisions += 1;
+                            empty_tool_nudges = 0;
+                            let log_msg = format!(
+                                "🏛️ [SUPERVISEUR ARCHITECTE {}/3 ({}) → CONTINUE] {}",
+                                arch_supervisions, arch_name, instruction
+                            );
+                            println!("  {}", log_msg);
+                            push_live_log("ARCH", &log_msg);
+                            self.record_trace(&run_id, step_order, "thought", None, &log_msg);
+                            on_trace(&run_id, step_order, "thought", None, &log_msg, &active_backend_name);
+                            step_order += 1;
+                            messages.push(ChatMessage {
+                                role: "user".to_string(),
+                                content: format!(
+                                    "[SUPERVISION ARCHITECTE {}/3 — RELANCE AUTOMATIQUE]\n{}",
+                                    arch_supervisions, instruction
+                                ),
+                                images: None,
+                            });
+                            continue;
+                        }
+                        Ok((SupervisorVerdict::NeedsUser { question }, arch_name, arch_toks, arch_local)) => {
+                            total_tokens += arch_toks;
+                            if arch_local { local_tokens += arch_toks; } else { cloud_tokens += arch_toks; }
+                            if mode1_bi && mode1_deleg.active {
+                                set_mode1_delegation_state(self.conn, &Mode1DelegationState::default());
+                            }
+                            let msg = format!("🏛️ **Arbitrage Architecte ({}) :**\n\n{}", arch_name, question);
+                            final_answer = msg;
+                            self.record_trace(&run_id, step_order, "answer", None, &final_answer);
+                            on_trace(&run_id, step_order, "answer", None, &final_answer, &active_backend_name);
+                            break;
+                        }
+                        Ok((SupervisorVerdict::Delivered { message }, arch_name, arch_toks, arch_local)) => {
+                            total_tokens += arch_toks;
+                            if arch_local { local_tokens += arch_toks; } else { cloud_tokens += arch_toks; }
+                            if mode1_bi && mode1_deleg.active {
+                                set_mode1_delegation_state(self.conn, &Mode1DelegationState::default());
+                            }
+                            let arch_log = format!("🏛️ [SUPERVISEUR ARCHITECTE ({}) → DELIVERED]", arch_name);
+                            push_live_log("ARCH", &arch_log);
+                            self.record_trace(&run_id, step_order, "thought", None, &arch_log);
+                            on_trace(&run_id, step_order, "thought", None, &arch_log, &active_backend_name);
+                            step_order += 1;
+                            let worker_trimmed = chat_res.content.trim();
+                            let worker_incomplete = worker_trimmed.is_empty()
+                                || worker_trimmed.ends_with(':')
+                                || react_resilience::looks_like_unfinished_thought(worker_trimmed);
+                            final_answer = if !worker_incomplete {
+                                chat_res.content
+                            } else {
+                                message.unwrap_or_else(|| "✅ Livraison validée par le superviseur Architecte.".to_string())
+                            };
+                            self.record_trace(&run_id, step_order, "answer", None, &final_answer);
+                            on_trace(&run_id, step_order, "answer", None, &final_answer, &active_backend_name);
+                            break;
+                        }
+                        Err(e) => {
+                            println!("  ⚠️ [SUPERVISEUR ARCHITECTE] Indisponible ({}), sortie standard.", e);
+                        }
+                    }
                 }
                 final_answer = chat_res.content;
                 self.record_trace(&run_id, step_order, "answer", None, &final_answer);
@@ -1761,7 +2275,17 @@ impl<'a> ReActEngine<'a> {
 
             for (call_idx, call) in chat_res.tool_calls.into_iter().enumerate() {
                 let fn_name = &call.name;
-                let fn_args = &call.arguments;
+                let active_dialect: Option<Value> = self.conn
+                    .query_row::<Option<String>, _, _>(
+                        "SELECT dialect_profile FROM model_providers WHERE name = ?1 OR id = ?1 OR model = ?1 LIMIT 1",
+                        params![active_backend_name],
+                        |r| r.get(0),
+                    )
+                    .ok()
+                    .flatten()
+                    .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+                let normalized_args = normalize_tool_args_for_dialect(fn_name, &call.arguments, active_dialect.as_ref());
+                let fn_args = &normalized_args;
 
                 self.record_trace(&run_id, step_order, "tool_call", Some(fn_name), &fn_args.to_string());
                 on_trace(&run_id, step_order, "tool_call", Some(fn_name), &fn_args.to_string(), &active_backend_name);
@@ -1820,26 +2344,60 @@ impl<'a> ReActEngine<'a> {
                         _ => None,
                     };
                     tool_cache.insert(fn_name, &args_key, tool_output.clone(), path_hint);
+                } else if fn_name == "terminal_exec" {
+                    last_terminal_summary = context_trimmer::truncate_tool_output(&tool_output, 1_200);
                 } else if matches!(fn_name.as_str(), "add_invariant" | "submit_invariants") {
                     loop_detector.reset_progress();
                     tool_cache.invalidate_path(&policy.invariants_file);
                     tool_cache.invalidate_path("invariants.json");
-                } else if matches!(fn_name.as_str(), "write_code" | "edit_file" | "write_file" | "shadow_copy" | "shadow_validate_and_merge") {
+                } else if matches!(fn_name.as_str(), "write_code" | "edit_file" | "write_file" | "shadow_copy" | "shadow_validate_and_merge" | "shadow_check") {
                     loop_detector.reset_progress();
+                    if matches!(fn_name.as_str(), "write_file" | "edit_file") && !is_tool_error {
+                        if let Some(p) = fn_args["path"].as_str() {
+                            if !wrote_files_mode1.iter().any(|x| x == p) {
+                                wrote_files_mode1.push(p.to_string());
+                            }
+                        }
+                    }
+                    if matches!(fn_name.as_str(), "write_code" | "shadow_validate_and_merge" | "shadow_check") {
+                        last_probe_summary = context_trimmer::truncate_tool_output(&tool_output, 1_200);
+                    }
                     if matches!(fn_name.as_str(), "write_code" | "shadow_copy") && raw_output.contains("\"status\":\"STAGED\"") {
                         staged_in_run = true;
+                    }
+                    if matches!(fn_name.as_str(), "write_code" | "shadow_validate_and_merge")
+                        && (raw_output.contains("\"failed_probe_id\"") || raw_output.contains("\"error\""))
+                    {
+                        has_failed_gate = true;
                     }
                     if matches!(fn_name.as_str(), "write_code" | "shadow_validate_and_merge") && raw_output.contains("\"merged_to_workspace\":true") {
                         merged_successfully = true;
                         staged_in_run = false;
+                        has_failed_gate = false;
                     }
                     if let Some(path) = fn_args["path"].as_str().or_else(|| fn_args["target_file"].as_str()) {
+                        let clean = path.replace('\\', "/");
+                        let rel = clean
+                            .strip_prefix(".ide/shadow_worktree/")
+                            .or_else(|| clean.strip_prefix("./"))
+                            .unwrap_or(&clean);
                         tool_cache.invalidate_path(path);
+                        tool_cache.invalidate_path(rel);
+                        let shadow_prefixed = format!("{}/{}", policy.shadow_env.path.trim_end_matches('/'), rel.trim_start_matches('/'));
+                        tool_cache.invalidate_path(&shadow_prefixed);
                     }
                     if let Some(files_arr) = fn_args["files"].as_array() {
                         for item in files_arr {
                             if let Some(p) = item["target_file"].as_str().or_else(|| item["path"].as_str()) {
+                                let clean = p.replace('\\', "/");
+                                let rel = clean
+                                    .strip_prefix(".ide/shadow_worktree/")
+                                    .or_else(|| clean.strip_prefix("./"))
+                                    .unwrap_or(&clean);
                                 tool_cache.invalidate_path(p);
+                                tool_cache.invalidate_path(rel);
+                                let shadow_prefixed = format!("{}/{}", policy.shadow_env.path.trim_end_matches('/'), rel.trim_start_matches('/'));
+                                tool_cache.invalidate_path(&shadow_prefixed);
                             }
                         }
                     }
@@ -1849,7 +2407,7 @@ impl<'a> ReActEngine<'a> {
                     final_answer = raw_output;
                     self.record_trace(&run_id, step_order, "answer", None, &final_answer);
                     on_trace(&run_id, step_order, "answer", None, &final_answer, &active_backend_name);
-                    break;
+                    break 'react_loop;
                 }
 
                 self.record_trace(&run_id, step_order, "tool_output", Some(fn_name), &tool_output);
@@ -1874,8 +2432,8 @@ impl<'a> ReActEngine<'a> {
                     println!("  ⏸️ [GOUVERNANCE IDE] Interruption (awaiting_approval:{}, {}ms)", action, duration_ms);
                     let saved_interrupt = context_trimmer::truncate_tool_output(&tool_output, 4_000);
                     self.conn.execute(
-                        "UPDATE runs SET status = 'awaiting_approval', completed_at = CURRENT_TIMESTAMP, duration_ms = ?1, total_tokens = ?2, final_answer = ?4 WHERE id = ?3",
-                        params![duration_ms as i64, total_tokens as i64, run_id, saved_interrupt],
+                        "UPDATE runs SET status = 'awaiting_approval', completed_at = CURRENT_TIMESTAMP, duration_ms = ?1, total_tokens = ?2, final_answer = ?4, model = CASE WHEN ?5 != '' THEN ?5 ELSE model END WHERE id = ?3",
+                        params![duration_ms as i64, total_tokens as i64, run_id, saved_interrupt, active_backend_name],
                     ).ok();
 
                     return Ok(ReActResult {
@@ -1884,7 +2442,10 @@ impl<'a> ReActEngine<'a> {
                         answer: tool_output,
                         steps_count: step_order,
                         total_tokens,
+                        local_tokens,
+                        cloud_tokens,
                         duration_ms,
+                        backend_used: active_backend_name,
                     });
                 }
             }
@@ -1899,10 +2460,14 @@ impl<'a> ReActEngine<'a> {
         );
 
         if final_answer.is_empty() {
-            final_answer = format!(
-                "⚠️ Reached max step limit ({}) without a final answer. You can ask me to continue.",
-                self.max_steps
-            );
+            final_answer = if empty_tool_nudges >= 5 {
+                "⚠️ L'agent s'est arrêté après 5 relances consécutives sans appel d'outil ni réponse finale (réflexion tronquée ou modèle bloqué). Tu peux réduire l'effort de réflexion (`off`/`low`) et demander « Continue ».".to_string()
+            } else {
+                format!(
+                    "⚠️ Reached max step limit ({}) without a final answer. You can ask me to continue.",
+                    self.max_steps
+                )
+            };
             self.record_trace(&run_id, step_order, "answer", None, &final_answer);
             on_trace(&run_id, step_order, "answer", None, &final_answer, &active_backend_name);
             println!("  ⚠️ [IDE GOVERNANCE] Max steps limit ({}) reached ({}ms)", self.max_steps, duration_ms);
@@ -1915,8 +2480,8 @@ impl<'a> ReActEngine<'a> {
 
         let saved_answer = context_trimmer::truncate_tool_output(&final_answer, 4_000);
         self.conn.execute(
-            "UPDATE runs SET status = 'success', completed_at = CURRENT_TIMESTAMP, duration_ms = ?1, total_tokens = ?2, final_answer = ?4 WHERE id = ?3",
-            params![duration_ms as i64, total_tokens as i64, run_id, saved_answer],
+            "UPDATE runs SET status = 'success', completed_at = CURRENT_TIMESTAMP, duration_ms = ?1, total_tokens = ?2, final_answer = ?4, model = CASE WHEN ?5 != '' THEN ?5 ELSE model END WHERE id = ?3",
+            params![duration_ms as i64, total_tokens as i64, run_id, saved_answer, active_backend_name],
         ).ok();
 
         Ok(ReActResult {
@@ -1925,7 +2490,10 @@ impl<'a> ReActEngine<'a> {
             answer: final_answer,
             steps_count: step_order,
             total_tokens,
+            local_tokens,
+            cloud_tokens,
             duration_ms,
+            backend_used: active_backend_name,
         })
     }
 
@@ -2227,7 +2795,7 @@ impl<'a> ReActEngine<'a> {
         Some(Ok(SlashDispatch::ExpandedPrompt(rendered)))
     }
 
-    fn resolve_architect_pair(&self) -> Option<(String, String)> {
+    fn resolve_architect_config(&self) -> Option<(String, String, bool)> {
         for wal_path in [
             std::path::Path::new(".ide").join("ide_state.wal"),
             self.workspace_root.join(".ide").join("ide_state.wal"),
@@ -2237,14 +2805,409 @@ impl<'a> ReActEngine<'a> {
                     if let Ok(val) = serde_json::from_slice::<Value>(&bytes) {
                         let arch = val["arch_model"].as_str().map(str::trim).unwrap_or("");
                         let real = val["real_model"].as_str().map(str::trim).unwrap_or("");
+                        let ext = val["extended_autonomy"].as_bool().unwrap_or(false);
                         if !arch.is_empty() && !real.is_empty() && arch != real {
-                            return Some((arch.to_string(), real.to_string()));
+                            return Some((arch.to_string(), real.to_string(), ext));
                         }
                     }
                 }
             }
         }
+        if let Ok(raw) = self.conn.query_row::<String, _, _>(
+            "SELECT value FROM app_settings WHERE key = 'earnest_gov_llm_pair'",
+            [],
+            |r| r.get(0),
+        ) {
+            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                let arch = val["arch_model"].as_str().map(str::trim).unwrap_or("");
+                let real = val["real_model"].as_str().map(str::trim).unwrap_or("");
+                let ext = val["extended_autonomy"].as_bool().unwrap_or(false);
+                if !arch.is_empty() && !real.is_empty() && arch != real {
+                    return Some((arch.to_string(), real.to_string(), ext));
+                }
+            }
+        }
         None
+    }
+
+    fn resolve_architect_pair(&self) -> Option<(String, String)> {
+        self.resolve_architect_config().map(|(a, r, _)| (a, r))
+    }
+
+    fn is_mode1_bicephale_enabled(&self) -> bool {
+        read_dual_head_pair_json(self.conn, &self.workspace_root)
+            .map(|val| {
+                let arch = val["arch_model"].as_str().map(str::trim).unwrap_or("");
+                let real = val["real_model"].as_str().map(str::trim).unwrap_or("");
+                val["mode1_bicephale"].as_bool().unwrap_or(false) && !arch.is_empty() && !real.is_empty() && arch != real
+            })
+            .unwrap_or(false)
+    }
+
+    fn supervise_mode1_end_of_run(
+        &self,
+        deleg: &Mode1DelegationState,
+        worker_msg: &str,
+        empty_tool_nudges: usize,
+        wrote_files: &[String],
+        last_terminal_summary: &str,
+    ) -> Result<(SupervisorVerdict, String, usize, bool), String> {
+        let Some((target_model, _)) = self.resolve_architect_pair() else {
+            return Err("Mode bicéphale inactif".to_string());
+        };
+        let backends = if !self.router.backends.is_empty() {
+            self.router.backends.clone()
+        } else {
+            LLMRouter::from_db(self.conn).backends
+        };
+        let base_backend = backends
+            .iter()
+            .find(|b| b.id == target_model || b.model == target_model || b.name == target_model)
+            .or_else(|| backends.first())
+            .ok_or_else(|| "Backend Architecte introuvable".to_string())?;
+
+        let reason_stop = if empty_tool_nudges >= 5 {
+            "BLOQUÉ (5 relances consécutives sans appel d'outil ni conclusion)"
+        } else {
+            "FIN ANNONCÉE PAR LE WORKER"
+        };
+        let chunk_hint = if empty_tool_nudges >= 5 {
+            " IMPORTANT : le Worker a bloqué (probablement sur un gros fichier) ; ordonne-lui de découper avec `write_file(..., append: true)` (~35 lignes par appel) ou `edit_file` ciblé."
+        } else {
+            ""
+        };
+
+        let prompt = format!(
+            "Tu es le Superviseur Architecte en MODE 1 AUTONOME BICÉPHALE. Le Worker vient de s'arrêter.\n\
+            Statut d'arrêt : {reason_stop}\n\
+            Brief validé :\n{brief}\n\
+            Vérification attendue : {verif}\n\
+            Fichiers modifiés dans ce run : {files}\n\
+            Dernier terminal_exec :\n{term}\n\
+            Dernier message du Worker :\n{worker}\n\n\
+            RÈGLES STRICTES :\n\
+            1. Si des fichiers attendus n'ont pas été écrits, ou si la vérification attendue (`{verif}`) n'a pas été exécutée avec succès, ou si le Worker s'est bloqué : réponds `\"CONTINUE\"` avec une `instruction` chirurgicale.{chunk_hint}\n\
+            2. Réponds `\"DELIVERED\"` UNIQUEMENT si le brief est réalisé et vérifié.\n\
+            3. Réponds `\"NEEDS_USER\"` uniquement si une décision humaine est indispensable.\n\
+            Réponds EXCLUSIVEMENT en JSON valide : {{\"verdict\": \"DELIVERED\"|\"CONTINUE\"|\"NEEDS_USER\", \"instruction\": \"...\", \"message\": \"...\"}}",
+            reason_stop = reason_stop,
+            brief = deleg.brief.chars().take(1800).collect::<String>(),
+            verif = if deleg.verification_cmd.is_empty() { "(non spécifiée)" } else { &deleg.verification_cmd },
+            files = if wrote_files.is_empty() { "(aucun)".to_string() } else { wrote_files.join(", ") },
+            term = if last_terminal_summary.is_empty() { "(aucune commande exécutée)".to_string() } else { last_terminal_summary.to_string() },
+            worker = if worker_msg.trim().is_empty() { "(message vide / réflexion tronquée)".to_string() } else { worker_msg.chars().take(1500).collect::<String>() },
+            chunk_hint = chunk_hint,
+        );
+
+        let msgs = vec![
+            crate::llm::client::ChatMessage {
+                role: "system".to_string(),
+                content: "Tu es un superviseur technique strict. Réponds uniquement par un objet JSON valide.".to_string(),
+                images: None,
+            },
+            crate::llm::client::ChatMessage {
+                role: "user".to_string(),
+                content: prompt,
+                images: None,
+            },
+        ];
+
+        let arch_client = crate::llm::client::LLMClient::new(
+            &base_backend.provider_type,
+            &base_backend.base_url,
+            &base_backend.model,
+            base_backend.api_key.clone(),
+        );
+        let resp = arch_client
+            .chat_completion(&msgs, None)
+            .map_err(|e| format!("Échec supervision Mode 1: {}", e))?;
+        let verdict = parse_supervisor_verdict(&resp.content)?;
+        let arch_local = is_local_backend(&base_backend.provider_type, &base_backend.base_url);
+        Ok((verdict, base_backend.model.clone(), resp.total_tokens, arch_local))
+    }
+
+    fn supervise_dual_head_end_of_run(
+        &self,
+        policy: &PolicyConfig,
+        worker_msg: &str,
+        empty_tool_nudges: usize,
+        merged_successfully: bool,
+        staged_in_run: bool,
+        last_probe_summary: &str,
+    ) -> Result<(SupervisorVerdict, String, usize, bool), String> {
+        let Some((target_model, _)) = self.resolve_architect_pair() else {
+            return Err("Mode bicéphale inactif".to_string());
+        };
+        let backends = if !self.router.backends.is_empty() {
+            self.router.backends.clone()
+        } else {
+            LLMRouter::from_db(self.conn).backends
+        };
+        let base_backend = backends
+            .iter()
+            .find(|b| b.id == target_model || b.model == target_model || b.name == target_model)
+            .or_else(|| backends.first())
+            .ok_or_else(|| "Backend Architecte introuvable".to_string())?;
+
+        let shadow_root = self.workspace_root.join(&policy.shadow_env.path);
+        let mut shadow_files: Vec<String> = Vec::new();
+        fn collect_files(dir: &Path, base: &Path, out: &mut Vec<String>) {
+            if out.len() >= 40 {
+                return;
+            }
+            if let Ok(rd) = std::fs::read_dir(dir) {
+                for entry in rd.flatten() {
+                    let p = entry.path();
+                    if p.file_name().and_then(|n| n.to_str()) == Some(".git") {
+                        continue;
+                    }
+                    if p.is_dir() {
+                        collect_files(&p, base, out);
+                    } else if let Ok(rel) = p.strip_prefix(base) {
+                        let sz = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                        out.push(format!("{} ({} B)", rel.to_string_lossy().replace('\\', "/"), sz));
+                    }
+                }
+            }
+        }
+        if shadow_root.is_dir() {
+            collect_files(&shadow_root, &shadow_root, &mut shadow_files);
+        }
+
+        let roadmap = std::fs::read_to_string(self.workspace_root.join(".ide/ARCHITECTURE_ROADMAP.md"))
+            .unwrap_or_default();
+        let initial_req = self.initial_prompt.borrow().clone();
+        let reason_stop = if empty_tool_nudges >= 5 {
+            "BLOQUÉ (5 relances consécutives sans appel d'outil ni conclusion)"
+        } else {
+            "FIN ANNONCÉE PAR LE WORKER (aucun appel d'outil sur le dernier tour)"
+        };
+
+        let chunk_hint = if empty_tool_nudges >= 5 {
+            " IMPORTANT : le Worker vient de bloquer après 5 relances sans appel d'outil (souvent à cause d'un gros fichier envoyé d'un bloc) ; ordonne-lui de procéder par petits morceaux (`write_code` avec `stage_only: true` puis `append: true`, ~35 lignes / 1 test par appel)."
+        } else {
+            ""
+        };
+
+        let prompt = format!(
+            "Tu es le Superviseur Architecte (Mode 3) en mode BICÉPHALE. Le Worker Mode 2 vient de s'arrêter.\n\
+            Statut d'arrêt : {reason_stop}\n\
+            merged_successfully : {merged_successfully}\n\
+            staged_in_run : {staged_in_run}\n\
+            Fichiers dans shadow_worktree :\n{files}\n\n\
+            Dernier retour de sonde / write_code :\n{probe}\n\n\
+            Demande utilisateur initiale :\n{req}\n\n\
+            Extrait feuille de route :\n{roadmap}\n\n\
+            Dernier message du Worker :\n{worker}\n\n\
+            RÈGLES STRICTES :\n\
+            1. Si `merged_successfully` est false, ou s'il manque des fichiers/tests de la feuille de route, ou si le Worker s'est bloqué : réponds `\"CONTINUE\"` avec une `instruction` concrète et chirurgicale (ex: quel fichier écrire/corriger avec `write_code`, utiliser `target`/`replacement` sans tout réécrire, lancer `shadow_check` puis `shadow_validate_and_merge`).{chunk_hint}\n\
+            2. Réponds `\"DELIVERED\"` UNIQUEMENT si tout est compilé, testé, validé et fusionné (`merged_successfully: true`).\n\
+            3. Réponds `\"NEEDS_USER\"` uniquement s'il faut une décision humaine.\n\
+            Réponds EXCLUSIVEMENT en JSON valide : {{\"verdict\": \"DELIVERED\"|\"CONTINUE\"|\"NEEDS_USER\", \"instruction\": \"...\", \"message\": \"...\"}}",
+            reason_stop = reason_stop,
+            merged_successfully = merged_successfully,
+            staged_in_run = staged_in_run,
+            files = if shadow_files.is_empty() { "(aucun)".to_string() } else { shadow_files.join("\n") },
+            probe = if last_probe_summary.is_empty() { "(aucun)".to_string() } else { last_probe_summary.to_string() },
+            req = initial_req.chars().take(1200).collect::<String>(),
+            roadmap = roadmap.chars().take(2200).collect::<String>(),
+            worker = if worker_msg.trim().is_empty() { "(message vide / réflexion tronquée)".to_string() } else { worker_msg.chars().take(1500).collect::<String>() },
+            chunk_hint = chunk_hint,
+        );
+
+        let msgs = vec![
+            crate::llm::client::ChatMessage {
+                role: "system".to_string(),
+                content: "Tu es un superviseur d'architecture logiciel strict. Réponds uniquement par un objet JSON valide.".to_string(),
+                images: None,
+            },
+            crate::llm::client::ChatMessage {
+                role: "user".to_string(),
+                content: prompt,
+                images: None,
+            },
+        ];
+
+        let arch_client = crate::llm::client::LLMClient::new(
+            &base_backend.provider_type,
+            &base_backend.base_url,
+            &base_backend.model,
+            base_backend.api_key.clone(),
+        );
+        let resp = arch_client
+            .chat_completion(&msgs, None)
+            .map_err(|e| format!("Échec supervision Architecte: {}", e))?;
+        let verdict = parse_supervisor_verdict(&resp.content)?;
+        let arch_local = is_local_backend(&base_backend.provider_type, &base_backend.base_url);
+        Ok((verdict, base_backend.model.clone(), resp.total_tokens, arch_local))
+    }
+
+    fn try_architect_autonomous_mutation(
+        &self,
+        contract_id: &str,
+        reason: &str,
+        diff: &str,
+        updated_probes_val: Option<&Value>,
+        policy: &PolicyConfig,
+    ) -> Result<(String, Option<String>), String> {
+        let Some((arch_model, _real_model, extended_autonomy)) = self.resolve_architect_config() else {
+            return Err(String::new());
+        };
+        if !extended_autonomy {
+            return Err(String::new());
+        }
+        let count = self.auto_mutations_count.get();
+        if count >= 2 {
+            return Err("Quota d'auto-validation Architecte atteint (2/2 sur ce run) : validation humaine requise.".to_string());
+        }
+
+        // Garde-fou anti-affaiblissement sur updated_probes si fourni
+        let parsed_new_probes: Option<Vec<crate::governance::ProbeSpec>> = if let Some(pv) = updated_probes_val {
+            let arr = pv.as_array().ok_or_else(|| "updated_probes doit être un tableau".to_string())?;
+            let mut list = Vec::with_capacity(arr.len());
+            for item in arr {
+                let p: crate::governance::ProbeSpec = serde_json::from_value(item.clone())
+                    .map_err(|e| format!("ProbeSpec invalide dans updated_probes: {}", e))?;
+                list.push(p);
+            }
+            Some(list)
+        } else {
+            None
+        };
+
+        let inv_path = self.workspace_root.join(&policy.invariants_file);
+        let inv_raw = std::fs::read_to_string(&inv_path).unwrap_or_default();
+        let inv_file_opt: Option<crate::governance::InvariantsFile> = serde_json::from_str(&inv_raw).ok();
+        let target_contract_opt = inv_file_opt
+            .as_ref()
+            .and_then(|f| f.contracts.iter().find(|c| c.id == contract_id));
+
+        if let (Some(tc), Some(new_probes)) = (target_contract_opt, parsed_new_probes.as_ref()) {
+            validate_probe_mutation_not_weakening(&tc.probes, new_probes)?;
+        }
+
+        let backends = if !self.router.backends.is_empty() {
+            self.router.backends.clone()
+        } else {
+            LLMRouter::from_db(self.conn).backends
+        };
+        let Some(base_backend) = backends
+            .iter()
+            .find(|b| b.id == arch_model || b.model == arch_model || b.name == arch_model)
+            .or_else(|| backends.first())
+        else {
+            return Err("Backend Architecte introuvable pour l'arbitrage.".to_string());
+        };
+
+        let roadmap = std::fs::read_to_string(self.workspace_root.join(".ide/ARCHITECTURE_ROADMAP.md"))
+            .unwrap_or_default();
+        let initial_req = self.initial_prompt.borrow().clone();
+        let contract_json = target_contract_opt
+            .and_then(|c| serde_json::to_string_pretty(c).ok())
+            .unwrap_or_else(|| "(contrat introuvable)".to_string());
+
+        let arch_prompt = format!(
+            "Tu es l'Architecte Mode 3 en mode AUTONOMIE ÉTENDUE. L'Exécutant demande à modifier un invariant scellé.\n\
+            RÈGLE STRICTE :\n\
+            - Réponds \"technical_adjustment\" + \"approve\" UNIQUEMENT si l'intention fonctionnelle et métier de l'utilisateur reste 100% intacte et que seul un détail technique (chemin, signature, commande de sonde, contrainte technique) doit être adapté.\n\
+            - Réponds \"scope_drift\" + \"escalate_human\" si tu détectes une dérive fonctionnelle, une suppression de fonctionnalité/garantie demandée, ou le moindre doute.\n\n\
+            Demande utilisateur initiale :\n{}\n\n\
+            Feuille de route :\n{}\n\n\
+            Contrat actuel ({}):\n{}\n\n\
+            Justification de l'Exécutant :\n{}\n\n\
+            Diff proposé :\n{}\n\n\
+            Réponds EXCLUSIVEMENT en JSON valide : {{\"classification\": \"technical_adjustment\"|\"scope_drift\", \"decision\": \"approve\"|\"escalate_human\", \"rationale\": \"...\"}}",
+            initial_req.chars().take(1500).collect::<String>(),
+            roadmap.chars().take(1500).collect::<String>(),
+            contract_id,
+            contract_json.chars().take(1500).collect::<String>(),
+            reason,
+            diff.chars().take(1500).collect::<String>()
+        );
+
+        let msgs = vec![
+            crate::llm::client::ChatMessage {
+                role: "system".to_string(),
+                content: "Tu es un architecte logiciel strict. Tu réponds uniquement par un objet JSON valide.".to_string(),
+                images: None,
+            },
+            crate::llm::client::ChatMessage {
+                role: "user".to_string(),
+                content: arch_prompt,
+                images: None,
+            },
+        ];
+
+        let arch_client = crate::llm::client::LLMClient::new(
+            &base_backend.provider_type,
+            &base_backend.base_url,
+            &base_backend.model,
+            base_backend.api_key.clone(),
+        );
+        let resp = arch_client
+            .chat_completion(&msgs, None)
+            .map_err(|e| format!("Échec consultation Architecte: {}", e))?;
+
+        let (classification, decision, rationale) = parse_architect_mutation_verdict(&resp.content)?;
+        if classification != "technical_adjustment" || decision != "approve" {
+            return Err(format!("{} : {}", classification, rationale));
+        }
+
+        let prev_hash = crate::governance::invariants::verify_invariants_lock(
+            &self.workspace_root,
+            &policy.invariants_file,
+            &policy.lock_file,
+        )
+        .unwrap_or_else(|_| "UNKNOWN".to_string());
+
+        let new_hash = crate::governance::invariants::mutate_invariants(
+            &self.workspace_root,
+            &policy.invariants_file,
+            &policy.lock_file,
+            |inv_file| {
+                if let Some(new_probes) = &parsed_new_probes {
+                    if let Some(tc) = inv_file.contracts.iter_mut().find(|c| c.id == contract_id) {
+                        tc.probes = new_probes.clone();
+                    }
+                }
+                Ok(())
+            },
+        )
+        .map_err(|e| format!("Échec re-scellement invariant: {}", e))?;
+
+        let approver = format!("architect:{}", base_backend.model);
+        let logger = crate::governance::AuditLogger::new(&self.workspace_root, &policy.audit_log);
+        let entry = crate::governance::AuditEntry {
+            event_id: format!("mut_{}", &uuid::Uuid::new_v4().to_string().replace('-', "")[..8]),
+            timestamp: chrono::Utc::now().to_rfc3339(),
+            initiator: "executor+architect".to_string(),
+            target_invariant_id: contract_id.to_string(),
+            reason: format!("{} [Architecte: {}]", reason, rationale),
+            previous_hash: prev_hash,
+            new_hash: new_hash.clone(),
+            diff: diff.to_string(),
+            approved_by: approver.clone(),
+        };
+        let _ = logger.append(&entry);
+        self.auto_mutations_count.set(count + 1);
+        push_live_log(
+            "GOV",
+            &format!("🏛️ Mutation '{}' approuvée par {} ({})", contract_id, approver, rationale),
+        );
+
+        Ok((
+            serde_json::json!({
+                "status": "approved_by_architect",
+                "classification": classification,
+                "approved_by": approver,
+                "target_contract_id": contract_id,
+                "new_hash": new_hash,
+                "rationale": rationale,
+                "message": "Ajustement technique validé et re-scellé par l'Architecte. Poursuis l'exécution."
+            })
+            .to_string(),
+            None,
+        ))
     }
 
     fn tool_ask_architect(&self, args: &Value) -> String {
@@ -2260,9 +3223,26 @@ impl<'a> ReActEngine<'a> {
         };
         let error_output = args["error_output"].as_str().unwrap_or("");
         let tried = args["tried"].as_str().unwrap_or("");
-        let roadmap = std::fs::read_to_string(self.workspace_root.join(".ide/ARCHITECTURE_ROADMAP.md"))
-            .unwrap_or_default();
-        let roadmap_excerpt: String = roadmap.chars().take(2_500).collect();
+        let mode1_deleg = get_mode1_delegation_state(self.conn);
+        let is_mode1_phase2 = self.is_mode1_bicephale_enabled() && mode1_deleg.active;
+        let context_block = if is_mode1_phase2 {
+            format!("Brief Architecte :\n{}", mode1_deleg.brief.chars().take(2_500).collect::<String>())
+        } else {
+            let roadmap = std::fs::read_to_string(self.workspace_root.join(".ide/ARCHITECTURE_ROADMAP.md"))
+                .unwrap_or_default();
+            format!("Feuille de route :\n{}", roadmap.chars().take(2_500).collect::<String>())
+        };
+        let (role_intro, edit_tool_hint) = if is_mode1_phase2 {
+            (
+                "Tu es l'Architecte Mode 1 d'Earnest IDE. Le Worker local est bloqué et te demande conseil.",
+                "`write_file` / `edit_file`",
+            )
+        } else {
+            (
+                "Tu es l'Architecte Mode 3 d'Earnest IDE. Le modèle d'exécution Mode 2 est bloqué et te demande conseil.",
+                "`write_code`",
+            )
+        };
 
         let backends = if !self.router.backends.is_empty() {
             self.router.backends.clone()
@@ -2281,16 +3261,18 @@ impl<'a> ReActEngine<'a> {
         push_live_log("ARCH", &format!("🏛️ [ESCALADE ARCHITECTE → {}] {}", resolved_model, problem));
 
         let prompt = format!(
-            "Tu es l'Architecte Mode 3 d'Earnest IDE. Le modèle d'exécution Mode 2 est bloqué et te demande conseil.\n\n\
-            Feuille de route :\n{}\n\n\
+            "{}\n\n\
+            {}\n\n\
             Blocage signalé :\n{}\n\n\
             Sortie d'erreur :\n{}\n\n\
             Déjà tenté :\n{}\n\n\
-            Réponds de façon chirurgicale : (1) cause racine exacte, (2) correction concrète fichier par fichier (signatures/code exacts à appliquer avec `write_code`).",
-            roadmap_excerpt,
+            Réponds de façon chirurgicale : (1) cause racine exacte, (2) correction concrète fichier par fichier (signatures/code exacts à appliquer avec {}).",
+            role_intro,
+            context_block,
             problem,
             error_output.chars().take(2_000).collect::<String>(),
-            tried
+            tried,
+            edit_tool_hint
         );
 
         let msgs = vec![
@@ -2444,7 +3426,7 @@ impl<'a> SubAgentRunner<'a> {
 
         let mut final_report = String::new();
 
-        for _ in 0..self.max_steps {
+        'react_loop: for _ in 0..self.max_steps {
             let (chat_res, _) = self.router.chat_completion_with_fallback(&messages, Some(&sub_tools))?;
 
             if chat_res.tool_calls.is_empty() {
@@ -2503,6 +3485,7 @@ fn normalize_cache_args_key(workspace_root: &Path, args: &Value) -> String {
             if let Some(val) = obj.get(key).and_then(|v| v.as_str()).map(|s| s.replace('\\', "/")) {
                 let rel = val.strip_prefix(ws_trimmed).map(|r| r.trim_start_matches('/')).unwrap_or(&val);
                 let clean = rel.strip_prefix("./").unwrap_or(rel);
+                let clean = clean.strip_prefix(".ide/shadow_worktree/").unwrap_or(clean);
                 let norm = if clean.is_empty() { "." } else { clean };
                 obj.insert(key.to_string(), serde_json::json!(norm));
             }
@@ -2551,9 +3534,124 @@ fn kb_mcp_client() -> crate::mcp::McpClient {
     )
 }
 
+/// Applique un patch au format `*** Begin Patch` / `*** Update File:` / `@@`
+/// sur `existing` en utilisant `atomic_patch::apply_patch` bloc par bloc.
+fn apply_begin_patch_hunks(existing: &str, raw_patch: &str, file_rel: &str) -> Result<String, String> {
+    let mut is_add_file = false;
+    let mut hunks: Vec<(Vec<String>, Vec<String>)> = Vec::new();
+    let mut cur_search: Vec<String> = Vec::new();
+    let mut cur_replace: Vec<String> = Vec::new();
+    let mut in_body = false;
+
+    for line in raw_patch.lines() {
+        let t = line.trim();
+        if t == "*** Begin Patch" || t == "*** End Patch" || t.starts_with("*** Update File:") {
+            continue;
+        }
+        if t.starts_with("*** Add File:") {
+            is_add_file = true;
+            continue;
+        }
+        if t.starts_with("@@") {
+            if in_body && (!cur_search.is_empty() || !cur_replace.is_empty()) {
+                hunks.push((std::mem::take(&mut cur_search), std::mem::take(&mut cur_replace)));
+            }
+            in_body = true;
+            continue;
+        }
+        in_body = true;
+        if let Some(rest) = line.strip_prefix('-') {
+            cur_search.push(rest.to_string());
+        } else if let Some(rest) = line.strip_prefix('+') {
+            cur_replace.push(rest.to_string());
+        } else if let Some(rest) = line.strip_prefix(' ') {
+            cur_search.push(rest.to_string());
+            cur_replace.push(rest.to_string());
+        } else {
+            cur_search.push(line.to_string());
+            cur_replace.push(line.to_string());
+        }
+    }
+    if !cur_search.is_empty() || !cur_replace.is_empty() {
+        hunks.push((cur_search, cur_replace));
+    }
+
+    if hunks.is_empty() {
+        return Err(format!("Patch `*** Begin Patch` vide pour '{}'.", file_rel));
+    }
+
+    if is_add_file && existing.is_empty() {
+        let joined: Vec<String> = hunks.into_iter().flat_map(|(_, r)| r).collect();
+        return Ok(joined.join("\n"));
+    }
+
+    let mut current = existing.to_string();
+    for (idx, (search_lines, replace_lines)) in hunks.iter().enumerate() {
+        let search = search_lines.join("\n");
+        let replace = replace_lines.join("\n");
+        if search.is_empty() {
+            return Err(format!(
+                "Bloc #{} sans contexte/lignes `-` dans `*** Begin Patch` sur '{}'.",
+                idx + 1,
+                file_rel
+            ));
+        }
+        current = atomic_patch::apply_patch(&current, &search, &replace).map_err(|m| {
+            format!(
+                "Échec application hunk #{} (`*** Begin Patch`) sur '{}': {}",
+                idx + 1,
+                file_rel,
+                m.context.unwrap_or_else(|| "bloc introuvable ou ambigu".to_string())
+            )
+        })?;
+    }
+    Ok(current)
+}
+
+/// Empêche `write_code` (`patch` sans `target`/`replacement` ni `append`) d'écraser
+/// accidentellement un fichier substantiel par un petit fragment de quelques lignes.
+fn check_write_code_clobber(existing: &str, raw_patch: &str, file_rel: &str) -> Result<(), String> {
+    let existing_lines = existing.lines().count();
+    let patch_lines = raw_patch.lines().count();
+    if existing.len() > 800
+        && existing_lines > 25
+        && raw_patch.len() < existing.len() / 3
+        && patch_lines < existing_lines / 3
+    {
+        return Err(format!(
+            "Refus d'écraser '{}' ({} octets, {} lignes) par un `patch` très court ({} octets, {} lignes) qui ressemble à un extrait partiel. Utilise `target` + `replacement` (sans `patch`) pour une édition ciblée, ou `append: true`.",
+            file_rel,
+            existing.len(),
+            existing_lines,
+            raw_patch.len(),
+            patch_lines
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn check_write_code_clobber_rejects_short_fragment_overwrite() {
+        let existing = (0..60).map(|i| format!("pub fn f_{i}() {{ let x = {i}; }}\n")).collect::<String>();
+        let short_patch = "#[derive(Debug)]\npub struct Engine {";
+        let err = check_write_code_clobber(&existing, short_patch, "src/engine.rs").unwrap_err();
+        assert!(err.contains("Refus d'écraser"));
+        assert!(check_write_code_clobber(&existing, &existing, "src/engine.rs").is_ok());
+    }
+
+    #[test]
+    fn apply_begin_patch_hunks_updates_multiple_blocks() {
+        let src = "use std::sync::{Arc, Mutex};\n\nfn run() {\n    let x = 1;\n    let y = x + 1;\n}\n";
+        let patch = "*** Begin Patch\n*** Update File: src/engine.rs\n@@\n-use std::sync::{Arc, Mutex};\n+use std::sync::Arc;\n@@\n     let x = 1;\n-    let y = x + 1;\n+    let y = x + 2;\n*** End Patch\n";
+        let updated = apply_begin_patch_hunks(src, patch, "src/engine.rs").expect("patch applies");
+        assert!(updated.contains("use std::sync::Arc;"));
+        assert!(!updated.contains("Mutex"));
+        assert!(updated.contains("let y = x + 2;"));
+    }
 
     #[test]
     fn format_tool_observation_includes_submitted_args_without_assistant_imitation() {
@@ -2658,5 +3756,405 @@ mod tests {
         assert!(exec.answer.contains("salut_monde"));
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+fn json_to_expr_val_ide(v: &Value) -> expr_eval::Value {
+    match v {
+        Value::Null => expr_eval::Value::Null,
+        Value::Bool(b) => expr_eval::Value::Bool(*b),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                expr_eval::Value::Int(i)
+            } else {
+                expr_eval::Value::Float(n.as_f64().unwrap_or(0.0))
+            }
+        }
+        Value::String(s) => expr_eval::Value::Str(s.clone()),
+        Value::Array(arr) => expr_eval::Value::List(arr.iter().map(json_to_expr_val_ide).collect()),
+        Value::Object(map) => {
+            let mut m = std::collections::BTreeMap::new();
+            for (k, val) in map {
+                m.insert(k.clone(), json_to_expr_val_ide(val));
+            }
+            expr_eval::Value::Map(m)
+        }
+    }
+}
+
+fn expr_val_to_json_ide(v: expr_eval::Value) -> Value {
+    match v {
+        expr_eval::Value::Null => Value::Null,
+        expr_eval::Value::Bool(b) => Value::Bool(b),
+        expr_eval::Value::Int(i) => serde_json::json!(i),
+        expr_eval::Value::Float(f) => serde_json::json!(f),
+        expr_eval::Value::Str(s) => Value::String(s),
+        expr_eval::Value::List(arr) => Value::Array(arr.into_iter().map(expr_val_to_json_ide).collect()),
+        expr_eval::Value::Map(map) => {
+            let mut obj = serde_json::Map::new();
+            for (k, val) in map {
+                obj.insert(k, expr_val_to_json_ide(val));
+            }
+            Value::Object(obj)
+        }
+    }
+}
+
+fn dispatch_eval_expr_ide(args: &Value) -> String {
+    let expr_str = args["expression"].as_str().unwrap_or("").trim();
+    if expr_str.is_empty() {
+        return serde_json::json!({"status": "error", "error": "eval_expr: 'expression' requis"}).to_string();
+    }
+    let compiled = match expr_eval::compile(expr_str) {
+        Ok(c) => c,
+        Err(e) => return serde_json::json!({"status": "error", "error": e.to_string()}).to_string(),
+    };
+    let mut ctx = expr_eval::EvalContext::new();
+    if let Some(vars) = args["variables"].as_object() {
+        for (k, v) in vars {
+            ctx.set_variable(k.clone(), json_to_expr_val_ide(v));
+        }
+    }
+    match compiled.eval(&ctx) {
+        Ok(res) => serde_json::json!({
+            "status": "ok",
+            "expression": expr_str,
+            "result": expr_val_to_json_ide(res)
+        })
+        .to_string(),
+        Err(e) => serde_json::json!({"status": "error", "error": e.to_string()}).to_string(),
+    }
+}
+
+fn dispatch_update_plan_ide(args: &Value) -> String {
+    let Some(arr) = args["steps"].as_array() else {
+        return serde_json::json!({"status": "error", "error": "update_plan: tableau 'steps' requis"}).to_string();
+    };
+    let mut steps = Vec::with_capacity(arr.len().min(20));
+    let mut done_count = 0usize;
+    let mut in_progress_count = 0usize;
+    for item in arr.iter().take(20) {
+        let title = item["title"].as_str().unwrap_or("").trim();
+        if title.is_empty() {
+            continue;
+        }
+        let status = match item["status"].as_str().unwrap_or("pending").trim() {
+            "in_progress" => {
+                in_progress_count += 1;
+                "in_progress"
+            }
+            "done" => {
+                done_count += 1;
+                "done"
+            }
+            "failed" => "failed",
+            "skipped" => "skipped",
+            _ => "pending",
+        };
+        steps.push(serde_json::json!({
+            "title": title,
+            "status": status
+        }));
+    }
+    let note = args["note"].as_str().unwrap_or("").trim();
+    let payload = serde_json::json!({
+        "steps": steps,
+        "note": note,
+        "done_count": done_count,
+        "total_count": steps.len()
+    });
+    crate::tools::hitl::emit_live_sse("plan_update", &payload);
+    serde_json::json!({
+        "status": "ok",
+        "steps_count": steps.len(),
+        "done": done_count,
+        "in_progress": in_progress_count
+    })
+    .to_string()
+}
+
+fn is_test_or_lint_probe(p: &crate::governance::ProbeSpec) -> bool {
+    let cmd = p.command.as_deref().unwrap_or("").to_ascii_lowercase();
+    cmd.contains("cargo test")
+        || cmd.contains("cargo clippy")
+        || cmd.contains("pytest")
+        || cmd.contains("npm test")
+        || cmd.contains("tsc")
+        || cmd.contains("unittest")
+}
+
+fn validate_probe_mutation_not_weakening(
+    existing_probes: &[crate::governance::ProbeSpec],
+    updated_probes: &[crate::governance::ProbeSpec],
+) -> Result<(), String> {
+    if !existing_probes.is_empty() && updated_probes.is_empty() {
+        return Err("Auto-mutation refusée : impossible de vider toutes les sondes d'un contrat.".to_string());
+    }
+    let had_test = existing_probes.iter().any(is_test_or_lint_probe);
+    let has_test = updated_probes.iter().any(is_test_or_lint_probe);
+    if had_test && !has_test {
+        return Err("Auto-mutation refusée : suppression d'une sonde de test/lint sans remplacement.".to_string());
+    }
+    Ok(())
+}
+
+pub fn is_local_backend(provider_type: &str, base_url: &str) -> bool {
+    let pt = provider_type.trim().to_ascii_lowercase();
+    let url = base_url.trim().to_ascii_lowercase();
+    pt == "ollama"
+        || pt == "lmstudio"
+        || url.contains("127.0.0.1")
+        || url.contains("localhost")
+        || url.contains("192.168.")
+        || url.contains("10.")
+        || url.contains("172.16.")
+}
+
+/// Normalise les alias d'arguments émis par différents modèles (ex: `file_path` -> `path`/`target_file`,
+/// `old_string`/`old_str` -> `target`, `new_string`/`new_str` -> `replacement`, `cmd` -> `command`)
+/// ainsi que les alias personnalisés appris dans `dialect_profile["aliases"]`.
+pub fn normalize_tool_args_for_dialect(name: &str, args: &Value, dialect: Option<&Value>) -> Value {
+    let mut out = args.clone();
+    let Some(obj) = out.as_object_mut() else {
+        return out;
+    };
+
+    if let Some(aliases) = dialect.and_then(|d| d.get("aliases")).and_then(|a| a.as_object()) {
+        let mut custom_remaps: Vec<(String, String)> = Vec::new();
+        for (src, dst_val) in aliases {
+            if let Some(dst) = dst_val.as_str() {
+                if obj.contains_key(src) && !obj.contains_key(dst) {
+                    custom_remaps.push((src.clone(), dst.to_string()));
+                }
+            }
+        }
+        for (src, dst) in custom_remaps {
+            if let Some(v) = obj.remove(&src) {
+                obj.insert(dst, v);
+            }
+        }
+    }
+
+    let mut remap = |from: &str, to: &str| {
+        if obj.contains_key(from) && !obj.contains_key(to) {
+            if let Some(v) = obj.remove(from) {
+                obj.insert(to.to_string(), v);
+            }
+        }
+    };
+
+    match name {
+        "read_file" | "write_file" | "edit_file" => {
+            remap("file_path", "path");
+            remap("filepath", "path");
+            remap("old_string", "target");
+            remap("old_str", "target");
+            remap("new_string", "replacement");
+            remap("new_str", "replacement");
+        }
+        "write_code" => {
+            remap("file_path", "target_file");
+            remap("path", "target_file");
+            remap("old_string", "target");
+            remap("old_str", "target");
+            remap("new_string", "replacement");
+            remap("new_str", "replacement");
+            remap("content", "patch");
+        }
+        "terminal_exec" => {
+            remap("cmd", "command");
+        }
+        _ => {}
+    }
+
+    out
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct Mode1DelegationState {
+    pub active: bool,
+    pub brief: String,
+    pub target_files: String,
+    pub verification_cmd: String,
+}
+
+pub fn get_mode1_delegation_state(conn: &rusqlite::Connection) -> Mode1DelegationState {
+    conn.query_row::<String, _, _>(
+        "SELECT value FROM app_settings WHERE key = 'mode1_delegation_state'",
+        [],
+        |r| r.get(0),
+    )
+    .ok()
+    .and_then(|s| serde_json::from_str::<Mode1DelegationState>(&s).ok())
+    .unwrap_or_default()
+}
+
+pub fn set_mode1_delegation_state(conn: &rusqlite::Connection, state: &Mode1DelegationState) {
+    if let Ok(json_str) = serde_json::to_string(state) {
+        let _ = conn.execute(
+            "INSERT INTO app_settings (key, value, is_secret, updated_at) VALUES ('mode1_delegation_state', ?, 0, CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP",
+            rusqlite::params![json_str],
+        );
+    }
+}
+
+pub fn read_dual_head_pair_json(conn: &rusqlite::Connection, workspace_root: &Path) -> Option<Value> {
+    for wal_path in [
+        std::path::Path::new(".ide").join("ide_state.wal"),
+        workspace_root.join(".ide").join("ide_state.wal"),
+    ] {
+        if let Ok(engine) = kv_wal_engine::Engine::open(&wal_path) {
+            if let Some(bytes) = engine.get(b"earnest_gov_llm_pair") {
+                if let Ok(val) = serde_json::from_slice::<Value>(&bytes) {
+                    return Some(val);
+                }
+            }
+        }
+    }
+    conn.query_row::<String, _, _>(
+        "SELECT value FROM app_settings WHERE key = 'earnest_gov_llm_pair'",
+        [],
+        |r| r.get(0),
+    )
+    .ok()
+    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SupervisorVerdict {
+    Delivered { message: Option<String> },
+    Continue { instruction: String },
+    NeedsUser { question: String },
+}
+
+fn parse_supervisor_verdict(raw: &str) -> Result<SupervisorVerdict, String> {
+    let trimmed = raw.trim();
+    let json_slice = if let (Some(s), Some(e)) = (trimmed.find('{'), trimmed.rfind('}')) {
+        &trimmed[s..=e]
+    } else {
+        trimmed
+    };
+    let val: Value = serde_json::from_str(json_slice)
+        .map_err(|e| format!("Réponse Superviseur non-JSON ({}): {}", e, trimmed.chars().take(120).collect::<String>()))?;
+    let verdict = val["verdict"].as_str().unwrap_or("CONTINUE").trim().to_uppercase();
+    let instruction = val["instruction"].as_str().unwrap_or("").trim().to_string();
+    let message = val["message"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    match verdict.as_str() {
+        "DELIVERED" => Ok(SupervisorVerdict::Delivered { message }),
+        "NEEDS_USER" => Ok(SupervisorVerdict::NeedsUser {
+            question: message.or_else(|| if instruction.is_empty() { None } else { Some(instruction) })
+                .unwrap_or_else(|| "L'Architecte demande une validation humaine pour poursuivre.".to_string()),
+        }),
+        _ => Ok(SupervisorVerdict::Continue {
+            instruction: if instruction.is_empty() {
+                "Poursuis la feuille de route : complète les fichiers manquants dans shadow_worktree puis exécute shadow_validate_and_merge.".to_string()
+            } else {
+                instruction
+            },
+        }),
+    }
+}
+
+fn parse_architect_mutation_verdict(raw: &str) -> Result<(String, String, String), String> {
+    let trimmed = raw.trim();
+    let json_slice = if let (Some(s), Some(e)) = (trimmed.find('{'), trimmed.rfind('}')) {
+        &trimmed[s..=e]
+    } else {
+        trimmed
+    };
+    let val: Value = serde_json::from_str(json_slice)
+        .map_err(|e| format!("Réponse Architecte non-JSON ({}): {}", e, trimmed.chars().take(120).collect::<String>()))?;
+    let classification = val["classification"]
+        .as_str()
+        .unwrap_or("scope_drift")
+        .trim()
+        .to_string();
+    let decision = val["decision"]
+        .as_str()
+        .unwrap_or("escalate_human")
+        .trim()
+        .to_string();
+    let rationale = val["rationale"]
+        .as_str()
+        .unwrap_or("Aucune justification fournie")
+        .trim()
+        .to_string();
+    Ok((classification, decision, rationale))
+}
+
+#[cfg(test)]
+mod extended_autonomy_tests {
+    use super::*;
+
+    fn mk_probe(id: &str, cmd: &str) -> crate::governance::ProbeSpec {
+        crate::governance::ProbeSpec {
+            probe_id: id.to_string(),
+            runner: "shell".to_string(),
+            command: Some(cmd.to_string()),
+            query: None,
+            expect: Value::Null,
+        }
+    }
+
+    #[test]
+    fn weakening_probe_mutation_is_rejected() {
+        let existing = vec![mk_probe("p1", "cargo test --lib")];
+        assert!(validate_probe_mutation_not_weakening(&existing, &[]).is_err());
+        let weakened = vec![mk_probe("p1", "echo ok")];
+        assert!(validate_probe_mutation_not_weakening(&existing, &weakened).is_err());
+        let adapted = vec![mk_probe("p1", "cargo test --manifest-path core/Cargo.toml")];
+        assert!(validate_probe_mutation_not_weakening(&existing, &adapted).is_ok());
+    }
+
+    #[test]
+    fn parse_architect_verdict_handles_fenced_json() {
+        let raw = "```json\n{\"classification\":\"technical_adjustment\",\"decision\":\"approve\",\"rationale\":\"Chemin Cargo.toml ajusté\"}\n```";
+        let (cls, dec, rat) = parse_architect_mutation_verdict(raw).unwrap();
+        assert_eq!(cls, "technical_adjustment");
+        assert_eq!(dec, "approve");
+        assert!(rat.contains("Cargo.toml"));
+    }
+
+    #[test]
+    fn parse_supervisor_verdict_handles_all_variants() {
+        let cont = "```json\n{\"verdict\":\"CONTINUE\",\"instruction\":\"Écris tests/integration_tests.rs puis lance shadow_validate_and_merge.\"}\n```";
+        assert_eq!(
+            parse_supervisor_verdict(cont).unwrap(),
+            SupervisorVerdict::Continue {
+                instruction: "Écris tests/integration_tests.rs puis lance shadow_validate_and_merge.".to_string()
+            }
+        );
+        let deliv = "{\"verdict\":\"DELIVERED\",\"message\":\"Tout est validé et fusionné.\"}";
+        assert_eq!(
+            parse_supervisor_verdict(deliv).unwrap(),
+            SupervisorVerdict::Delivered {
+                message: Some("Tout est validé et fusionné.".to_string())
+            }
+        );
+        let ask = "{\"verdict\":\"NEEDS_USER\",\"message\":\"Choisir la stratégie de timeout.\"}";
+        assert_eq!(
+            parse_supervisor_verdict(ask).unwrap(),
+            SupervisorVerdict::NeedsUser {
+                question: "Choisir la stratégie de timeout.".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn normalize_tool_args_for_dialect_maps_common_aliases() {
+        let raw = serde_json::json!({
+            "file_path": "src/lib.rs",
+            "old_string": "a",
+            "new_string": "b"
+        });
+        let norm_wc = normalize_tool_args_for_dialect("write_code", &raw, None);
+        assert_eq!(norm_wc["target_file"], "src/lib.rs");
+        assert_eq!(norm_wc["target"], "a");
+        assert_eq!(norm_wc["replacement"], "b");
+
+        let custom_dialect = serde_json::json!({ "aliases": { "src_file": "path" } });
+        let custom_raw = serde_json::json!({ "src_file": "Cargo.toml" });
+        let norm_rf = normalize_tool_args_for_dialect("read_file", &custom_raw, Some(&custom_dialect));
+        assert_eq!(norm_rf["path"], "Cargo.toml");
     }
 }

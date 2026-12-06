@@ -24,6 +24,7 @@ fn main() {
                 ],
                 bullets: vec![],
                 table: None,
+                images: vec![],
             },
             DocxSection {
                 heading: Some("2. Piliers de l'écosystème".to_string()),
@@ -45,6 +46,7 @@ fn main() {
                         vec!["js-syntax-check".to_string(), "Validation syntaxique .js & <script> HTML".to_string(), "Rust / node --check".to_string()],
                     ],
                 }),
+                images: vec![],
             },
             DocxSection {
                 heading: Some("3. Modes de fonctionnement & Sécurité".to_string()),
@@ -58,8 +60,10 @@ fn main() {
                     "Mode Goal : exécution autonome longue durée avec Goal Gate de vérification finale obligatoire.".to_string(),
                 ],
                 table: None,
+                images: vec![],
             },
         ],
+        images: vec![],
     };
     let n1 = create_docx(&docx_path, &docx_spec).expect("docx");
     println!("DOCX OK: {} ({} bytes)", docx_path.display(), n1);

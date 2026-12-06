@@ -5,6 +5,31 @@ import { startFileWatcher } from './features/file-watcher.js';
 import { updateGovernanceContractsBar } from './features/governance-bar.js';
 import { initChatFileLinks } from './features/chat-links.js';
 
+function renderMermaidInContainer(container) {
+    if (!container || typeof mermaid === 'undefined') return;
+    try {
+        if (!window.__mermaidInitialized) {
+            mermaid.initialize({ startOnLoad: false, theme: 'dark', securityLevel: 'loose' });
+            window.__mermaidInitialized = true;
+        }
+        const blocks = container.querySelectorAll('pre > code.language-mermaid, pre > code.mermaid');
+        const nodes = [];
+        blocks.forEach((codeEl) => {
+            const pre = codeEl.parentElement;
+            if (!pre) return;
+            const div = document.createElement('div');
+            div.className = 'mermaid';
+            div.style.cssText = 'background: rgba(15, 23, 42, 0.7); padding: 0.75rem; border-radius: 6px; border: 1px solid var(--border-subtle); overflow-x: auto; margin: 0.4rem 0;';
+            div.textContent = codeEl.textContent || '';
+            pre.replaceWith(div);
+            nodes.push(div);
+        });
+        if (nodes.length > 0 && typeof mermaid.run === 'function') {
+            mermaid.run({ nodes }).catch(() => {});
+        }
+    } catch (_) {}
+}
+
 function renderSafeMarkdown(rawText) {
     const text = String(rawText || '');
     const escaped = text.replace(/<\/?(?:think|thought)>/gi, (m) => `&lt;${m.slice(1, -1)}&gt;`);
@@ -1113,6 +1138,10 @@ document.addEventListener('DOMContentLoaded', () => {
             prefDefaultModel.appendChild(opt);
             if (chatModelSelect) {
                 const cOpt = opt.cloneNode(true);
+                if (!m.is_enabled) {
+                    cOpt.disabled = true;
+                    cOpt.textContent += ' (désactivé)';
+                }
                 chatModelSelect.appendChild(cOpt);
             }
 
@@ -1138,6 +1167,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         <button class="icon-btn btn-toggle-m" title="${m.is_enabled ? 'Désactiver' : 'Activer'}" style="font-size:0.68rem; color:${m.is_enabled ? 'var(--accent-emerald)' : 'var(--text-muted)'};">
                             ${m.is_enabled ? '● Actif' : '○ Inactif'}
                         </button>
+                        <button class="icon-btn btn-probe-m" title="Sonder le dialecte d'appel d'outils" style="font-size:0.68rem;">🔍</button>
                         <button class="icon-btn btn-edit-m" title="Modifier" style="font-size:0.68rem;">✏️</button>
                         <button class="icon-btn btn-del-m" title="Supprimer" style="font-size:0.68rem; color:var(--accent-rose);">✕</button>
                     </div>
@@ -1160,6 +1190,35 @@ document.addEventListener('DOMContentLoaded', () => {
                 });
                 loadPreferences();
             });
+
+            // Sonder dialecte
+            const btnProbe = card.querySelector('.btn-probe-m');
+            if (btnProbe) {
+                btnProbe.addEventListener('click', async () => {
+                    btnProbe.disabled = true;
+                    btnProbe.textContent = '⏳';
+                    try {
+                        const res = await fetch('/api/ide/models/probe_dialect', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ model: m.id })
+                        });
+                        const data = await res.json();
+                        if (data.status === 'ok') {
+                            const p = data.dialect_profile || {};
+                            const aliases = Object.keys(p.aliases || {}).length ? JSON.stringify(p.aliases) : 'aucun alias';
+                            alert(`Dialecte sondé pour ${m.name} :\n• Style : ${p.patch_style || 'standard'}\n• Outil testé : ${p.observed_tool || 'N/A'}\n• Alias détectés : ${aliases}`);
+                        } else {
+                            alert(`Erreur sonde dialecte : ${data.error || 'inconnue'}`);
+                        }
+                    } catch (e) {
+                        alert(`Erreur réseau sonde dialecte : ${e.message}`);
+                    } finally {
+                        btnProbe.disabled = false;
+                        btnProbe.textContent = '🔍';
+                    }
+                });
+            }
 
             // Édition
             card.querySelector('.btn-edit-m').addEventListener('click', () => {
@@ -2219,14 +2278,56 @@ document.addEventListener('DOMContentLoaded', () => {
     // ====================================================
     // 10. ASSISTANT RE-ACT COPILOTE / PAIR PROGRAMMER
     // ====================================================
+    let pendingAgentImages = [];
+    function renderAgentImagePreview() {
+        const preview = document.getElementById('agent-image-preview');
+        if (!preview) return;
+        preview.innerHTML = '';
+        if (pendingAgentImages.length === 0) {
+            preview.style.display = 'none';
+            return;
+        }
+        preview.style.display = 'flex';
+        pendingAgentImages.forEach((img, idx) => {
+            const chip = document.createElement('div');
+            chip.style.cssText = 'position:relative; display:inline-block; border:1px solid var(--accent-cyan); border-radius:4px; overflow:hidden; background:rgba(15,23,42,0.8);';
+            const thumb = document.createElement('img');
+            thumb.src = img.dataUrl;
+            thumb.style.cssText = 'height:48px; width:auto; max-width:96px; object-fit:cover; display:block;';
+            const rm = document.createElement('button');
+            rm.type = 'button';
+            rm.textContent = '×';
+            rm.title = 'Retirer';
+            rm.style.cssText = 'position:absolute; top:1px; right:1px; width:16px; height:16px; line-height:14px; padding:0; border:none; border-radius:50%; background:rgba(15,23,42,0.85); color:#f87171; font-size:12px; cursor:pointer;';
+            rm.addEventListener('click', () => {
+                pendingAgentImages.splice(idx, 1);
+                renderAgentImagePreview();
+            });
+            chip.appendChild(thumb);
+            chip.appendChild(rm);
+            preview.appendChild(chip);
+        });
+    }
+
     async function executeAgentPrompt() {
-        const text = agentPrompt.value.trim();
-        if (!text) return;
+        const rawText = agentPrompt.value.trim();
+        const attachedImages = pendingAgentImages.slice();
+        if (!rawText && attachedImages.length === 0) return;
+        const text = rawText || "Analyse cette capture d'écran.";
 
         agentPrompt.value = '';
+        pendingAgentImages = [];
+        renderAgentImagePreview();
         btnAgentSend.disabled = true;
         const stopBtn = document.getElementById('btn-agent-stop');
         if (stopBtn) stopBtn.style.display = 'inline-block';
+        const escArchBtn = document.getElementById('btn-agent-escalate-arch');
+        const activePair = getGovLlmPair();
+        if (escArchBtn && activePair && activePair.arch_model && activePair.real_model && activePair.arch_model !== activePair.real_model) {
+            escArchBtn.style.display = 'inline-block';
+            escArchBtn.disabled = false;
+            escArchBtn.textContent = '🏛️ Architecte';
+        }
 
         // Bulle utilisateur
         const userBubble = document.createElement('div');
@@ -2241,6 +2342,17 @@ document.addEventListener('DOMContentLoaded', () => {
             max-width: 90%;
         `;
         userBubble.textContent = text;
+        if (attachedImages.length > 0) {
+            const imgsRow = document.createElement('div');
+            imgsRow.style.cssText = 'display:flex; flex-wrap:wrap; gap:6px; margin-top:6px;';
+            attachedImages.forEach((img) => {
+                const thumb = document.createElement('img');
+                thumb.src = img.dataUrl;
+                thumb.style.cssText = 'max-height:110px; max-width:180px; border-radius:4px; border:1px solid rgba(56,189,248,0.4); object-fit:contain;';
+                imgsRow.appendChild(thumb);
+            });
+            userBubble.appendChild(imgsRow);
+        }
         chatStream.appendChild(userBubble);
 
         // Bulle réponse assistant
@@ -2257,7 +2369,9 @@ document.addEventListener('DOMContentLoaded', () => {
             flex-direction: column;
             gap: 0.5rem;
         `;
-        assistantBubble.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--accent-cyan); font-weight:600;"><span>⚡ ${t('chat.thinking')}</span><button class="btn-inline-stop" style="background:rgba(239,68,68,0.18);color:#f87171;border:1px solid rgba(239,68,68,0.4);border-radius:4px;padding:2px 8px;font-size:0.72rem;cursor:pointer;">⏹️ Stop</button></div>`;
+        assistantBubble.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--accent-cyan); font-weight:600;"><span>⚡ ${t('chat.thinking')} <span class="run-model-badge" style="display:none; font-size:0.66rem; font-weight:500; padding:1px 6px; border-radius:4px; background:rgba(56,189,248,0.12); border:1px solid rgba(56,189,248,0.3); color:#bae6fd; margin-left:4px;"></span></span><button class="btn-inline-stop" style="background:rgba(239,68,68,0.18);color:#f87171;border:1px solid rgba(239,68,68,0.4);border-radius:4px;padding:2px 8px;font-size:0.72rem;cursor:pointer;">⏹️ Stop</button></div>`;
+        let lastBackendName = '';
+        const runModelBadge = assistantBubble.querySelector('.run-model-badge');
         const inlineStopBtn = assistantBubble.querySelector('.btn-inline-stop');
         if (inlineStopBtn) {
             inlineStopBtn.addEventListener('click', () => {
@@ -2323,7 +2437,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 body: JSON.stringify({
                     prompt: enrichedPrompt,
                     project: state.currentRoot || 'earnest_ide_workspace',
-                    effort: chatEffortSel ? chatEffortSel.value : 'medium'
+                    effort: chatEffortSel ? chatEffortSel.value : 'medium',
+                    images: attachedImages.map(i => i.b64)
                 })
             });
 
@@ -2334,6 +2449,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const reader = res.body.getReader();
             const decoder = new TextDecoder('utf-8');
             let buffer = '';
+            let streamEnded = false;
 
             while (true) {
                 const { done, value } = await reader.read();
@@ -2344,24 +2460,92 @@ document.addEventListener('DOMContentLoaded', () => {
                 buffer = lines.pop(); // Conserver le reliquat
 
                 for (const chunk of lines) {
+                    const eventLine = chunk.split('\n').find(l => l.startsWith('event: '));
+                    const eventType = eventLine ? eventLine.replace('event: ', '').trim() : '';
                     const dataLine = chunk.split('\n').find(l => l.startsWith('data: '));
                     if (!dataLine) continue;
                     try {
                         const payload = JSON.parse(dataLine.replace('data: ', ''));
+                        if (eventType === 'plan_update') {
+                            let planBox = assistantBubble.querySelector('.ide-plan-panel');
+                            if (!planBox) {
+                                planBox = document.createElement('div');
+                                planBox.className = 'ide-plan-panel';
+                                planBox.style.cssText = 'margin:6px 0;padding:8px 10px;background:rgba(99,102,241,0.08);border:1px solid rgba(99,102,241,0.3);border-radius:6px;font-size:0.78rem;';
+                                assistantBubble.appendChild(planBox);
+                            }
+                            const icons = { pending: '⏳', in_progress: '🔄', done: '✅', failed: '❌', skipped: '⏭️' };
+                            const rows = (payload.steps || []).map(s =>
+                                `<div style="display:flex;gap:6px;align-items:center;"><span>${icons[s.status] || '⏳'}</span><span style="${s.status === 'done' ? 'text-decoration:line-through;opacity:0.7;' : ''}">${escapeHtml(s.title)}</span></div>`
+                            ).join('');
+                            const planTitle = window.t ? window.t('run.plan_title') : '📋 Plan d\'exécution';
+                            planBox.innerHTML = `<div style="display:flex;justify-content:space-between;font-weight:600;margin-bottom:4px;"><span>${escapeHtml(planTitle)}</span><span>${payload.done_count || 0}/${payload.total_count || 0}</span></div>${rows}${payload.note ? `<div style="margin-top:4px;color:var(--text-muted);font-size:0.72rem;">${escapeHtml(payload.note)}</div>` : ''}`;
+                            chatStream.scrollTop = chatStream.scrollHeight;
+                            continue;
+                        }
+                        if (eventType === 'ask_user') {
+                            const askBox = document.createElement('div');
+                            askBox.className = 'ide-ask-user-box';
+                            askBox.style.cssText = 'margin:8px 0;padding:10px;background:rgba(14,165,233,0.1);border:1px solid #38bdf8;border-radius:6px;font-size:0.82rem;';
+                            const qid = payload.question_id || '';
+                            const askTitle = window.t ? window.t('run.ask_user_title') : '💬 L\'agent demande une précision';
+                            const askPlaceholder = window.t ? window.t('run.ask_user_placeholder') : 'Votre réponse...';
+                            const askSend = window.t ? window.t('run.ask_user_send') : 'Envoyer';
+                            const askSent = window.t ? window.t('run.ask_user_sent') : '💬 Réponse envoyée :';
+                            askBox.innerHTML = `<div style="font-weight:700;color:#38bdf8;margin-bottom:4px;">${escapeHtml(askTitle)}</div>${payload.context ? `<div style="font-size:0.74rem;color:var(--text-muted);margin-bottom:4px;">${escapeHtml(payload.context)}</div>` : ''}<div style="margin-bottom:6px;white-space:pre-wrap;">${escapeHtml(payload.question || '')}</div><div class="ide-ask-opts" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px;"></div><div style="display:flex;gap:6px;"><input type="text" class="ide-ask-input" placeholder="${escapeHtml(askPlaceholder)}" style="flex:1;background:rgba(0,0,0,0.35);border:1px solid var(--border-subtle);border-radius:4px;color:var(--text-primary);padding:4px 8px;font-size:0.8rem;" /><button class="ide-ask-send" style="padding:4px 10px;border-radius:4px;background:#0284c7;color:#fff;border:none;cursor:pointer;font-size:0.78rem;">${escapeHtml(askSend)}</button></div>`;
+                            const submitAns = async (val) => {
+                                const ans = (val !== undefined ? val : askBox.querySelector('.ide-ask-input').value).trim();
+                                if (!ans) return;
+                                askBox.innerHTML = `<div style="color:#38bdf8;font-size:0.78rem;">${escapeHtml(askSent)} <strong>${escapeHtml(ans)}</strong></div>`;
+                                await fetch('/api/ide/run/answer', {
+                                    method: 'POST',
+                                    headers: {'Content-Type': 'application/json'},
+                                    body: JSON.stringify({ question_id: qid, answer: ans })
+                                });
+                            };
+                            const optsDiv = askBox.querySelector('.ide-ask-opts');
+                            (payload.options || []).forEach(opt => {
+                                const b = document.createElement('button');
+                                b.textContent = opt;
+                                b.style.cssText = 'padding:3px 8px;border-radius:4px;background:rgba(255,255,255,0.08);border:1px solid var(--border-subtle);color:var(--text-primary);cursor:pointer;font-size:0.75rem;';
+                                b.addEventListener('click', () => submitAns(opt));
+                                optsDiv.appendChild(b);
+                            });
+                            askBox.querySelector('.ide-ask-send').addEventListener('click', () => submitAns());
+                            askBox.querySelector('.ide-ask-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submitAns(); } });
+                            assistantBubble.appendChild(askBox);
+                            chatStream.scrollTop = chatStream.scrollHeight;
+                            continue;
+                        }
                         if (payload.backend) {
+                            lastBackendName = payload.backend;
                             const modelBadge = document.getElementById('status-active-model');
                             if (modelBadge) modelBadge.textContent = `Modèle : ${payload.backend}`;
+                            if (runModelBadge) {
+                                runModelBadge.textContent = payload.backend;
+                                runModelBadge.style.display = 'inline-block';
+                            }
                         }
 
-                        // Streaming token en temps réel (thinking + content) — batché via rAF pour ne pas figer l'UI
+                        // Streaming token en temps réel (thinking + content) — throttlé (~100 ms) + buffer JS pour garder WebView2 fluide
                         if (payload.step_type === 'token') {
                             if (!assistantBubble._tokQueue) assistantBubble._tokQueue = [];
                             assistantBubble._tokQueue.push({ isThink: payload.tool_name === 'thinking', text: payload.payload || '' });
-                            if (!assistantBubble._tokRaf) {
-                                assistantBubble._tokRaf = requestAnimationFrame(() => {
-                                    assistantBubble._tokRaf = null;
+                            if (!assistantBubble._tokTimer) {
+                                assistantBubble._tokTimer = setTimeout(() => {
+                                    assistantBubble._tokTimer = null;
                                     const batch = assistantBubble._tokQueue.splice(0);
                                     if (!batch.length) return;
+                                    // Fusionner les tokens consécutifs de même type en JS avant de toucher au DOM
+                                    const groups = [];
+                                    for (const item of batch) {
+                                        const last = groups[groups.length - 1];
+                                        if (last && last.isThink === item.isThink) {
+                                            last.text += item.text;
+                                        } else {
+                                            groups.push({ isThink: item.isThink, text: item.text });
+                                        }
+                                    }
                                     let streamBox = assistantBubble.querySelector('.live-token-stream');
                                     if (!streamBox) {
                                         streamBox = document.createElement('div');
@@ -2369,27 +2553,34 @@ document.addEventListener('DOMContentLoaded', () => {
                                         streamBox.style.cssText = 'font-size:0.82rem; line-height:1.45; margin:4px 0; padding:6px 8px; background:rgba(255,255,255,0.03); border-radius:4px; max-height:14em; overflow-y:auto; white-space:pre-wrap;';
                                         assistantBubble.appendChild(streamBox);
                                     }
-                                    for (const item of batch) {
-                                        const targetClass = item.isThink ? 'tok-think' : 'tok-content';
+                                    for (const grp of groups) {
+                                        const targetClass = grp.isThink ? 'tok-think' : 'tok-content';
                                         let span = streamBox.lastElementChild;
                                         if (!span || !span.classList.contains(targetClass)) {
                                             span = document.createElement('span');
                                             span.className = targetClass;
-                                            span.style.cssText = item.isThink ? 'color:var(--text-muted); font-style:italic;' : 'color:var(--text-primary);';
+                                            span.style.cssText = grp.isThink ? 'color:var(--text-muted); font-style:italic;' : 'color:var(--text-primary);';
+                                            span._buf = '';
                                             streamBox.appendChild(span);
                                         }
-                                        span.textContent += item.text;
-                                        if (span.textContent.length > 4000) {
-                                            span.textContent = '… ' + span.textContent.slice(-3500);
+                                        span._buf = (span._buf || '') + grp.text;
+                                        if (span._buf.length > 4000) {
+                                            span._buf = '… ' + span._buf.slice(-3500);
                                         }
+                                        span.textContent = span._buf;
                                     }
                                     streamBox.scrollTop = streamBox.scrollHeight;
-                                });
+                                }, 100);
                             }
                         }
 
                         // Événement d'exécution d'outil ou étape de pensée
                         if (payload.step_type === 'thought') {
+                            if (assistantBubble._tokTimer) {
+                                clearTimeout(assistantBubble._tokTimer);
+                                assistantBubble._tokTimer = null;
+                            }
+                            if (assistantBubble._tokQueue) assistantBubble._tokQueue.length = 0;
                             const oldStream = assistantBubble.querySelector('.live-token-stream');
                             if (oldStream) oldStream.remove();
                             const thoughtDiv = document.createElement('div');
@@ -2398,23 +2589,35 @@ document.addEventListener('DOMContentLoaded', () => {
                             const rawThought = `💭 ${payload.payload || ''}`;
                             const contentEl = document.createElement('div');
                             contentEl.className = 'markdown-body';
-                            contentEl.innerHTML = renderSafeMarkdown(rawThought);
+                            const isLongThought = rawThought.split('\n').length > 10 || rawThought.length > 800;
+                            const previewThought = rawThought.length > 900 ? rawThought.slice(0, 900) + '\n…' : rawThought;
+                            contentEl.innerHTML = renderSafeMarkdown(previewThought);
                             thoughtDiv.appendChild(contentEl);
 
-                            if (rawThought.split('\n').length > 10 || rawThought.length > 600) {
+                            if (isLongThought) {
                                 contentEl.style.maxHeight = '14em';
                                 contentEl.style.overflow = 'hidden';
                                 const toggleBtn = document.createElement('button');
                                 toggleBtn.textContent = '+ Voir plus';
                                 toggleBtn.style.cssText = 'background:none; border:1px solid var(--border-subtle); color:var(--accent-cyan); font-size:0.72rem; padding:2px 8px; border-radius:4px; cursor:pointer; margin-top:4px;';
+                                let fullRendered = false;
                                 toggleBtn.addEventListener('click', () => {
                                     const expanded = contentEl.style.maxHeight === 'none';
+                                    if (!expanded && !fullRendered) {
+                                        contentEl.innerHTML = renderSafeMarkdown(rawThought);
+                                        fullRendered = true;
+                                    }
                                     contentEl.style.maxHeight = expanded ? '14em' : 'none';
                                     toggleBtn.textContent = expanded ? '+ Voir plus' : '- Réduire';
                                 });
                                 thoughtDiv.appendChild(toggleBtn);
                             }
                             assistantBubble.appendChild(thoughtDiv);
+                            while (assistantBubble.children.length > 140) {
+                                const firstTrace = assistantBubble.querySelector(':scope > div:not(.ide-plan-panel)');
+                                if (!firstTrace || firstTrace === thoughtDiv) break;
+                                firstTrace.remove();
+                            }
                         } else if (payload.step_type === 'tool_call' || payload.step_type === 'action') {
                             const oldStream = assistantBubble.querySelector('.live-token-stream');
                             if (oldStream) oldStream.remove();
@@ -2478,11 +2681,21 @@ document.addEventListener('DOMContentLoaded', () => {
                                             suggestion: outObj.suggestion,
                                             workspace: outObj.workspace
                                         });
+                                    } else if (outObj.action === 'mode1_delegate') {
+                                        openGovernanceApproval({
+                                            type: 'mode1_delegate',
+                                            brief: outObj.brief,
+                                            target_files: outObj.target_files,
+                                            verification_cmd: outObj.verification_cmd,
+                                            worker_model: outObj.worker_model
+                                        });
                                     }
                                 }
                             } catch (_) { }
-                        } else if (payload.status === 'completed' || (payload.status && payload.status.startsWith('awaiting_approval'))) {
+                        } else if (eventType === 'completed' || payload.status === 'completed' || payload.status === 'success' || (payload.status && payload.status.startsWith('awaiting_approval'))) {
                             // Réponse finale terminée ou interrompue pour approbation
+                            const oldStream = assistantBubble.querySelector('.live-token-stream');
+                            if (oldStream) oldStream.remove();
                             const finalAnswer = document.createElement('div');
                             finalAnswer.className = 'markdown-body';
                             finalAnswer.style.color = 'var(--text-primary)';
@@ -2492,26 +2705,71 @@ document.addEventListener('DOMContentLoaded', () => {
                                 state.copilotHistoryByRoot[projKey] = state.copilotHistoryByRoot[projKey].slice(-8);
                             }
                             finalAnswer.innerHTML = renderSafeMarkdown(ansText);
+                            renderMermaidInContainer(finalAnswer);
                             assistantBubble.appendChild(finalAnswer);
 
                             const metaDiv = document.createElement('div');
-                            metaDiv.style.cssText = 'font-size:0.68rem; color:var(--text-muted); margin-top:4px; border-top:1px solid rgba(255,255,255,0.05); padding-top:4px;';
-                            metaDiv.textContent = `Durée: ${payload.duration_ms}ms • Tokens: ${payload.tokens}`;
+                            metaDiv.style.cssText = 'display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px; font-size:0.68rem; color:var(--text-muted); margin-top:4px; border-top:1px solid rgba(255,255,255,0.05); padding-top:4px;';
+                            const usedModel = payload.backend || lastBackendName || (chatModelSel ? chatModelSel.value : '');
+                            if (runModelBadge && usedModel) {
+                                runModelBadge.textContent = usedModel;
+                                runModelBadge.style.display = 'inline-block';
+                            }
+                            const locTok = Number(payload.local_tokens || 0);
+                            const cldTok = Number(payload.cloud_tokens || 0);
+                            let statsText = '';
+                            if (locTok > 0 && cldTok > 0) {
+                                statsText = `Durée: ${payload.duration_ms}ms • Locaux (0 €): ${locTok.toLocaleString()} • Cloud: ${cldTok.toLocaleString()}`;
+                            } else if (locTok > 0) {
+                                statsText = `Durée: ${payload.duration_ms}ms • Locaux (0 €): ${locTok.toLocaleString()}`;
+                            } else {
+                                statsText = `Durée: ${payload.duration_ms}ms • Tokens: ${payload.tokens}`;
+                            }
+                            const metaText = document.createElement('span');
+                            metaText.textContent = usedModel ? `Modèle: ${usedModel} • ${statsText}` : statsText;
+                            const copyBtn = document.createElement('button');
+                            copyBtn.type = 'button';
+                            copyBtn.textContent = '📋 Copier résumé';
+                            copyBtn.style.cssText = 'background:rgba(255,255,255,0.05); border:1px solid var(--border-subtle); color:#cbd5e1; border-radius:4px; padding:1px 7px; font-size:0.66rem; cursor:pointer;';
+                            copyBtn.addEventListener('click', async () => {
+                                const day = new Date().toISOString().slice(0, 10);
+                                const firstLine = text.split('\n')[0].slice(0, 140);
+                                const md = [
+                                    `### Run \`${payload.run_id || 'local'}\` (${day})`,
+                                    `- **Workspace**: \`${projKey}\``,
+                                    `- **Modèle**: \`${usedModel || 'n/a'}\``,
+                                    `- **Métriques**: ${statsText}`,
+                                    `- **Prompt**: ${firstLine}`,
+                                    `- **Résumé**:`,
+                                    ansText.split('\n').slice(0, 12).map(l => `  ${l}`).join('\n')
+                                ].join('\n');
+                                try {
+                                    await navigator.clipboard.writeText(md);
+                                    copyBtn.textContent = '✓ Copié !';
+                                    setTimeout(() => { copyBtn.textContent = '📋 Copier résumé'; }, 2000);
+                                } catch (_) {}
+                            });
+                            metaDiv.appendChild(metaText);
+                            metaDiv.appendChild(copyBtn);
                             assistantBubble.appendChild(metaDiv);
 
+                            streamEnded = true;
                             // Actualiser les vues au cas où des fichiers ont été modifiés
                             refreshGitStatus();
                             refreshDiagnostics();
                             loadTree();
-                        } else if (payload.error) {
+                            if (typeof refreshGovernanceStatus === 'function') refreshGovernanceStatus();
+                        } else if (eventType === 'error' || payload.error) {
                             const errDiv = document.createElement('div');
                             errDiv.style.color = 'var(--accent-rose)';
-                            errDiv.textContent = `⚠️ Erreur : ${payload.error}`;
+                            errDiv.textContent = `⚠️ Erreur : ${payload.error || 'Erreur inconnue'}`;
                             assistantBubble.appendChild(errDiv);
+                            streamEnded = true;
                         }
                     } catch (e) { }
                     chatStream.scrollTop = chatStream.scrollHeight;
                 }
+                if (streamEnded) break;
             }
         } catch (err) {
             if (err && err.name === 'AbortError') {
@@ -2529,11 +2787,27 @@ document.addEventListener('DOMContentLoaded', () => {
             btnAgentSend.disabled = false;
             const stopBtnEnd = document.getElementById('btn-agent-stop');
             if (stopBtnEnd) stopBtnEnd.style.display = 'none';
+            const escArchEnd = document.getElementById('btn-agent-escalate-arch');
+            if (escArchEnd) escArchEnd.style.display = 'none';
         }
     }
 
     if (btnAgentSend) {
         btnAgentSend.addEventListener('click', executeAgentPrompt);
+    }
+    const btnEscalateArch = document.getElementById('btn-agent-escalate-arch');
+    if (btnEscalateArch) {
+        btnEscalateArch.addEventListener('click', async () => {
+            btnEscalateArch.disabled = true;
+            btnEscalateArch.textContent = '🏛️ Demandé...';
+            try {
+                await fetch('/api/ide/run/escalate_architect', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({})
+                });
+            } catch (_) {}
+        });
     }
     if (agentPrompt) {
         let mentionPopup = null;
@@ -2542,6 +2816,140 @@ document.addEventListener('DOMContentLoaded', () => {
                 mentionPopup.remove();
                 mentionPopup = null;
             }
+        }
+
+        function attachImageFiles(files) {
+            Array.from(files || []).forEach((file) => {
+                if (!file || !file.type || !file.type.startsWith('image/') || pendingAgentImages.length >= 4) return;
+                const reader = new FileReader();
+                reader.onload = () => {
+                    const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+                    const comma = dataUrl.indexOf(',');
+                    if (comma === -1) return;
+                    const b64 = dataUrl.slice(comma + 1);
+                    if (!b64 || pendingAgentImages.length >= 4) return;
+                    pendingAgentImages.push({ dataUrl, b64 });
+                    renderAgentImagePreview();
+                };
+                reader.readAsDataURL(file);
+            });
+        }
+
+        agentPrompt.addEventListener('paste', (e) => {
+            const items = e.clipboardData && e.clipboardData.items ? Array.from(e.clipboardData.items) : [];
+            const files = items.filter(it => it.type && it.type.startsWith('image/')).map(it => it.getAsFile()).filter(Boolean);
+            if (files.length === 0) return;
+            e.preventDefault();
+            attachImageFiles(files);
+        });
+
+        const inputBox = agentPrompt.closest('.agent-input-box') || agentPrompt;
+        inputBox.addEventListener('dragover', (e) => {
+            if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) {
+                e.preventDefault();
+                inputBox.style.outline = '1px dashed var(--accent-cyan)';
+            }
+        });
+        inputBox.addEventListener('dragleave', () => { inputBox.style.outline = ''; });
+        inputBox.addEventListener('drop', (e) => {
+            inputBox.style.outline = '';
+            const files = e.dataTransfer && e.dataTransfer.files ? Array.from(e.dataTransfer.files).filter(f => f.type && f.type.startsWith('image/')) : [];
+            if (files.length === 0) return;
+            e.preventDefault();
+            attachImageFiles(files);
+        });
+
+        const btnAttach = document.getElementById('btn-agent-attach');
+        const fileAttachInput = document.getElementById('agent-image-file');
+        if (btnAttach && fileAttachInput) {
+            btnAttach.addEventListener('click', () => fileAttachInput.click());
+            fileAttachInput.addEventListener('change', () => {
+                attachImageFiles(fileAttachInput.files);
+                fileAttachInput.value = '';
+            });
+        }
+
+        const btnPreview = document.getElementById('btn-ide-preview');
+        const previewModal = document.getElementById('ide-preview-modal');
+        const previewFrame = document.getElementById('ide-preview-frame');
+        const previewUrlEl = document.getElementById('ide-preview-url');
+        const previewExtLink = document.getElementById('btn-ide-preview-ext');
+        const btnPreviewReload = document.getElementById('btn-ide-preview-reload');
+        const btnPreviewStop = document.getElementById('btn-ide-preview-stop');
+        if (btnPreview && previewModal && previewFrame) {
+            let previewAbort = null;
+            const stopAndClosePreview = async () => {
+                if (previewAbort) {
+                    previewAbort.abort();
+                    previewAbort = null;
+                }
+                previewModal.style.display = 'none';
+                previewFrame.src = 'about:blank';
+                btnPreview.disabled = false;
+                btnPreview.textContent = '🌐 Preview';
+                try {
+                    await fetch('/api/ide/preview/stop', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: '{}'
+                    });
+                } catch (_) {}
+            };
+
+            btnPreview.addEventListener('click', async () => {
+                if (previewAbort) previewAbort.abort();
+                const controller = new AbortController();
+                previewAbort = controller;
+                const timer = setTimeout(() => controller.abort(), 8000);
+                btnPreview.disabled = true;
+                btnPreview.textContent = '⏳... (Échap)';
+                try {
+                    const res = await fetch('/api/ide/preview/start', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ root: state.currentRoot || '.' }),
+                        signal: controller.signal
+                    });
+                    const data = await res.json();
+                    if (!res.ok || data.status === 'error') {
+                        alert(data.error || 'Impossible de lancer la preview.');
+                    } else {
+                        if (previewUrlEl) previewUrlEl.textContent = `${data.url} (${data.cmd})`;
+                        if (previewExtLink) previewExtLink.href = data.url;
+                        previewFrame.src = data.url;
+                        previewModal.style.display = 'flex';
+                    }
+                } catch (err) {
+                    if (err.name === 'AbortError') {
+                        fetch('/api/ide/preview/stop', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: '{}'
+                        }).catch(() => {});
+                        alert('Preview annulée ou délai dépassé (8s).');
+                    } else {
+                        alert('Erreur preview : ' + err.message);
+                    }
+                } finally {
+                    clearTimeout(timer);
+                    if (previewAbort === controller) previewAbort = null;
+                    btnPreview.disabled = false;
+                    btnPreview.textContent = '🌐 Preview';
+                }
+            });
+            if (btnPreviewReload) {
+                btnPreviewReload.addEventListener('click', () => {
+                    if (previewFrame.src && previewFrame.src !== 'about:blank') previewFrame.src = previewFrame.src;
+                });
+            }
+            if (btnPreviewStop) {
+                btnPreviewStop.addEventListener('click', stopAndClosePreview);
+            }
+            window.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape' && (previewAbort || previewModal.style.display === 'flex')) {
+                    stopAndClosePreview();
+                }
+            });
         }
 
         agentPrompt.addEventListener('input', () => {
@@ -3197,11 +3605,20 @@ document.addEventListener('DOMContentLoaded', () => {
     let currentPendingApproval = null;
     let currentGovMode = 'normal';
     const btnLlmChoose = document.getElementById('btn-llm-choose');
+    const btnMode1Delegate = document.getElementById('btn-mode1-delegate');
     const llmChooseModal = document.getElementById('llm-choose-modal');
     const llmChooseArch = document.getElementById('llm-choose-arch');
     const llmChooseReal = document.getElementById('llm-choose-real');
     const btnLlmChooseCancel = document.getElementById('btn-llm-choose-cancel');
     const btnLlmChooseOk = document.getElementById('btn-llm-choose-ok');
+
+    if (btnMode1Delegate) {
+        btnMode1Delegate.addEventListener('click', () => {
+            if (!agentPrompt) return;
+            agentPrompt.value = "C'est bordé : appelle immédiatement `delegate_to_worker` avec un brief complet, les fichiers cibles et la commande de vérification pour lancer l'exécution autonome sur le Worker local.";
+            executeAgentPrompt();
+        });
+    }
 
     function getGovLlmPair() {
         try {
@@ -3210,6 +3627,35 @@ document.addEventListener('DOMContentLoaded', () => {
         } catch (e) {
             return null;
         }
+    }
+
+    async function hydrateGovLlmPair() {
+        const localPair = getGovLlmPair();
+        if (localPair && localPair.arch_model && localPair.real_model) {
+            if (!window.__govLlmPairSyncedToBackend) {
+                window.__govLlmPairSyncedToBackend = true;
+                fetch('/api/ide/kv_state', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ key: 'earnest_gov_llm_pair', value: JSON.stringify(localPair) })
+                }).catch(() => {});
+            }
+            return localPair;
+        }
+        try {
+            const res = await fetch('/api/ide/kv_state?key=earnest_gov_llm_pair');
+            if (res.ok) {
+                const data = await res.json();
+                if (data && typeof data.value === 'string' && data.value.trim()) {
+                    const parsed = JSON.parse(data.value);
+                    if (parsed && (parsed.arch_model || parsed.real_model)) {
+                        localStorage.setItem('earnest_gov_llm_pair', JSON.stringify(parsed));
+                        return parsed;
+                    }
+                }
+            }
+        } catch (_) {}
+        return localPair;
     }
 
     function saveGovLlmPair(pair) {
@@ -3232,17 +3678,41 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (btnLlmChoose && llmChooseModal) {
-        btnLlmChoose.addEventListener('click', () => {
+        const llmChooseExtAutonomy = document.getElementById('llm-choose-extended-autonomy');
+        const llmChooseMode1Bi = document.getElementById('llm-choose-mode1-bicephale');
+        const syncAutonomyCheckboxState = () => {
+            if (!llmChooseArch || !llmChooseReal) return;
+            const isBicephale = llmChooseArch.value && llmChooseReal.value && llmChooseArch.value !== llmChooseReal.value;
+            if (llmChooseExtAutonomy) {
+                llmChooseExtAutonomy.disabled = !isBicephale;
+                if (!isBicephale) llmChooseExtAutonomy.checked = false;
+            }
+            if (llmChooseMode1Bi) {
+                llmChooseMode1Bi.disabled = !isBicephale;
+                if (!isBicephale) llmChooseMode1Bi.checked = false;
+            }
+        };
+        if (llmChooseArch) llmChooseArch.addEventListener('change', syncAutonomyCheckboxState);
+        if (llmChooseReal) llmChooseReal.addEventListener('change', syncAutonomyCheckboxState);
+
+        btnLlmChoose.addEventListener('click', async () => {
             if (chatModelSel && llmChooseArch && llmChooseReal) {
                 const optsHtml = chatModelSel.innerHTML;
                 llmChooseArch.innerHTML = optsHtml;
                 llmChooseReal.innerHTML = optsHtml;
-                const pair = getGovLlmPair() || {};
+                const pair = (await hydrateGovLlmPair()) || {};
                 const cur = chatModelSel.value;
                 if (pair.arch_model) llmChooseArch.value = pair.arch_model;
                 else if (cur) llmChooseArch.value = cur;
                 if (pair.real_model) llmChooseReal.value = pair.real_model;
                 else if (cur) llmChooseReal.value = cur;
+                if (llmChooseExtAutonomy) {
+                    llmChooseExtAutonomy.checked = Boolean(pair.extended_autonomy);
+                }
+                if (llmChooseMode1Bi) {
+                    llmChooseMode1Bi.checked = Boolean(pair.mode1_bicephale);
+                }
+                syncAutonomyCheckboxState();
             }
             llmChooseModal.style.display = 'flex';
         });
@@ -3253,17 +3723,25 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         if (btnLlmChooseOk) {
             btnLlmChooseOk.addEventListener('click', async () => {
+                const archVal = llmChooseArch ? llmChooseArch.value : '';
+                const realVal = llmChooseReal ? llmChooseReal.value : '';
+                const isBicephale = Boolean(archVal && realVal && archVal !== realVal);
                 const pair = {
-                    arch_model: llmChooseArch ? llmChooseArch.value : '',
-                    real_model: llmChooseReal ? llmChooseReal.value : '',
+                    arch_model: archVal,
+                    real_model: realVal,
+                    extended_autonomy: isBicephale && Boolean(llmChooseExtAutonomy && llmChooseExtAutonomy.checked),
+                    mode1_bicephale: isBicephale && Boolean(llmChooseMode1Bi && llmChooseMode1Bi.checked),
                 };
                 saveGovLlmPair(pair);
                 updateLlmChooseTooltip();
                 llmChooseModal.style.display = 'none';
                 const target = currentGovMode === 'architecture'
                     ? pair.arch_model
-                    : (currentGovMode === 'constrained' ? pair.real_model : '');
+                    : (currentGovMode === 'constrained'
+                        ? pair.real_model
+                        : (pair.mode1_bicephale ? pair.arch_model : ''));
                 if (target) await applyActiveModel(target);
+                await refreshGovernanceStatus();
             });
         }
     }
@@ -3277,21 +3755,44 @@ document.addEventListener('DOMContentLoaded', () => {
             currentGovMode = mode;
 
             if (btnLlmChoose) {
-                btnLlmChoose.style.display = (mode === 'architecture' || mode === 'constrained') ? 'inline-block' : 'none';
+                btnLlmChoose.style.display = 'inline-block';
                 updateLlmChooseTooltip();
+            }
+            if (btnMode1Delegate) {
+                const showDelegate = mode === 'normal' && Boolean(data.mode1_bicephale) && data.mode1_phase !== 'executing';
+                btnMode1Delegate.style.display = showDelegate ? 'inline-block' : 'none';
             }
 
             if (mode === 'normal') {
-                govIndicator.style.background = '#94a3b8';
-                govModeText.textContent = window.t ? window.t('gov.mode_normal') : 'Mode 1: Normal';
-                govBadge.title = 'Mode normal : tous outils ouverts';
+                const pair = await hydrateGovLlmPair();
+                const mode1Bi = Boolean(data.mode1_bicephale || (pair && pair.mode1_bicephale && pair.arch_model && pair.real_model && pair.arch_model !== pair.real_model));
+                if (mode1Bi && pair && pair.arch_model && pair.real_model && pair.arch_model !== pair.real_model) {
+                    const isExec = data.mode1_phase === 'executing';
+                    govIndicator.style.background = isExec ? '#4ade80' : '#38bdf8';
+                    govModeText.textContent = isExec ? 'Mode 1: Autonome ⚡' : 'Mode 1: Bicéphale';
+                    govBadge.title = isExec
+                        ? 'Mode 1 Bicéphale Phase 2 : Exécution autonome supervisée sur Worker'
+                        : 'Mode 1 Bicéphale Phase 1 : Cadrage Vibe Coding avec Architecte';
+                    const target = isExec ? pair.real_model : pair.arch_model;
+                    if (!chatModelSel || chatModelSel.value !== target || window.__lastDualHeadMode !== `${mode}:${data.mode1_phase || 'framing'}`) {
+                        await applyActiveModel(target);
+                        window.__lastDualHeadMode = `${mode}:${data.mode1_phase || 'framing'}`;
+                    }
+                } else {
+                    govIndicator.style.background = '#94a3b8';
+                    govModeText.textContent = window.t ? window.t('gov.mode_normal') : 'Mode 1: Normal';
+                    govBadge.title = 'Mode normal : tous outils ouverts';
+                }
             } else if (mode === 'architecture') {
                 govIndicator.style.background = '#38bdf8';
                 govModeText.textContent = window.t ? window.t('gov.mode_archi') : 'Mode 3: Archi';
                 govBadge.title = 'Mode Architecture Spec-First : Zéro code, conception invariants';
-                const pair = getGovLlmPair();
-                if (pair && pair.arch_model && pair.real_model && pair.arch_model !== pair.real_model && chatModelSel && chatModelSel.value !== pair.arch_model) {
-                    await applyActiveModel(pair.arch_model);
+                const pair = await hydrateGovLlmPair();
+                if (pair && pair.arch_model && pair.real_model && pair.arch_model !== pair.real_model) {
+                    if (!chatModelSel || chatModelSel.value !== pair.arch_model || window.__lastDualHeadMode !== mode) {
+                        await applyActiveModel(pair.arch_model);
+                        window.__lastDualHeadMode = mode;
+                    }
                 }
             } else if (mode === 'constrained') {
                 const isVerified = data.integrity && data.integrity.status === 'verified';
@@ -3302,9 +3803,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 govBadge.title = isVerified
                     ? `Mode Contraint : ${data.contracts.count} contrat(s) scellé(s) SHA-256`
                     : 'Alerte : Sceau cryptographique non vérifié !';
-                const pair = getGovLlmPair();
-                if (pair && pair.arch_model && pair.real_model && pair.arch_model !== pair.real_model && chatModelSel && chatModelSel.value !== pair.real_model) {
-                    await applyActiveModel(pair.real_model);
+                const pair = await hydrateGovLlmPair();
+                if (pair && pair.arch_model && pair.real_model && pair.arch_model !== pair.real_model) {
+                    if (!chatModelSel || chatModelSel.value !== pair.real_model || window.__lastDualHeadMode !== mode) {
+                        await applyActiveModel(pair.real_model);
+                        window.__lastDualHeadMode = mode;
+                    }
                 }
             }
             updateGovernanceContractsBar(data, state.currentRoot);
@@ -3366,6 +3870,22 @@ document.addEventListener('DOMContentLoaded', () => {
                     <div><strong>Stratégie pour la reprise :</strong> ${escapeHtml(approvalData.next_attempt_strategy)}</div>
                 </div>
             `;
+        } else if (approvalData.type === 'mode1_delegate') {
+            govModalTitle.textContent = '🚀 DÉLÉGATION AUTONOME (MODE 1 BICÉPHALE)';
+            govModalBadge.textContent = 'Architecte → Worker';
+            govModalBadge.style.background = 'rgba(74, 222, 128, 0.2)';
+            govModalBadge.style.color = '#4ade80';
+            btnGovApprove.style.display = '';
+            btnGovApprove.textContent = `🚀 Lancer sur ${approvalData.worker_model || 'Worker'}`;
+
+            govModalBody.innerHTML = `
+                <div style="background: rgba(15, 23, 42, 0.6); padding: 0.75rem; border-radius: 4px; border-left: 3px solid #4ade80;">
+                    <div style="color: #4ade80; font-weight: 700; margin-bottom: 0.35rem;">Brief d'exécution validé :</div>
+                    <div class="markdown-body">${typeof marked !== 'undefined' ? marked.parse(approvalData.brief || '') : escapeHtml(approvalData.brief || '')}</div>
+                </div>
+                ${approvalData.target_files ? `<div style="font-size: 0.75rem;"><strong>Fichiers cibles :</strong> <code>${escapeHtml(approvalData.target_files)}</code></div>` : ''}
+                ${approvalData.verification_cmd ? `<div style="font-size: 0.75rem;"><strong>Vérification attendue :</strong> <code>${escapeHtml(approvalData.verification_cmd)}</code></div>` : ''}
+            `;
         } else if (approvalData.type === 'shell_guard_blocked') {
             const isDang = approvalData.kind === 'dangerous';
             const accent = isDang ? '#f87171' : '#fbbf24';
@@ -3396,8 +3916,19 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (btnGovReject) {
-        btnGovReject.addEventListener('click', () => {
+        btnGovReject.addEventListener('click', async () => {
             const pending = currentPendingApproval;
+            if (pending && pending.type === 'mode1_delegate') {
+                await fetch('/api/ide/governance/mode1_delegate_cancel', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ root: state.currentRoot || '.' })
+                }).catch(() => {});
+                govApprovalModal.classList.remove('open');
+                currentPendingApproval = null;
+                await refreshGovernanceStatus();
+                return;
+            }
             if (pending && pending.type === 'shell_guard_blocked') {
                 govApprovalModal.classList.remove('open');
                 currentPendingApproval = null;
@@ -3436,6 +3967,9 @@ document.addEventListener('DOMContentLoaded', () => {
                     });
                     const d = await res.json();
                     if (d.status === 'SEALED') {
+                        if (d.active_model) {
+                            await applyActiveModel(d.active_model);
+                        }
                         alert(`Architecture validée et scellée avec succès ! (Hash : ${d.sealed_hash.substring(0, 16)}...)\nLe projet est maintenant en Mode 2 Contraint.`);
                     } else {
                         alert(`Erreur scellement : ${d.error || JSON.stringify(d)}`);
@@ -3465,6 +3999,22 @@ document.addEventListener('DOMContentLoaded', () => {
                         })
                     });
                     alert(`Tentative #4 autorisée pour la sonde ${currentPendingApproval.failed_probe_id}. L'agent peut reprendre.`);
+                } else if (currentPendingApproval.type === 'mode1_delegate') {
+                    const res = await fetch('/api/ide/governance/mode1_delegate_approve', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            root,
+                            brief: currentPendingApproval.brief || '',
+                            target_files: currentPendingApproval.target_files || '',
+                            verification_cmd: currentPendingApproval.verification_cmd || ''
+                        })
+                    });
+                    const d = await res.json();
+                    if (d.active_model) {
+                        await applyActiveModel(d.active_model);
+                    }
+                    resumePrompt = `Exécute maintenant le brief validé de bout en bout et lance la vérification (${currentPendingApproval.verification_cmd || 'tests appropriés'}).`;
                 } else if (currentPendingApproval.type === 'shell_guard_blocked') {
                     const targetWs = currentPendingApproval.workspace || root;
                     const cmdToRetry = currentPendingApproval.full_command || '';
@@ -3526,14 +4076,18 @@ document.addEventListener('DOMContentLoaded', () => {
                 govModalBody.querySelectorAll('.btn-mode-switch').forEach(btn => {
                     btn.addEventListener('click', async () => {
                         const mode = btn.getAttribute('data-mode');
-                        await fetch('/api/ide/governance/set_mode', {
+                        const swRes = await fetch('/api/ide/governance/set_mode', {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ root, mode })
                         });
+                        const swData = await swRes.json().catch(() => ({}));
+                        if (swData.active_model) {
+                            await applyActiveModel(swData.active_model);
+                        }
                         govApprovalModal.classList.remove('open');
                         btnGovApprove.style.display = '';
-                        refreshGovernanceStatus();
+                        await refreshGovernanceStatus();
                     });
                 });
                 govApprovalModal.classList.add('open');
@@ -3546,6 +4100,50 @@ document.addEventListener('DOMContentLoaded', () => {
 
     startFileWatcher({ state, updateDiffModels, intervalMs: 4000 });
 
+    async function restoreRecentChatHistory() {
+        if (!chatStream || chatStream.children.length > 0) return;
+        const proj = state.currentRoot || 'earnest_ide_workspace';
+        try {
+            const res = await fetch(`/api/ide/runs/recent?project=${encodeURIComponent(proj)}&limit=4`);
+            if (!res.ok) return;
+            const data = await res.json();
+            const runs = Array.isArray(data.runs) ? data.runs : [];
+            if (runs.length === 0) return;
+
+            const sep = document.createElement('div');
+            sep.style.cssText = 'text-align:center; font-size:0.68rem; color:var(--text-muted); margin:4px 0 8px 0; opacity:0.75;';
+            sep.textContent = '🕘 Historique récent restauré';
+            chatStream.appendChild(sep);
+
+            for (const r of runs) {
+                const rawPrompt = (r.prompt || '').replace(/^\[Contexte récent[^\]]*\][\s\S]*?\[Nouvelle demande utilisateur\]\s*/i, '').trim();
+                if (rawPrompt) {
+                    const ub = document.createElement('div');
+                    ub.className = 'chat-bubble user';
+                    ub.style.cssText = 'background: rgba(99, 102, 241, 0.12); border: 1px solid rgba(56, 189, 248, 0.45); padding: 0.55rem 0.7rem; border-radius: 4px; font-size: 0.76rem; align-self: flex-end; max-width: 90%; opacity: 0.85;';
+                    ub.textContent = rawPrompt.slice(0, 600);
+                    chatStream.appendChild(ub);
+                }
+                if (r.final_answer) {
+                    const ab = document.createElement('div');
+                    ab.className = 'chat-bubble assistant';
+                    ab.style.cssText = 'background: rgba(30, 41, 59, 0.4); border: 1px solid var(--border-subtle); padding: 0.65rem; border-radius: 4px; font-size: 0.76rem; line-height: 1.45; opacity: 0.88;';
+                    const body = document.createElement('div');
+                    body.className = 'markdown-body';
+                    body.innerHTML = renderSafeMarkdown(r.final_answer);
+                    renderMermaidInContainer(body);
+                    ab.appendChild(body);
+                    const meta = document.createElement('div');
+                    meta.style.cssText = 'font-size:0.66rem; color:var(--text-muted); margin-top:4px;';
+                    meta.textContent = `Durée: ${r.duration_ms || 0}ms • Tokens: ${r.total_tokens || 0}`;
+                    ab.appendChild(meta);
+                    chatStream.appendChild(ab);
+                }
+            }
+            chatStream.scrollTop = chatStream.scrollHeight;
+        } catch (_) {}
+    }
+
     // Démarrage initial
     initMonaco(async () => {
         loadAllProjectFiles();
@@ -3554,6 +4152,7 @@ document.addEventListener('DOMContentLoaded', () => {
         refreshGovernanceStatus();
         const restored = await restoreSessionState();
         await loadTree();
+        restoreRecentChatHistory();
         if (!restored) {
             openFile('earnest-ide/README.md');
         }

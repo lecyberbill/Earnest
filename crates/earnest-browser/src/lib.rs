@@ -57,14 +57,14 @@ pub fn find_browser_binary() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
         let mut candidates = vec![
+            PathBuf::from(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+            PathBuf::from(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
             PathBuf::from(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
             PathBuf::from(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
         ];
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
             candidates.push(PathBuf::from(local).join(r"Google\Chrome\Application\chrome.exe"));
         }
-        candidates.push(PathBuf::from(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"));
-        candidates.push(PathBuf::from(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"));
         for c in candidates {
             if c.is_file() {
                 return Some(c);
@@ -297,6 +297,71 @@ pub fn browser_close() -> Result<(), String> {
     let mut guard = session_mutex().lock().map_err(|_| "Verrou navigateur corrompu".to_string())?;
     let _ = guard.take();
     Ok(())
+}
+
+/// Fait défiler la page courante (`down`, `up`, `top`, `bottom`) et renvoie le snapshot mis à jour.
+pub fn browser_scroll(direction: &str, pixels: i64) -> Result<Value, String> {
+    let mut guard = session_mutex().lock().map_err(|_| "Verrou navigateur corrompu".to_string())?;
+    let sess = guard
+        .as_mut()
+        .ok_or_else(|| "Aucune session ouverte : appelle d'abord `browser_open`.".to_string())?;
+    let px = pixels.clamp(50, 5000);
+    let js = match direction.trim().to_lowercase().as_str() {
+        "up" => format!("(() => {{ window.scrollBy(0, -{px}); return {{ scrollY: window.scrollY, scrollHeight: document.body.scrollHeight }}; }})()"),
+        "top" => "(() => { window.scrollTo(0, 0); return { scrollY: window.scrollY, scrollHeight: document.body.scrollHeight }; })()".to_string(),
+        "bottom" => "(() => { window.scrollTo(0, document.body.scrollHeight); return { scrollY: window.scrollY, scrollHeight: document.body.scrollHeight }; })()".to_string(),
+        _ => format!("(() => {{ window.scrollBy(0, {px}); return {{ scrollY: window.scrollY, scrollHeight: document.body.scrollHeight }}; }})()"),
+    };
+    let scroll_pos = sess.cdp.eval_json(&js)?;
+    std::thread::sleep(Duration::from_millis(250));
+    let snap = sess.cdp.eval_json(snapshot::SNAPSHOT_JS)?;
+    Ok(serde_json::json!({ "status": "ok", "scroll": scroll_pos, "snapshot": snap }))
+}
+
+/// Attend l'apparition d'un sélecteur CSS (ou une durée en ms) puis renvoie le snapshot.
+pub fn browser_wait(selector: Option<&str>, timeout_ms: u64) -> Result<Value, String> {
+    let mut guard = session_mutex().lock().map_err(|_| "Verrou navigateur corrompu".to_string())?;
+    let sess = guard
+        .as_mut()
+        .ok_or_else(|| "Aucune session ouverte : appelle d'abord `browser_open`.".to_string())?;
+    let ms = timeout_ms.clamp(100, 15_000);
+    let sel = selector.map(str::trim).filter(|s| !s.is_empty());
+    let mut found = sel.is_none();
+    if let Some(s) = sel {
+        let escaped = serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string());
+        let check_js = format!("document.querySelector({escaped}) !== null");
+        let deadline = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < deadline {
+            if let Ok(v) = sess.cdp.eval_json(&check_js) {
+                if v.as_bool() == Some(true) {
+                    found = true;
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        if !found {
+            return Err(format!("browser_wait: sélecteur '{}' introuvable après {} ms", s, ms));
+        }
+    } else {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+    let snap = sess.cdp.eval_json(snapshot::SNAPSHOT_JS)?;
+    Ok(serde_json::json!({ "status": "ok", "found": found, "snapshot": snap }))
+}
+
+/// Exécute une expression JavaScript dans l'onglet actif et retourne son résultat JSON.
+pub fn browser_eval(script: &str) -> Result<Value, String> {
+    let s = script.trim();
+    if s.is_empty() {
+        return Err("Paramètre 'script' requis.".to_string());
+    }
+    let mut guard = session_mutex().lock().map_err(|_| "Verrou navigateur corrompu".to_string())?;
+    let sess = guard
+        .as_mut()
+        .ok_or_else(|| "Aucune session ouverte : appelle d'abord `browser_open`.".to_string())?;
+    let result = sess.cdp.eval_json(s)?;
+    Ok(serde_json::json!({ "status": "ok", "result": result }))
 }
 
 /// Fallback headless ponctuel pour `web_fetch` sur les pages SPA rendues en JavaScript.

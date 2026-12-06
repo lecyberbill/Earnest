@@ -36,5 +36,10 @@ stream-cleaner = { path = "../../crates/stream-cleaner" }
 web-reader = { path = "../../crates/web-reader" }
 shell-guard = { path = "../../crates/shell-guard" }
 dotenv_shield = { path = "../../crates/dotenv-shield" }
+earnest-browser = { path = "../../crates/earnest-browser" }
+earnest-office = { path = "../../crates/earnest-office" }
+expr_eval = { path = "../../crates/expr-eval" }
+glob_ignore = { path = "../../crates/glob-ignore" }
+flate2 = "1.1"
 
 

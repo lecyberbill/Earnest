@@ -1397,16 +1397,28 @@
                                         <option value="high">High</option>
                                     </select>
                                     <button id="btn-llm-choose" class="icon-btn"
-                                        title="Choisir les modèles Architecture (Mode 3) et Réalisation (Mode 2)"
-                                        style="display: none; padding: 2px 8px; font-size: 0.7rem; border-radius: 4px; border: 1px solid rgba(56, 189, 248, 0.45); color: #38bdf8; background: rgba(56, 189, 248, 0.08); white-space: nowrap;">LLM Choose</button>
+                                        title="Choisir les modèles Architecture et Réalisation (Mode 3→2 & Mode 1 Bicéphale)"
+                                        style="padding: 2px 8px; font-size: 0.7rem; border-radius: 4px; border: 1px solid rgba(56, 189, 248, 0.45); color: #38bdf8; background: rgba(56, 189, 248, 0.08); white-space: nowrap;">LLM Choose</button>
+                                    <button id="btn-mode1-delegate" class="icon-btn"
+                                        data-i18n="gov.btn_delegate_worker"
+                                        title="Basculer du cadrage Architecte vers l'exécution autonome sur le Worker local"
+                                        style="display: none; padding: 2px 8px; font-size: 0.7rem; border-radius: 4px; border: 1px solid rgba(74, 222, 128, 0.5); color: #4ade80; background: rgba(74, 222, 128, 0.12); white-space: nowrap;">🚀 Déléguer</button>
                                 </div>
                                 <div style="display: flex; gap: 0.35rem; align-items: center;">
+                                    <input type="file" id="agent-image-file" accept="image/png,image/jpeg,image/gif,image/webp" multiple style="display: none;" />
+                                    <button id="btn-agent-attach" type="button" class="icon-btn"
+                                        style="padding: 0.28rem 0.5rem; font-size: 0.76rem; border-radius: 6px; border: 1px solid var(--border-subtle); color: #cbd5e1;" title="Joindre une image (ou Ctrl+V / glisser-déposer)">📎</button>
+                                    <button id="btn-ide-preview" type="button" class="icon-btn"
+                                        style="padding: 0.28rem 0.55rem; font-size: 0.72rem; border-radius: 6px; border: 1px solid rgba(56, 189, 248, 0.4); color: #38bdf8; background: rgba(56, 189, 248, 0.08);" title="Lancer et prévisualiser le serveur web du projet">🌐 Preview</button>
+                                    <button id="btn-agent-escalate-arch" class="icon-btn"
+                                        style="display: none; padding: 0.3rem 0.6rem; font-size: 0.72rem; border-radius: 6px; border: 1px solid rgba(56, 189, 248, 0.55); color: #38bdf8; background: rgba(56, 189, 248, 0.12);" title="Consulter l'Architecte immédiatement pendant ce run">🏛️ Architecte</button>
                                     <button id="btn-agent-stop" class="icon-btn"
                                         style="display: none; padding: 0.3rem 0.7rem; font-size: 0.76rem; border-radius: 6px; border: 1px solid #ef4444; color: #ef4444;" title="Stop current run">Stop</button>
                                     <button id="btn-agent-send" class="btn-primary"
                                         style="padding: 0.3rem 0.85rem; font-size: 0.76rem; border-radius: 6px;" data-i18n="btn.run">Run</button>
                                 </div>
                             </div>
+                            <div id="agent-image-preview" style="display: none; flex-wrap: wrap; gap: 6px; margin-bottom: 6px;"></div>
                             <textarea id="agent-prompt" rows="3" data-i18n-placeholder="chat.placeholder" placeholder="Development instruction..."
                                 style="width: 100%; box-sizing: border-box; background: transparent; border: none; color: #fff; font-size: 0.82rem; resize: vertical; outline: none; font-family: inherit; line-height: 1.4;"></textarea>
                         </div>
@@ -1575,26 +1587,59 @@
         style="display: none; position: fixed; inset: 0; z-index: 980; background: rgba(2, 6, 23, 0.72); align-items: center; justify-content: center;">
         <div style="width: 400px; max-width: 92vw; background: var(--surface-panel, #0f172a); border: 1px solid var(--accent-blue, #38bdf8); border-radius: 10px; box-shadow: 0 16px 40px rgba(0,0,0,0.6); overflow: hidden;">
             <div style="padding: 0.75rem 1rem; border-bottom: 1px solid var(--border-subtle); display: flex; justify-content: space-between; align-items: center;">
-                <span style="font-weight: 700; font-size: 0.85rem; color: #38bdf8;">LLM Choose — Gouvernance</span>
+                <span data-i18n="gov.llm_choose_title" style="font-weight: 700; font-size: 0.85rem; color: #38bdf8;">LLM Choose — Gouvernance</span>
                 <span style="font-size: 0.68rem; color: var(--text-muted);">Mode 3 → Mode 2</span>
             </div>
             <div style="padding: 1rem; display: flex; flex-direction: column; gap: 0.85rem; font-size: 0.78rem;">
                 <div>
-                    <label for="llm-choose-arch" style="display: block; color: #38bdf8; font-weight: 600; margin-bottom: 0.3rem;">Architecture (Mode 3)</label>
+                    <label for="llm-choose-arch" data-i18n="gov.llm_choose_arch" style="display: block; color: #38bdf8; font-weight: 600; margin-bottom: 0.3rem;">Architecture (Mode 3)</label>
                     <select id="llm-choose-arch" style="width: 100%; background: #0b0f19; border: 1px solid var(--border-subtle); color: #e2e8f0; font-size: 0.76rem; padding: 6px 8px; border-radius: 5px; font-family: var(--font-mono);"></select>
                 </div>
                 <div>
-                    <label for="llm-choose-real" style="display: block; color: #4ade80; font-weight: 600; margin-bottom: 0.3rem;">Réalisation (Mode 2)</label>
+                    <label for="llm-choose-real" data-i18n="gov.llm_choose_real" style="display: block; color: #4ade80; font-weight: 600; margin-bottom: 0.3rem;">Réalisation (Mode 2)</label>
                     <select id="llm-choose-real" style="width: 100%; background: #0b0f19; border: 1px solid var(--border-subtle); color: #e2e8f0; font-size: 0.76rem; padding: 6px 8px; border-radius: 5px; font-family: var(--font-mono);"></select>
                 </div>
+                <label id="llm-choose-autonomy-wrap" style="display: flex; align-items: flex-start; gap: 0.5rem; padding: 0.55rem 0.65rem; background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.28); border-radius: 6px; cursor: pointer;">
+                    <input type="checkbox" id="llm-choose-extended-autonomy" style="margin-top: 2px; accent-color: #38bdf8;" />
+                    <span style="display: flex; flex-direction: column; gap: 2px;">
+                        <span data-i18n="gov.extended_autonomy_label" style="font-weight: 600; color: #e2e8f0;">Autonomie étendue (bicéphale uniquement)</span>
+                        <span data-i18n="gov.extended_autonomy_desc" style="font-size: 0.68rem; color: var(--text-muted); line-height: 1.35;">L'Architecte peut approuver les ajustements techniques d'invariants (max 2/run). Toute dérive fonctionnelle reste soumise à votre validation (HITL).</span>
+                    </span>
+                </label>
+                <label id="llm-choose-mode1-wrap" style="display: flex; align-items: flex-start; gap: 0.5rem; padding: 0.55rem 0.65rem; background: rgba(74, 222, 128, 0.08); border: 1px solid rgba(74, 222, 128, 0.28); border-radius: 6px; cursor: pointer;">
+                    <input type="checkbox" id="llm-choose-mode1-bicephale" style="margin-top: 2px; accent-color: #4ade80;" />
+                    <span style="display: flex; flex-direction: column; gap: 2px;">
+                        <span data-i18n="gov.mode1_bicephale_label" style="font-weight: 600; color: #e2e8f0;">Mode 1 : Bicéphale Autonome (Vibe → Délégation)</span>
+                        <span data-i18n="gov.mode1_bicephale_desc" style="font-size: 0.68rem; color: var(--text-muted); line-height: 1.35;">Cadrage libre avec l'Architecte en Mode 1, puis délégation autonome sur le Worker local sous supervision Architecte (sans scellement SHA-256).</span>
+                    </span>
+                </label>
             </div>
             <div style="padding: 0.65rem 1rem; border-top: 1px solid var(--border-subtle); display: flex; justify-content: flex-end; gap: 0.5rem;">
-                <button id="btn-llm-choose-cancel" class="icon-btn" style="border: 1px solid var(--border-subtle); padding: 4px 12px; font-size: 0.75rem; border-radius: 5px;">Annuler</button>
+                <button id="btn-llm-choose-cancel" data-i18n="gov.btn_cancel" class="icon-btn" style="border: 1px solid var(--border-subtle); padding: 4px 12px; font-size: 0.75rem; border-radius: 5px;">Annuler</button>
                 <button id="btn-llm-choose-ok" class="btn-primary" style="padding: 4px 16px; font-size: 0.75rem; border-radius: 5px;">OK</button>
             </div>
         </div>
     </div>
 
+    <!-- Modal Aperçu Web Live -->
+    <div id="ide-preview-modal" style="display: none; position: fixed; inset: 0; background: rgba(2, 6, 23, 0.8); backdrop-filter: blur(4px); z-index: 950; align-items: center; justify-content: center;">
+        <div style="width: 88vw; height: 84vh; max-width: 1280px; background: #0f172a; border: 1px solid var(--accent-cyan); border-radius: 10px; display: flex; flex-direction: column; overflow: hidden; box-shadow: 0 20px 60px rgba(0,0,0,0.6);">
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.5rem 0.85rem; background: rgba(15, 23, 42, 0.95); border-bottom: 1px solid var(--border-subtle);">
+                <div style="display: flex; align-items: center; gap: 0.5rem; min-width: 0;">
+                    <span style="font-weight: 700; color: #38bdf8; font-size: 0.82rem;">🌐 Preview Live</span>
+                    <span id="ide-preview-url" style="font-family: var(--font-mono); font-size: 0.72rem; color: #94a3b8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"></span>
+                </div>
+                <div style="display: flex; align-items: center; gap: 0.4rem;">
+                    <button id="btn-ide-preview-reload" type="button" class="icon-btn" style="padding: 3px 8px; font-size: 0.72rem; border: 1px solid var(--border-subtle); border-radius: 5px;">🔄 Recharger</button>
+                    <a id="btn-ide-preview-ext" href="#" target="_blank" rel="noopener" style="padding: 3px 8px; font-size: 0.72rem; border: 1px solid var(--border-subtle); border-radius: 5px; color: #e2e8f0; text-decoration: none;">↗ Ouvrir</a>
+                    <button id="btn-ide-preview-stop" type="button" class="icon-btn" style="padding: 3px 10px; font-size: 0.72rem; border: 1px solid rgba(239, 68, 68, 0.5); color: #f87171; border-radius: 5px;">⏹️ Stop & Fermer</button>
+                </div>
+            </div>
+            <iframe id="ide-preview-frame" src="about:blank" style="flex: 1; width: 100%; border: none; background: #0b0f19;"></iframe>
+        </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
     <script src="js/i18n.js"></script>
     <script type="module" src="js/app.js"></script>
 </body>

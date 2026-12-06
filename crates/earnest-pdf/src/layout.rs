@@ -89,6 +89,7 @@ pub(crate) struct JpegInfo {
     pub width: u32,
     pub height: u32,
     pub components: u8,
+    pub filter: &'static str,
     pub data: Vec<u8>,
 }
 
@@ -641,6 +642,20 @@ fn extract_urls(text: &str) -> Vec<(usize, String)> {
 
 fn parse_jpeg_info(img: &PdfImage) -> Option<JpegInfo> {
     let data = &img.data;
+    if data.len() > 12 && &data[0..4] == b"ERGB" {
+        let width = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
+        let height = u32::from_be_bytes([data[8], data[9], data[10], data[11]]);
+        if width > 0 && height > 0 {
+            return Some(JpegInfo {
+                width,
+                height,
+                components: 3,
+                filter: "FlateDecode",
+                data: data[12..].to_vec(),
+            });
+        }
+        return None;
+    }
     if data.len() < 4 || data[0] != 0xFF || data[1] != 0xD8 {
         return None;
     }
@@ -680,6 +695,7 @@ fn parse_jpeg_info(img: &PdfImage) -> Option<JpegInfo> {
                     width,
                     height,
                     components,
+                    filter: "DCTDecode",
                     data: data.clone(),
                 });
             }

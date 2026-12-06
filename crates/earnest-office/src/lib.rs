@@ -6,9 +6,11 @@
 
 pub mod docx;
 pub mod pptx;
+pub mod reader;
 pub mod xlsx;
 pub mod xml;
 
-pub use docx::{DocxSection, DocxSpec, DocxTable, create_docx};
+pub use docx::{DocxImage, DocxSection, DocxSpec, DocxTable, create_docx};
 pub use pptx::{PptxSlide, PptxSpec, PptxTable, create_pptx};
+pub use reader::{read_docx, read_xlsx};
 pub use xlsx::{XlsxSheet, XlsxSpec, create_xlsx};

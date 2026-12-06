@@ -8,7 +8,55 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 static OLLAMA_THINK_CAPS: OnceLock<Mutex<HashMap<String, Value>>> = OnceLock::new();
+static OLLAMA_SAFE_NUM_CTX: OnceLock<Mutex<HashMap<(String, String), u64>>> = OnceLock::new();
 pub static CANCEL_LLM: AtomicBool = AtomicBool::new(false);
+
+fn cached_ollama_num_ctx(base_url: &str, model: &str) -> Option<u64> {
+    OLLAMA_SAFE_NUM_CTX
+        .get()
+        .and_then(|m| m.lock().ok())
+        .and_then(|map| map.get(&(base_url.to_string(), model.to_string())).copied())
+}
+
+fn store_ollama_num_ctx(base_url: &str, model: &str, num_ctx: u64) {
+    let lock = OLLAMA_SAFE_NUM_CTX.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut map) = lock.lock() {
+        map.insert((base_url.to_string(), model.to_string()), num_ctx);
+    }
+}
+
+fn is_ollama_oom_error(status: u16, body: &str) -> bool {
+    if status != 500 && status != 503 {
+        return false;
+    }
+    let low = body.to_ascii_lowercase();
+    [
+        "out of memory",
+        "failed to allocate",
+        "cudamalloc",
+        "hipmalloc",
+        "unable to allocate",
+        "insufficient memory",
+        "vram",
+        "memory fitting",
+        "llama-server process has terminated",
+        "llama-server startup failed",
+    ]
+    .iter()
+    .any(|needle| low.contains(needle))
+}
+
+fn next_smaller_num_ctx(cur: u64) -> Option<u64> {
+    if cur > 32768 {
+        Some(32768)
+    } else if cur > 16384 {
+        Some(16384)
+    } else if cur > 8192 {
+        Some(8192)
+    } else {
+        None
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
@@ -148,45 +196,62 @@ impl LLMClient {
     ) -> Result<ChatResponse, String> {
         let url = format!("{}/api/chat", self.base_url);
         let think_val = self.resolve_ollama_think(think_effort);
-        let num_ctx: u64 = std::env::var("EARNEST_OLLAMA_NUM_CTX")
+        let env_num_ctx: Option<u64> = std::env::var("EARNEST_OLLAMA_NUM_CTX")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
-            .filter(|&v| v >= 2048)
-            .unwrap_or(65536);
-        let num_predict: u64 = std::env::var("EARNEST_OLLAMA_NUM_PREDICT")
+            .filter(|&v| v >= 2048);
+        let mut num_ctx = env_num_ctx
+            .unwrap_or_else(|| cached_ollama_num_ctx(&self.base_url, &self.model).unwrap_or(65536));
+        let num_predict: i64 = std::env::var("EARNEST_OLLAMA_NUM_PREDICT")
             .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .filter(|&v| v >= 1024)
-            .unwrap_or(16384);
-        let mut body = serde_json::json!({
-            "model": self.model,
-            "messages": messages,
-            "stream": true,
-            "think": think_val,
-            "options": {
-                "num_predict": num_predict,
-                "num_ctx": num_ctx
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(-1);
+
+        let resp = loop {
+            let mut body = serde_json::json!({
+                "model": self.model,
+                "messages": messages,
+                "stream": true,
+                "think": think_val,
+                "options": {
+                    "num_predict": num_predict,
+                    "num_ctx": num_ctx
+                }
+            });
+
+            if think_val != serde_json::json!(false) {
+                body["preserve_thinking"] = serde_json::json!(true);
             }
-        });
-
-        if let Some(t) = tools {
-            if !t.is_empty() {
-                body["tools"] = serde_json::json!(t);
+            if let Some(t) = tools {
+                if !t.is_empty() {
+                    body["tools"] = serde_json::json!(t);
+                }
             }
-        }
 
-        let resp = self.client.post(&url)
-            .json(&body)
-            .send()
-            .map_err(|e| format!("Erreur réseau Ollama: {}", e))?;
+            let resp = self.client.post(&url)
+                .json(&body)
+                .send()
+                .map_err(|e| format!("Erreur réseau Ollama: {}", e))?;
 
-        if !resp.status().is_success() {
-            return Err(format!("Erreur Ollama statut {}", resp.status()));
-        }
+            if resp.status().is_success() {
+                break resp;
+            }
+            let status = resp.status();
+            let err_body = resp.text().unwrap_or_default();
+            if env_num_ctx.is_none() && is_ollama_oom_error(status.as_u16(), &err_body) {
+                if let Some(smaller) = next_smaller_num_ctx(num_ctx) {
+                    store_ollama_num_ctx(&self.base_url, &self.model, smaller);
+                    num_ctx = smaller;
+                    continue;
+                }
+            }
+            return Err(format!("Erreur Ollama statut {}", status));
+        };
 
         let reader = BufReader::new(resp);
         let mut cleaner = stream_cleaner::StreamCleaner::new();
         let mut content = String::new();
+        let mut thinking_buf = String::new();
         let mut tool_calls = Vec::new();
         let mut prompt_tokens = 0usize;
         let mut completion_tokens = 0usize;
@@ -209,12 +274,14 @@ impl LLMClient {
             if let Some(think_chunk) = msg["thinking"].as_str() {
                 if !think_chunk.is_empty() {
                     on_token("thinking", think_chunk);
+                    thinking_buf.push_str(think_chunk);
                 }
             }
             if let Some(chunk) = msg["content"].as_str() {
                 let out = cleaner.push(chunk);
                 if !out.thought.is_empty() {
                     on_token("thinking", &out.thought);
+                    thinking_buf.push_str(&out.thought);
                 }
                 if !out.visible.is_empty() {
                     on_token("content", &out.visible);
@@ -252,7 +319,7 @@ impl LLMClient {
             prompt_tokens,
             completion_tokens,
             total_tokens: prompt_tokens + completion_tokens,
-            reasoning_content: None,
+            reasoning_content: if thinking_buf.is_empty() { None } else { Some(thinking_buf) },
         })
     }
 
@@ -264,16 +331,44 @@ impl LLMClient {
         on_token: &mut dyn FnMut(&str, &str),
     ) -> Result<ChatResponse, String> {
         let url = format!("{}/v1/chat/completions", self.base_url);
+        let url_low = self.base_url.to_lowercase();
+        let model_low = self.model.to_lowercase();
+        let is_deepseek = url_low.contains("deepseek") || model_low.contains("deepseek");
+
+        let mut openai_messages: Vec<Value> = Vec::with_capacity(messages.len());
+        for m in messages {
+            if let Some(imgs) = &m.images {
+                if !imgs.is_empty() {
+                    let mut parts = vec![serde_json::json!({ "type": "text", "text": m.content })];
+                    for b64 in imgs {
+                        if is_deepseek {
+                            let key = self.api_key.as_deref().unwrap_or("");
+                            let file_id = upload_deepseek_file(&self.client, &self.base_url, key, b64)?;
+                            parts.push(serde_json::json!({
+                                "type": "file",
+                                "file": { "file_id": file_id }
+                            }));
+                        } else {
+                            parts.push(serde_json::json!({
+                                "type": "image_url",
+                                "image_url": { "url": format!("data:image/png;base64,{}", b64) }
+                            }));
+                        }
+                    }
+                    openai_messages.push(serde_json::json!({ "role": m.role, "content": parts }));
+                    continue;
+                }
+            }
+            openai_messages.push(serde_json::json!({ "role": m.role, "content": m.content }));
+        }
         let mut body = serde_json::json!({
             "model": self.model,
-            "messages": messages,
+            "messages": openai_messages,
             "temperature": 0.2,
             "stream": true,
             "stream_options": { "include_usage": true }
         });
 
-        let url_low = self.base_url.to_lowercase();
-        let model_low = self.model.to_lowercase();
         let normalized_effort = match think_effort {
             "low" | "medium" | "high" => Some(think_effort),
             "on" | "true" => Some("low"),
@@ -287,6 +382,12 @@ impl LLMClient {
                 body["thinking"] = serde_json::json!({ "type": "enabled" });
                 body.as_object_mut().map(|o| o.remove("temperature"));
             }
+            let ds_max_tokens: u64 = std::env::var("EARNEST_DEEPSEEK_MAX_TOKENS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|&v| v >= 1024)
+                .unwrap_or(65536);
+            body["max_tokens"] = serde_json::json!(ds_max_tokens);
         } else if let Some(eff) = normalized_effort {
             if model_low.starts_with("o1")
                 || model_low.starts_with("o3")
@@ -451,9 +552,121 @@ pub fn parse_tool_args_with_repair(name: &str, raw_args: &str, finish_reason: &s
     })
 }
 
+fn decode_base64_simple(input: &str) -> Result<Vec<u8>, String> {
+    let raw = input
+        .trim()
+        .split_once(";base64,")
+        .map(|(_, b64)| b64)
+        .unwrap_or(input.trim());
+    let mut out = Vec::with_capacity(raw.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in raw.bytes() {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        if b == b'=' {
+            break;
+        }
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return Err(format!("Caractère base64 invalide: {}", b as char)),
+        };
+        buf = (buf << 6) | (val as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    Ok(out)
+}
+
+fn build_deepseek_multipart_body(boundary: &str, bytes: &[u8]) -> Vec<u8> {
+    let mut body = Vec::with_capacity(bytes.len() + 384);
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"purpose\"\r\n\r\nuser_data\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"expires_after[anchor]\"\r\n\r\ncreated_at\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"expires_after[seconds]\"\r\n\r\n86400\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"screenshot.png\"\r\n\
+             Content-Type: image/png\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(bytes);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    body
+}
+
+fn upload_deepseek_file(
+    client: &Client,
+    base_url: &str,
+    api_key: &str,
+    b64: &str,
+) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    static FILE_CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+
+    let clean_base = base_url.trim_end_matches('/').trim_end_matches("/v1");
+    let mut hasher = Sha256::new();
+    hasher.update(clean_base.as_bytes());
+    hasher.update(b":");
+    hasher.update(b64.as_bytes());
+    let cache_key = format!("{:x}", hasher.finalize());
+
+    let cache = FILE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(id) = guard.get(&cache_key) {
+            return Ok(id.clone());
+        }
+    }
+
+    let bytes = decode_base64_simple(b64)?;
+    let boundary = format!("----EarnestBoundary{}", uuid::Uuid::new_v4().simple());
+    let body = build_deepseek_multipart_body(&boundary, &bytes);
+    let url = format!("{}/files", clean_base);
+
+    let mut req = client
+        .post(&url)
+        .header(
+            "Content-Type",
+            format!("multipart/form-data; boundary={}", boundary),
+        )
+        .body(body);
+    if !api_key.is_empty() {
+        req = req.header("Authorization", format!("Bearer {}", api_key));
+    }
+
+    let resp = req
+        .send()
+        .map_err(|e| format!("Erreur réseau DeepSeek /files: {}", e))?;
+    let status = resp.status();
+    let text = resp.text().unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!("Erreur DeepSeek /files statut {}: {}", status, text));
+    }
+    let json: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("Réponse DeepSeek /files JSON invalide: {}", e))?;
+    let file_id = json["id"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("DeepSeek /files sans id: {}", text))?
+        .to_string();
+
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(cache_key, file_id.clone());
+    }
+    Ok(file_id)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::parse_tool_args_with_repair;
+    use super::{build_deepseek_multipart_body, decode_base64_simple, parse_tool_args_with_repair};
 
     #[test]
     fn repairs_trailing_comma_and_fences_in_tool_args() {
@@ -476,6 +689,31 @@ mod tests {
         let raw = r#"{"target_file": "src/lib.rs", "patch": "fn main() {"#;
         let v = parse_tool_args_with_repair("write_code", raw, "length");
         assert!(v.get("__truncated_error").is_some());
+    }
+
+    #[test]
+    fn decodes_base64_with_optional_data_url_prefix() {
+        assert_eq!(decode_base64_simple("aGVsbG8=").unwrap(), b"hello");
+        assert_eq!(
+            decode_base64_simple("data:image/png;base64,aGVsbG8=").unwrap(),
+            b"hello"
+        );
+        assert!(decode_base64_simple("invalid!").is_err());
+    }
+
+    #[test]
+    fn builds_deepseek_multipart_with_purpose_before_file() {
+        let body = build_deepseek_multipart_body("B123", b"\x89PNG");
+        let s = String::from_utf8_lossy(&body);
+        let p_pos = s.find("name=\"purpose\"").unwrap();
+        let f_pos = s.find("name=\"file\"").unwrap();
+        assert!(p_pos < f_pos);
+        assert!(s.contains("user_data"));
+        assert!(s.contains("name=\"expires_after[anchor]\""));
+        assert!(s.contains("created_at"));
+        assert!(s.contains("name=\"expires_after[seconds]\""));
+        assert!(s.contains("86400"));
+        assert!(s.ends_with("--B123--\r\n"));
     }
 }
 

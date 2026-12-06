@@ -18,3 +18,12 @@
 ## Pistes d'évolution futures (optionnelles)
 - Décodeur PNG sans dépendance (ou intégration vectorielle directe SVG → opérateurs PDF `m`/`l`/`c`/`re`) dans `earnest-pdf`.
 - Embarquement de polices TrueType/CIDFont pour Unicode complet (caractères non-latins, emoji natifs) dans `earnest-pdf`.
+- **Micro-VM EARNEST Appliance (indépendante de l'OS hôte)** :
+  - Empaquetage des services headless (`earnest-ide-core`, `earnest-core`, `kb` BCPE, `wf-mcp`) dans une micro-distribution Linux dédiée (Debian Slim ou NixOS reproductible) avec `git`, `rust`, `node`, `python3` et `chromium` headless.
+  - Suppression de l'adhérence Windows (pipes/verrous/shell), snapshots VM instantanés avant exécution autonome, pare-feu sortant strict (whitelist Aurora + API LLM uniquement) et accès depuis l'hôte via navigateur ou client léger.
+  - Adaptations mineures requises : binding `--host 0.0.0.0` avec authentification Bearer, fallback `python3` sur Linux dans `/api/ide/preview/start`, et sélection Chromium headless dans `earnest-browser`.
+- **Earnest Hive — Mode Essaim / Ruche Multi-Nœuds (A2A)** :
+  - Communication entre plusieurs instances EARNEST nommées sur LAN / WireGuard / Tailscale (chacune avec son nom, son rôle et son LLM local/cloud).
+  - Annuaire & découverte (`GET /api/hive/card`), délégation de sous-tâches (`POST /api/hive/delegate`, suivi SSE `/api/hive/tasks/:id/stream`), messagerie asynchrone & tableau partagé (`hive_board`).
+  - Délégation sous contrats : possibilité d'embarquer des invariants SHA-256 dans une délégation inter-nœuds (validation en `shadow_worktree` avant retour de branche Git).
+  - Prérequis à cadrer : dépôt Git partagé pour branches par nœud (`hive/<noeud>/<task>`), garde-fou anti-boucle (`max_hops` + budget global tokens/temps) et authentification mutuelle par token.

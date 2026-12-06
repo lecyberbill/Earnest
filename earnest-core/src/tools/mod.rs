@@ -1,6 +1,7 @@
 pub mod terminal;
 pub mod artifacts;
 pub mod fs;
+pub mod docs_read;
 pub mod skills;
 pub mod web;
 pub mod email;
@@ -81,12 +82,29 @@ pub fn get_primitive_tools_schemas() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "web_search",
-                "description": "Recherche sur le web (DuckDuckGo) pour trouver des informations récentes, des cotations, des actualités ou des documentations en direct.",
+                "description": "Méta-recherche web parallèle sans API key (DuckDuckGo, Bing RSS, HackerNews Algolia, GitHub Repos, crates.io, Wikipedia) avec fusion RRF et déduplication.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "query": { "type": "string", "description": "Mots-clés de recherche" },
                         "max_results": { "type": "integer", "description": "Nombre max de résultats (défaut: 5)" }
+                    },
+                    "required": ["query"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "fact_check",
+                "description": "Recherche web 1-shot style GhostQuery : méta-recherche parallèle + deep-fetch Markdown des top URLs + synthèse RAG factuelle par le LLM local/actif. Idéal pour économiser des tours et des tokens.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string", "description": "Question ou mots-clés à vérifier" },
+                        "max_results": { "type": "integer", "description": "Nombre max de sources (défaut: 3)" },
+                        "deep_fetch": { "type": "boolean", "description": "Télécharger et extraire le contenu Markdown complet des top URLs (défaut: true)" },
+                        "synthesize": { "type": "boolean", "description": "Synthétiser une réponse factuelle via le LLM local (défaut: true)" }
                     },
                     "required": ["query"]
                 }
@@ -458,9 +476,14 @@ pub fn get_primitive_tools_schemas() -> Vec<Value> {
                         "subtitle": { "type": "string", "description": "Sous-titre optionnel" },
                         "author": { "type": "string", "description": "Auteur optionnel" },
                         "include_toc": { "type": "boolean", "description": "Si true, ajoute une table des matières automatique en début de document" },
+                        "images": {
+                            "type": "array",
+                            "description": "Images PNG/JPEG/SVG à embarquer (compatibles avec les .svg générés par create_svg) : [{ path, caption, max_width_pt }]",
+                            "items": { "type": "object" }
+                        },
                         "sections": {
                             "type": "array",
-                            "description": "Liste de sections : { heading, level (0|1|2|3), paragraphs: [...], bullets: [...], table: { headers: [...], rows: [[...]] } }",
+                            "description": "Liste de sections : { heading, level (0|1|2|3), paragraphs: [...], bullets: [...], table: { headers: [...], rows: [[...]] }, images: [{ path, caption }] }",
                             "items": { "type": "object" }
                         }
                     },
@@ -481,9 +504,14 @@ pub fn get_primitive_tools_schemas() -> Vec<Value> {
                         "subtitle": { "type": "string", "description": "Sous-titre optionnel" },
                         "author": { "type": "string", "description": "Auteur optionnel" },
                         "include_toc": { "type": "boolean", "description": "Si true, ajoute une table des matières automatique en début de document" },
+                        "images": {
+                            "type": "array",
+                            "description": "Images PNG/JPEG/SVG à embarquer en fin de document (compatibles avec create_svg) : [{ path, caption, max_width_inches }]",
+                            "items": { "type": "object" }
+                        },
                         "sections": {
                             "type": "array",
-                            "description": "Liste de sections : { heading, level (1|2), paragraphs: [...], bullets: [...], table: { headers: [...], rows: [[...]] } }",
+                            "description": "Liste de sections : { heading, level (1|2), paragraphs: [...], bullets: [...], table: { headers: [...], rows: [[...]] }, images: [{ path, caption, max_width_inches }] }",
                             "items": { "type": "object" }
                         }
                     },
@@ -635,6 +663,344 @@ pub fn get_primitive_tools_schemas() -> Vec<Value> {
                         "example": { "type": "string", "description": "Extrait de code minimal d'illustration (optionnel)" }
                     },
                     "required": ["product_id", "subject_key", "kind", "title", "correction"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "kb_get",
+                "description": "Lit une entrée complète de la base de connaissances (BCPE) par entry_id ou par product_id + subject_key avant d'appliquer sa correction.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "entry_id": { "type": "integer", "description": "Identifiant numérique de l'entrée (optionnel si product_id + subject_key fournis)" },
+                        "product_id": { "type": "string", "description": "Identifiant du produit (optionnel)" },
+                        "subject_key": { "type": "string", "description": "Clé slug du sujet (optionnel)" },
+                        "include_deps": { "type": "boolean", "description": "Inclure les dépendances liées (optionnel)" }
+                    }
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "kb_report_incident",
+                "description": "Signale un écart entre attendu et observé dans BCPE et récupère les entrées proches sans créer d'entrée.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "product_id": { "type": "string", "description": "Identifiant du produit" },
+                        "expected": { "type": "string", "description": "Comportement attendu" },
+                        "observed": { "type": "string", "description": "Comportement réellement observé" },
+                        "log_excerpt": { "type": "string", "description": "Extrait de log ou erreur (optionnel)" },
+                        "script_ref": { "type": "string", "description": "Référence du script/commande (optionnel)" }
+                    },
+                    "required": ["product_id", "expected", "observed"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "kb_record_outcome",
+                "description": "Enregistre le résultat réel d'utilisation d'une entrée BCPE ('ok' ou 'ko' avec note explicative).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "entry_id": { "type": "integer", "description": "Identifiant de l'entrée BCPE" },
+                        "outcome": { "type": "string", "enum": ["ok", "ko"], "description": "Résultat constaté: 'ok' ou 'ko'" },
+                        "note": { "type": "string", "description": "Note explicative (requise si outcome='ko')" }
+                    },
+                    "required": ["entry_id", "outcome"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "kb_confirm",
+                "description": "Confirme une entrée BCPE par une exécution réelle réussie (exit_code=0 + commande + extrait de sortie).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "entry_id": { "type": "integer", "description": "Identifiant de l'entrée BCPE" },
+                        "command": { "type": "string", "description": "Commande réellement exécutée" },
+                        "exit_code": { "type": "integer", "description": "Code de sortie observé (doit être 0)" },
+                        "output_excerpt": { "type": "string", "description": "Extrait de la sortie réelle" },
+                        "note": { "type": "string", "description": "Note optionnelle" }
+                    },
+                    "required": ["entry_id", "command", "exit_code", "output_excerpt"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "find_files",
+                "description": "Recherche des fichiers par motif glob (ex: '**/*.rs', 'src/*.ts') dans un répertoire en ignorant .git/target/node_modules.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Dossier racine (défaut: '.')" },
+                        "pattern": { "type": "string", "description": "Motif glob (ex: '**/*.rs', '*.md')" },
+                        "max_results": { "type": "integer", "description": "Nombre max de fichiers retournés (défaut: 100)" }
+                    },
+                    "required": ["pattern"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "delete_file",
+                "description": "Supprime un fichier unique du disque (refuse les dossiers et chemins système sensibles).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Chemin exact du fichier à supprimer" }
+                    },
+                    "required": ["path"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "move_file",
+                "description": "Déplace ou renomme un fichier/dossier (crée les dossiers parents de destination si besoin).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "from": { "type": "string", "description": "Chemin source" },
+                        "to": { "type": "string", "description": "Chemin destination" }
+                    },
+                    "required": ["from", "to"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "read_pdf",
+                "description": "Extrait le texte lisible d'un fichier PDF local (y compris flux FlateDecode).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Chemin du fichier .pdf" },
+                        "max_chars": { "type": "integer", "description": "Nombre max de caractères retournés (défaut: 12000)" }
+                    },
+                    "required": ["path"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "read_docx",
+                "description": "Extrait le texte structuré (paragraphes et tableaux) d'un document Word .docx.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Chemin du fichier .docx" },
+                        "max_chars": { "type": "integer", "description": "Nombre max de caractères retournés (défaut: 12000)" }
+                    },
+                    "required": ["path"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "read_xlsx",
+                "description": "Extrait les feuilles et cellules d'un classeur Excel .xlsx.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Chemin du fichier .xlsx" },
+                        "max_rows_per_sheet": { "type": "integer", "description": "Nombre max de lignes par feuille (défaut: 100)" }
+                    },
+                    "required": ["path"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "read_image",
+                "description": "Analyse une image locale (.png, .jpg, .webp, .gif) via le modèle vision pour en lire le texte ou décrire le contenu.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Chemin du fichier image" },
+                        "question": { "type": "string", "description": "Question ou consigne d'analyse (optionnel)" }
+                    },
+                    "required": ["path"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "update_plan",
+                "description": "Met à jour la checklist d'étapes visible en direct dans la console pendant le run.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "steps": {
+                            "type": "array",
+                            "description": "Liste complète et ordonnée des étapes",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "title": { "type": "string" },
+                                    "status": { "type": "string", "enum": ["pending", "in_progress", "done", "failed", "skipped"] }
+                                },
+                                "required": ["title", "status"]
+                            }
+                        },
+                        "note": { "type": "string", "description": "Note de progression optionnelle" }
+                    },
+                    "required": ["steps"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "ask_user",
+                "description": "Met le run en pause pour poser une question ou demander une rectification à l'utilisateur en cas de doute ou de choix critique.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "question": { "type": "string", "description": "Question claire et précise pour l'utilisateur" },
+                        "options": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Choix rapides proposés (optionnel, l'utilisateur peut aussi répondre librement)"
+                        },
+                        "context": { "type": "string", "description": "Contexte court expliquant pourquoi tu demandes (optionnel)" }
+                    },
+                    "required": ["question"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "spawn_subagent",
+                "description": "Délègue une sous-tâche autonome à un sous-agent isolé (ex: recherche codebase, revue, écriture ciblée) et récupère son rapport.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "task": { "type": "string", "description": "Description précise de la sous-tâche et du résultat attendu" },
+                        "role": { "type": "string", "description": "Rôle du sous-agent (ex: 'researcher', 'coder', 'reviewer')" },
+                        "context": { "type": "string", "description": "Contexte utile à transmettre au sous-agent (optionnel)" },
+                        "max_steps": { "type": "integer", "description": "Budget max d'étapes du sous-agent (défaut: 12, max: 25)" }
+                    },
+                    "required": ["task"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "eval_expr",
+                "description": "Évalue de manière déterministe et sécurisée une expression mathématique, logique ou sur chaînes/listes (ex: '(a + b) * 1.2', 'len(items) > 3').",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "expression": { "type": "string", "description": "Expression à évaluer" },
+                        "variables": { "type": "object", "description": "Variables nommées optionnelles (nombres, booléens, chaînes, listes)" }
+                    },
+                    "required": ["expression"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "browser_scroll",
+                "description": "Fait défiler la page web active dans le navigateur (down, up, top, bottom) et retourne le snapshot mis à jour.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "direction": { "type": "string", "enum": ["down", "up", "top", "bottom"], "description": "Direction du défilement (défaut: down)" },
+                        "pixels": { "type": "integer", "description": "Distance en pixels pour up/down (défaut: 600)" }
+                    }
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "browser_wait",
+                "description": "Attend l'apparition d'un sélecteur CSS ou un délai (ms) dans l'onglet actif puis retourne le snapshot.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "selector": { "type": "string", "description": "Sélecteur CSS à attendre (optionnel)" },
+                        "timeout_ms": { "type": "integer", "description": "Délai max en ms (défaut: 5000, max: 15000)" }
+                    }
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "browser_eval",
+                "description": "Exécute une expression JavaScript dans l'onglet actif du navigateur et retourne son résultat JSON.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "script": { "type": "string", "description": "Expression JavaScript à évaluer" }
+                    },
+                    "required": ["script"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "git_commit",
+                "description": "Indexe les fichiers modifiés (ou une liste précise) et crée un commit Git local avec message.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "message": { "type": "string", "description": "Message de commit" },
+                        "workdir": { "type": "string", "description": "Dossier du dépôt Git (défaut: '.')" },
+                        "files": { "type": "array", "items": { "type": "string" }, "description": "Fichiers spécifiques à indexer (défaut: fichiers suivis modifiés via git add -u)" }
+                    },
+                    "required": ["message"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "git_branch",
+                "description": "Liste, crée ou bascule sur une branche Git locale.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": { "type": "string", "enum": ["list", "create", "switch"], "description": "Action à effectuer (défaut: list)" },
+                        "name": { "type": "string", "description": "Nom de la branche (requis pour create/switch)" },
+                        "workdir": { "type": "string", "description": "Dossier du dépôt Git (défaut: '.')" }
+                    }
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "check_diagnostics",
+                "description": "Vérifie la compilation / les erreurs statiques d'un projet ou fichier (cargo check, tsc --noEmit, node --check, py_compile).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Dossier projet ou chemin de fichier (défaut: '.')" },
+                        "kind": { "type": "string", "enum": ["auto", "rust", "ts", "js", "python"], "description": "Type de vérification (défaut: auto)" }
+                    }
                 }
             }
         })

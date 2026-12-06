@@ -47,6 +47,7 @@ export class RunConsole extends HTMLElement {
                                 <option value="low">Effort : Low</option>
                                 <option value="medium">Effort : Medium</option>
                                 <option value="high">Effort : High</option>
+                                <option value="xhigh">Effort : XHigh</option>
                             </select>
                             <input type="text" id="output-dir-input" data-i18n-placeholder="run.output_dir_ph" data-i18n-title="run.output_dir_title" placeholder="Dossier cible (défaut : Documents\\Earnest)" title="Dossier de sortie optionnel pour les livrables (laisser vide pour Documents\\Earnest)" style="background: rgba(15, 23, 42, 0.9); border: 1px solid var(--border-subtle); color: var(--text-primary); border-radius: var(--radius-sm); height: 36px; padding: 0 0.75rem; font-family: var(--font-mono); font-size: 0.78rem; width: 240px; outline: none;" />
                         </div>
@@ -121,6 +122,30 @@ export class RunConsole extends HTMLElement {
                         </div>
                     </div>
 
+                    <!-- Bannière ask_user (question/rectification en cours de run) -->
+                    <div id="ask-user-banner" class="hitl-banner" style="display: none; border-color: var(--accent-cyan); background: rgba(14, 165, 233, 0.08);">
+                        <div style="display: flex; align-items: center; gap: 0.5rem; color: var(--accent-cyan); font-weight: 700; margin-bottom: 0.4rem; font-family: var(--font-mono); font-size: 0.85rem;">
+                            <span>💬 L'AGENT DEMANDE UNE PRÉCISION / RECTIFICATION</span>
+                        </div>
+                        <div id="ask-user-context" style="color: var(--text-muted); font-size: 0.76rem; margin-bottom: 0.35rem; display: none;"></div>
+                        <div id="ask-user-question" style="color: var(--text-primary); font-size: 0.86rem; font-weight: 600; margin-bottom: 0.55rem; white-space: pre-wrap;"></div>
+                        <div id="ask-user-options" style="display: flex; flex-wrap: wrap; gap: 0.4rem; margin-bottom: 0.55rem;"></div>
+                        <div style="display: flex; gap: 0.5rem; align-items: center;">
+                            <input id="ask-user-input" type="text" placeholder="Votre réponse ou instruction pour rectifier le run..." style="flex: 1; background: rgba(0,0,0,0.35); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); color: var(--text-primary); padding: 0.4rem 0.65rem; font-size: 0.82rem;" />
+                            <button id="btn-ask-send" class="btn-primary" style="font-size: 0.78rem; padding: 0.4rem 0.9rem; cursor: pointer;">Envoyer</button>
+                        </div>
+                    </div>
+
+                    <!-- Panneau Plan d'étapes en direct (update_plan) -->
+                    <div id="plan-panel" style="display: none; margin-bottom: 0.75rem; padding: 0.6rem 0.85rem; background: rgba(99, 102, 241, 0.07); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); font-size: 0.8rem;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.4rem; font-weight: 600; color: var(--text-primary);">
+                            <span>📋 Plan d'exécution</span>
+                            <span id="plan-progress" style="font-family: var(--font-mono); color: var(--accent-cyan); font-size: 0.75rem;"></span>
+                        </div>
+                        <div id="plan-steps-list" style="display: flex; flex-direction: column; gap: 0.25rem;"></div>
+                        <div id="plan-note" style="margin-top: 0.35rem; color: var(--text-muted); font-size: 0.74rem; display: none;"></div>
+                    </div>
+
                     <div class="terminal-box" id="terminal">
                         <div style="color: var(--text-muted); display: flex; align-items: center; gap: 0.5rem;">
                             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="opacity: 0.6;"><polyline points="9 18 15 12 9 6"></polyline></svg>
@@ -139,6 +164,47 @@ export class RunConsole extends HTMLElement {
         }
 
         const btn = this.querySelector('#btn-run');
+        const backendSel = this.querySelector('#backend-selector');
+        const effortSel = this.querySelector('#effort-selector');
+        const formatEffortLabel = (v) => {
+            const labels = { off: 'Off', on: 'On', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh', max: 'Max' };
+            return `Effort : ${labels[v] || v.toUpperCase()}`;
+        };
+        const refreshEffortOptions = async () => {
+            if (!effortSel) return;
+            const routing = backendSel ? backendSel.value : 'auto';
+            const prev = effortSel.value || localStorage.getItem('earnest_ops_effort') || 'off';
+            try {
+                const res = await fetch(`/api/models/effort?routing=${encodeURIComponent(routing)}`);
+                if (!res.ok) return;
+                const data = await res.json();
+                const levels = Array.isArray(data.levels) && data.levels.length > 0 ? data.levels : ['off', 'low', 'medium', 'high'];
+                effortSel.innerHTML = '';
+                for (const lvl of levels) {
+                    const opt = document.createElement('option');
+                    opt.value = lvl;
+                    opt.textContent = formatEffortLabel(lvl);
+                    effortSel.appendChild(opt);
+                }
+                if (levels.includes(prev)) {
+                    effortSel.value = prev;
+                } else {
+                    effortSel.value = levels.includes('off') ? 'off' : levels[0];
+                }
+                if (data.model) {
+                    effortSel.title = `Niveau de réflexion pour ${data.model} (${levels.join(', ')})`;
+                }
+            } catch (_) {}
+        };
+        if (effortSel) {
+            effortSel.addEventListener('change', () => {
+                localStorage.setItem('earnest_ops_effort', effortSel.value);
+            });
+        }
+        if (backendSel) {
+            backendSel.addEventListener('change', refreshEffortOptions);
+        }
+        refreshEffortOptions();
         this.notifyEmail = false;
         const mailBtn = this.querySelector('#btn-notify-email');
         if (mailBtn) {
@@ -172,6 +238,37 @@ export class RunConsole extends HTMLElement {
         this.currentAttachment = null;
         this.currentRunId = null;
         this.currentApprovalId = null;
+        this.currentQuestionId = null;
+
+        const askBanner = this.querySelector('#ask-user-banner');
+        const askInput = this.querySelector('#ask-user-input');
+        const btnAskSend = this.querySelector('#btn-ask-send');
+        const sendAskAnswer = async (ansText) => {
+            const answer = (ansText !== undefined ? ansText : (askInput ? askInput.value : '')).trim();
+            if (!answer || !this.currentQuestionId) return;
+            if (askBanner) askBanner.style.display = 'none';
+            if (askInput) askInput.value = '';
+            const qid = this.currentQuestionId;
+            this.currentQuestionId = null;
+            await fetch('/api/run/answer', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ question_id: qid, answer })
+            });
+            this.appendTrace('thought', `💬 Réponse envoyée à l'agent : "${answer}"`);
+        };
+        if (btnAskSend) {
+            btnAskSend.addEventListener('click', () => sendAskAnswer());
+        }
+        if (askInput) {
+            askInput.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    sendAskAnswer();
+                }
+            });
+        }
+        this._sendAskAnswer = sendAskAnswer;
 
         if (btnApprove) {
             btnApprove.addEventListener('click', async () => {
@@ -402,7 +499,7 @@ export class RunConsole extends HTMLElement {
             const decoder = new TextDecoder('utf-8');
             let buffer = '';
 
-            while (true) {
+            sseLoop: while (true) {
                 const { done, value } = await reader.read();
                 if (done) break;
 
@@ -449,20 +546,68 @@ export class RunConsole extends HTMLElement {
                             banner.style.display = 'block';
                         }
                         this.appendTrace('thought', `⏸️ Shell-Guard attend votre décision pour \`${data.command}\` (${data.workspace || '.'})`);
+                    } else if (eventType === 'ask_user') {
+                        this.currentQuestionId = data.question_id || '';
+                        const banner = this.querySelector('#ask-user-banner');
+                        const qEl = this.querySelector('#ask-user-question');
+                        const ctxEl = this.querySelector('#ask-user-context');
+                        const optsEl = this.querySelector('#ask-user-options');
+                        const inp = this.querySelector('#ask-user-input');
+                        if (banner && qEl) {
+                            qEl.textContent = data.question || '';
+                            if (ctxEl) {
+                                ctxEl.textContent = data.context || '';
+                                ctxEl.style.display = data.context ? 'block' : 'none';
+                            }
+                            if (optsEl) {
+                                optsEl.innerHTML = '';
+                                (data.options || []).forEach((opt) => {
+                                    const b = document.createElement('button');
+                                    b.className = 'btn-secondary';
+                                    b.style.cssText = 'font-size:0.75rem;padding:0.28rem 0.65rem;cursor:pointer;';
+                                    b.textContent = opt;
+                                    b.addEventListener('click', () => this._sendAskAnswer && this._sendAskAnswer(opt));
+                                    optsEl.appendChild(b);
+                                });
+                            }
+                            banner.style.display = 'block';
+                            if (inp) inp.focus();
+                        }
+                        this.appendTrace('thought', `💬 En attente de votre réponse : ${data.question || ''}`);
+                    } else if (eventType === 'plan_update') {
+                        this._lastPlan = data;
+                        this.renderPlanPanel(data);
                     } else if (eventType === 'trace') {
                         const t = data;
                         const prefix = t.tool_name ? `[${t.tool_name}]` : `[${t.step_type.toUpperCase()}]`;
                         this.appendTrace(t.step_type, `${prefix} ${t.payload}`, t.timestamp);
                         if (pixelStage) pixelStage.setAgentState(t.step_type, t.tool_name || '', t.active_backend || 'ollama');
                     } else if (eventType === 'completed') {
+                        if (this._lastPlan && Array.isArray(this._lastPlan.steps) && this._lastPlan.steps.length > 0) {
+                            const finalizedSteps = this._lastPlan.steps.map((s) =>
+                                (s.status === 'pending' || s.status === 'in_progress') ? { ...s, status: 'done' } : s
+                            );
+                            const doneCount = finalizedSteps.filter((s) => s.status === 'done').length;
+                            this.renderPlanPanel({
+                                ...this._lastPlan,
+                                steps: finalizedSteps,
+                                done_count: doneCount,
+                                total_count: finalizedSteps.length,
+                            });
+                            this._lastPlan = null;
+                        }
                         if (pixelStage) pixelStage.setAgentState('answer', '', data.backend || 'ollama');
                         if (data.usage) {
                             this.appendUsageBanner(data.usage, data.backend);
                         }
+                        reader.cancel().catch(() => {});
+                        break sseLoop;
                     } else if (eventType === 'error') {
                         this.appendTrace('error', `Erreur: ${data.error}`);
                         if (pixelStage) pixelStage.setAgentState('error');
                         if (mascot) mascot.setState('sleep');
+                        reader.cancel().catch(() => {});
+                        break sseLoop;
                     }
                 }
             }
@@ -473,15 +618,36 @@ export class RunConsole extends HTMLElement {
             this.appendTrace('error', `Erreur de communication : ${e.message}`);
             if (pixelStage) pixelStage.setAgentState('error');
         } finally {
+            this._lastPlan = null;
             this.currentRunId = null;
             btn.disabled = false;
             btn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg> Exécuter`;
             if (btnCancel) btnCancel.style.display = 'none';
             const banner = this.querySelector('#approval-banner');
             if (banner) banner.style.display = 'none';
+            const askBannerEl = this.querySelector('#ask-user-banner');
+            if (askBannerEl) askBannerEl.style.display = 'none';
             // Conserver le contenu terminal en mémoire session
             window.__earnest_terminal_html = terminal.innerHTML;
         }
+    }
+
+    renderPlanPanel(data) {
+        const panel = this.querySelector('#plan-panel');
+        const listEl = this.querySelector('#plan-steps-list');
+        const progEl = this.querySelector('#plan-progress');
+        const noteEl = this.querySelector('#plan-note');
+        if (!panel || !listEl) return;
+        const icons = { pending: '⏳', in_progress: '🔄', done: '✅', failed: '❌', skipped: '⏭️' };
+        listEl.innerHTML = (data.steps || []).map((s) =>
+            `<div style="display:flex;gap:0.45rem;align-items:center;"><span>${icons[s.status] || '⏳'}</span><span style="${s.status === 'done' ? 'text-decoration:line-through;opacity:0.7;' : ''}">${this.escapeHtml ? this.escapeHtml(s.title) : s.title}</span></div>`
+        ).join('');
+        if (progEl) progEl.textContent = `${data.done_count || 0}/${data.total_count || 0}`;
+        if (noteEl) {
+            noteEl.textContent = data.note || '';
+            noteEl.style.display = data.note ? 'block' : 'none';
+        }
+        panel.style.display = 'block';
     }
 
     appendUsageBanner(usage, backend) {

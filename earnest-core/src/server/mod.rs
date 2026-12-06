@@ -2,41 +2,11 @@ pub mod assets;
 
 use std::sync::{mpsc, Arc};
 use std::thread;
-use std::io::{Cursor, Read};
+use std::io::Cursor;
 use std::path::Path;
 use std::fs;
-use tiny_http::{Server, Response, Header, Method, StatusCode};
+use tiny_http::{Server, Response, Header, Method};
 use serde_json::Value;
-
-struct ChannelReader {
-    rx: mpsc::Receiver<Vec<u8>>,
-    buf: Vec<u8>,
-    pos: usize,
-}
-
-impl ChannelReader {
-    fn new(rx: mpsc::Receiver<Vec<u8>>) -> Self {
-        Self { rx, buf: Vec::new(), pos: 0 }
-    }
-}
-
-impl Read for ChannelReader {
-    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
-        while self.pos >= self.buf.len() {
-            match self.rx.recv() {
-                Ok(chunk) => {
-                    self.buf = chunk;
-                    self.pos = 0;
-                }
-                Err(_) => return Ok(0),
-            }
-        }
-        let n = (self.buf.len() - self.pos).min(out.len());
-        out[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
-        self.pos += n;
-        Ok(n)
-    }
-}
 
 use assets::Asset;
 use crate::db::connection::{get_connection, init_db, get_data_dir};
@@ -190,6 +160,83 @@ fn handle_request(mut req: tiny_http::Request) {
                 }
             }
             let resp = Response::from_string(serde_json::json!(list).to_string())
+                .with_header(json_header)
+                .with_header(cors_header);
+            req.respond(resp).ok();
+            return;
+        }
+
+        if path == "/api/models/effort" {
+            let routing = query.get("routing").map(|s| s.as_str()).unwrap_or("auto");
+            let conn = get_connection(None).unwrap();
+            let mut providers: Vec<(String, String, String)> = Vec::new(); // (provider_type, base_url, model)
+            if let Ok(mut stmt) = conn.prepare("SELECT provider_type, base_url, model FROM model_providers WHERE is_enabled = 1 ORDER BY priority ASC, created_at ASC") {
+                if let Ok(rows) = stmt.query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                }) {
+                    for r in rows.flatten() {
+                        providers.push(r);
+                    }
+                }
+            }
+
+            let chosen = match routing {
+                "ollama_forced" => providers.iter().find(|(pt, _, _)| pt.eq_ignore_ascii_case("ollama")),
+                "lmstudio" => providers.iter().find(|(pt, _, _)| pt.eq_ignore_ascii_case("lmstudio")),
+                "cloud" | "multiagent" => providers.iter().find(|(pt, _, _)| {
+                    !pt.eq_ignore_ascii_case("ollama") && !pt.eq_ignore_ascii_case("lmstudio")
+                }),
+                _ => providers.iter().find(|(pt, _, _)| pt.eq_ignore_ascii_case("ollama")).or(providers.first()),
+            }.or_else(|| providers.first());
+
+            let payload = if let Some((pt, base_url, model)) = chosen {
+                if pt.eq_ignore_ascii_case("ollama") {
+                    let (vals, default_eff) = crate::llm::client::inspect_ollama_think_caps(base_url, model);
+                    let mut levels = vec!["off".to_string()];
+                    if vals.is_empty() {
+                        levels.push("on".to_string());
+                    } else {
+                        for v in vals {
+                            if v != "off" && !levels.contains(&v) {
+                                levels.push(v);
+                            }
+                        }
+                    }
+                    serde_json::json!({
+                        "model": model,
+                        "provider_type": pt,
+                        "levels": levels,
+                        "default": default_eff.unwrap_or_else(|| "off".to_string())
+                    })
+                } else if base_url.to_lowercase().contains("deepseek") || model.to_lowercase().contains("deepseek") {
+                    serde_json::json!({
+                        "model": model,
+                        "provider_type": pt,
+                        "levels": ["off", "high"],
+                        "default": "off"
+                    })
+                } else {
+                    serde_json::json!({
+                        "model": model,
+                        "provider_type": pt,
+                        "levels": ["off", "low", "medium", "high"],
+                        "default": "off"
+                    })
+                }
+            } else {
+                serde_json::json!({
+                    "model": "",
+                    "provider_type": "",
+                    "levels": ["off", "low", "medium", "high"],
+                    "default": "off"
+                })
+            };
+
+            let resp = Response::from_string(payload.to_string())
                 .with_header(json_header)
                 .with_header(cors_header);
             req.respond(resp).ok();
@@ -1644,15 +1691,24 @@ fn handle_request(mut req: tiny_http::Request) {
                             "backend": backend_choice
                         })).into_bytes());
                         if notify_email || crate::tools::email::load_smtp_config(&conn).auto_notify {
-                            let subj = format!("Earnest — Run {} terminé", r.run_id);
-                            let mail_body = format!(
-                                "Prompt : {}\nStatut : Succès ({} ms, {} tokens)\n\n{}",
-                                prompt, r.duration_ms, r.total_tokens, r.answer
-                            );
-                            match crate::tools::email::send_smtp_email(&conn, None, &subj, &mail_body, &[]) {
-                                Ok(msg) => crate::engine::react::push_live_log("EMAIL", &format!("✅ {}", msg)),
-                                Err(e) => crate::engine::react::push_live_log("EMAIL", &format!("⚠️ Échec email fin de run : {}", e)),
-                            }
+                            let run_id_m = r.run_id.clone();
+                            let prompt_m = prompt.clone();
+                            let answer_m = r.answer.clone();
+                            let dur_m = r.duration_ms;
+                            let tok_m = r.total_tokens;
+                            thread::spawn(move || {
+                                if let Ok(mail_conn) = get_connection(None) {
+                                    let subj = format!("Earnest — Run {} terminé", run_id_m);
+                                    let mail_body = format!(
+                                        "Prompt : {}\nStatut : Succès ({} ms, {} tokens)\n\n{}",
+                                        prompt_m, dur_m, tok_m, answer_m
+                                    );
+                                    match crate::tools::email::send_smtp_email(&mail_conn, None, &subj, &mail_body, &[]) {
+                                        Ok(msg) => crate::engine::react::push_live_log("EMAIL", &format!("✅ {}", msg)),
+                                        Err(e) => crate::engine::react::push_live_log("EMAIL", &format!("⚠️ Échec email fin de run : {}", e)),
+                                    }
+                                }
+                            });
                         }
                     }
                     Err(e) => {
@@ -1663,17 +1719,17 @@ fn handle_request(mut req: tiny_http::Request) {
                 }
             });
 
-            let sse_header = Header::from_bytes(&b"Content-Type"[..], &b"text/event-stream; charset=utf-8"[..]).unwrap();
-            let cache_header = Header::from_bytes(&b"Cache-Control"[..], &b"no-cache"[..]).unwrap();
-            let reader = ChannelReader::new(rx);
-            let resp = Response::new(
-                StatusCode(200),
-                vec![sse_header, cache_header, cors_header],
-                reader,
-                None,
-                None,
-            );
-            req.respond(resp).ok();
+            let mut writer = req.into_writer();
+            let headers = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n";
+            if writer.write_all(headers).is_ok() {
+                let _ = writer.flush();
+                while let Ok(chunk) = rx.recv() {
+                    if writer.write_all(&chunk).is_err() {
+                        break;
+                    }
+                    let _ = writer.flush();
+                }
+            }
             return;
         }
 
@@ -1814,6 +1870,19 @@ fn handle_request(mut req: tiny_http::Request) {
                 "status": "ok",
                 "resolved": resolved,
                 "approved": approved
+            }).to_string())
+                .with_header(json_header)
+                .with_header(cors_header);
+            req.respond(resp).ok();
+            return;
+        }
+        if path == "/api/run/answer" {
+            let question_id = body["question_id"].as_str().unwrap_or("");
+            let answer = body["answer"].as_str().unwrap_or("");
+            let resolved = crate::tools::terminal::resolve_pending_question(question_id, answer);
+            let resp = Response::from_string(serde_json::json!({
+                "status": "ok",
+                "resolved": resolved
             }).to_string())
                 .with_header(json_header)
                 .with_header(cors_header);

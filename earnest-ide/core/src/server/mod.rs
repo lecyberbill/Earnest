@@ -24,6 +24,7 @@ pub fn start_http_server(host: &str, port: u16) {
     println!("🦀 Earnest IDE Server actif sur http://{}", addr);
 
     init_db(None).ok();
+    std::thread::spawn(ensure_bcpe_http_daemon);
 
     for req in server.incoming_requests() {
         thread::spawn(move || {
@@ -3207,6 +3208,54 @@ fn probe_model_capabilities(provider_type: &str, base_url: &str, model: &str) ->
     }
 
     (values, default_val, context_chars)
+}
+
+fn ensure_bcpe_http_daemon() {
+    let base = std::env::var("EARNEST_BCPE_HTTP_URL")
+        .unwrap_or_else(|_| "http://127.0.0.1:4190".to_string());
+    let host_port = base
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .split('/')
+        .next()
+        .unwrap_or("127.0.0.1:4190")
+        .to_string();
+
+    if let Ok(addr) = host_port.parse::<std::net::SocketAddr>() {
+        if std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(150)).is_ok() {
+            return;
+        }
+    }
+
+    let kb_db = resolve_kb_db_path();
+    let exe_name = if cfg!(target_os = "windows") { "kb.exe" } else { "kb" };
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join(exe_name));
+        }
+    }
+    if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+        candidates.push(PathBuf::from(local_app).join("Earnest").join("bin").join(exe_name));
+    }
+    if let Some(repo_bin) = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .map(|root| root.join("earnest-bcpe").join("target").join("release").join(exe_name))
+    {
+        candidates.push(repo_bin);
+    }
+
+    let bin = candidates.into_iter().find(|p| p.is_file()).unwrap_or_else(|| PathBuf::from(exe_name));
+    let mut cmd = crate::hidden_command(bin);
+    cmd.arg("--db")
+        .arg(&kb_db)
+        .arg("http-serve")
+        .arg("--addr")
+        .arg(&host_port)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let _ = cmd.spawn();
 }
 
 fn try_proxy_bcpe_http(

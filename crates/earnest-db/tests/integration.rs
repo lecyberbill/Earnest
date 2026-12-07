@@ -1,8 +1,8 @@
 //! Tests d'intégration C15 : 10 tests, API publique uniquement.
 #![forbid(unsafe_code)]
 
-use earnest_db::{obj, EarnestDb, Query, RecordId, Value};
-use std::sync::{Arc, RwLock};
+use earnest_db::{obj, DbError, EarnestDb, Query, RecordId, Value};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Répertoire temporaire unique par test (pas de tempfile en dépendance).
@@ -155,15 +155,14 @@ fn vector_search_returns_cosine_top_k() {
     assert!(hits[0].score >= hits[1].score);
 }
 
-/// 7. (C9) 8 lecteurs + 4 writers simultanés, aucune erreur.
+/// 7. (C9) 8 lecteurs + 4 writers simultanés sur Arc<EarnestDb> nu (sans RwLock externe).
 #[test]
 fn concurrent_readers_and_writers_never_error() {
     let tmp = TempDir::new("concurrent");
-    let db = Arc::new(RwLock::new(EarnestDb::open(&tmp.path).expect("open")));
+    let db = Arc::new(EarnestDb::open(&tmp.path).expect("open"));
     // Pré-remplissage de 4 documents.
     for i in 0..4u64 {
-        let guard = db.read().expect("read lock seed");
-        guard.insert(rid("entries", &format!("seed{i}")), obj(vec![("n", Value::Int(i as i64))])).expect("seed insert");
+        db.insert(rid("entries", &format!("seed{i}")), obj(vec![("n", Value::Int(i as i64))])).expect("seed insert");
     }
     let results = std::thread::scope(|scope| {
         let mut handles = Vec::new();
@@ -171,11 +170,10 @@ fn concurrent_readers_and_writers_never_error() {
             let db = Arc::clone(&db);
             handles.push(scope.spawn(move || {
                 for i in 0..50 {
-                    let guard = db.read().expect("read lock");
-                    assert!(guard.get(&rid("entries", &format!("seed{}", i % 4))).expect("get").is_some());
+                    assert!(db.get(&rid("entries", &format!("seed{}", i % 4))).expect("get").is_some());
                     // Les writers ajoutent en parallèle : le scan est >= 4 (non atomique).
-                    assert!(guard.scan_table("entries").expect("scan").len() >= 4);
-                    let _ = guard.search_fts("seed", 5);
+                    assert!(db.scan_table("entries").expect("scan").len() >= 4);
+                    let _ = db.search_fts("seed", 5);
                 }
                 reader
             }));
@@ -185,9 +183,8 @@ fn concurrent_readers_and_writers_never_error() {
             handles.push(scope.spawn(move || {
                 for i in 0..50 {
                     let id = rid("entries", &format!("w{writer}-{i}"));
-                    let guard = db.write().expect("write lock");
-                    guard.insert(id.clone(), obj(vec![("n", Value::Int(i as i64))])).expect("upsert");
-                    guard.relate(&id, "refs", &id, Value::Null).expect("relate");
+                    db.insert(id.clone(), obj(vec![("n", Value::Int(i as i64))])).expect("upsert");
+                    db.relate(&id, "refs", &id, Value::Null).expect("relate");
                 }
                 writer
             }));
@@ -195,8 +192,7 @@ fn concurrent_readers_and_writers_never_error() {
         handles.into_iter().map(|h| h.join().expect("thread panic")).collect::<Vec<_>>()
     });
     assert_eq!(results.len(), 12);
-    let guard = db.read().expect("final read");
-    assert_eq!(guard.scan_table("entries").expect("scan final").len(), 4 + 4 * 50);
+    assert_eq!(db.scan_table("entries").expect("scan final").len(), 4 + 4 * 50);
 }
 
 /// 8. (C10) compact() sans perte, puis réouverture.
@@ -248,4 +244,29 @@ fn dsl_executes_tables_scan_get_search_and_traverse() {
     earnest_db::server::exec(&db, "insert entries:e3").expect("insert arity 1");
     assert!(earnest_db::server::exec(&db, "bogus").is_err());
     assert!(earnest_db::server::exec(&db, "").is_err());
+}
+
+/// 11. Verrou OS exclusif : empêche deux handles / processus d'ouvrir le même WAL simultanément.
+#[test]
+fn open_locked_by_second_handle_returns_error() {
+    let tmp = TempDir::new("lock");
+    let db1 = EarnestDb::open(&tmp.path).expect("first open");
+    let err = EarnestDb::open(&tmp.path).expect_err("second open must fail with Locked");
+    assert!(matches!(err, DbError::Locked(_)), "expected Locked, got {err}");
+    drop(db1);
+    let _db2 = EarnestDb::open(&tmp.path).expect("reopen after drop");
+}
+
+/// 12. Compteur séquentiel persisté pour IDs entiers (ex. BCPE entry_id).
+#[test]
+fn next_id_is_monotonic_and_persists() {
+    let tmp = TempDir::new("seq");
+    {
+        let db = EarnestDb::open(&tmp.path).expect("open");
+        assert_eq!(db.next_id("entries").expect("id 1"), 1);
+        assert_eq!(db.next_id("entries").expect("id 2"), 2);
+        assert_eq!(db.next_id("incidents").expect("other table"), 1);
+    }
+    let db2 = EarnestDb::open(&tmp.path).expect("reopen");
+    assert_eq!(db2.next_id("entries").expect("id 3"), 3);
 }

@@ -22,6 +22,8 @@ pub enum DbError {
     Value(ValueError),
     /// Entrée I/O.
     Io(std::io::Error),
+    /// Base déjà ouverte en écriture par un autre handle / processus.
+    Locked(String),
     /// Identifiant ou commande invalide.
     Invalid(String),
 }
@@ -33,6 +35,7 @@ impl fmt::Display for DbError {
             Self::Graph(err) => write!(f, "graph error: {err}"),
             Self::Value(err) => write!(f, "value error: {err}"),
             Self::Io(err) => write!(f, "io error: {err}"),
+            Self::Locked(path) => write!(f, "database locked: {path}"),
             Self::Invalid(reason) => write!(f, "invalid input: {reason}"),
         }
     }
@@ -83,13 +86,24 @@ struct Inner {
 pub struct EarnestDb {
     inner: Arc<RwLock<Inner>>,
     path: PathBuf,
+    _lock_file: std::fs::File,
 }
 
 impl EarnestDb {
-    /// Ouvre (ou crée) la base dans `dir` et reconstruit les index.
+    /// Ouvre (ou crée) la base dans `dir` sous verrou OS exclusif et reconstruit les index.
     pub fn open(dir: impl AsRef<Path>) -> Result<Self, DbError> {
         let dir = dir.as_ref().to_path_buf();
         std::fs::create_dir_all(&dir)?;
+        let lock_path = dir.join("earnest.lock");
+        let lock_file = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)?;
+        lock_file
+            .try_lock()
+            .map_err(|e| DbError::Locked(format!("{} ({e})", lock_path.display())))?;
         let engine = Engine::open(dir.join("earnest.wal"))?;
         let db = Self {
             inner: Arc::new(RwLock::new(Inner {
@@ -98,9 +112,31 @@ impl EarnestDb {
                 vectors: VecIndex::default(),
             })),
             path: dir,
+            _lock_file: lock_file,
         };
         db.rebuild_indexes()?;
         Ok(db)
+    }
+
+    /// Incrémente et persiste atomiquement un compteur séquentiel (1, 2, 3...) pour `table`.
+    pub fn next_id(&self, table: &str) -> Result<u64, DbError> {
+        if !crate::value::valid_ident(table) {
+            return Err(DbError::Invalid(format!("bad table name: {table}")));
+        }
+        let key = format!("meta:seq:{table}");
+        let mut inner = self.write_engine();
+        let current = match inner.engine.get(key.as_bytes()) {
+            Some(bytes) => match Value::decode(bytes)? {
+                Value::Int(n) if n >= 0 => n as u64,
+                _ => 0,
+            },
+            None => 0,
+        };
+        let next = current + 1;
+        let mut tx = inner.engine.begin_tx();
+        tx.put(key.into_bytes(), Value::Int(next as i64).encode());
+        inner.engine.commit_tx(tx)?;
+        Ok(next)
     }
 
     fn rebuild_indexes(&self) -> Result<(), DbError> {

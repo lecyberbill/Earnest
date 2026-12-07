@@ -38,6 +38,14 @@ struct Cli {
 enum Command {
     #[command(about = "Lance le serveur MCP sur stdin/stdout")]
     Serve,
+    #[command(
+        name = "http-serve",
+        about = "Lance le serveur HTTP local + file MPSC sur earnest-db (mono-propriétaire)"
+    )]
+    HttpServe {
+        #[arg(long, default_value = "127.0.0.1:4190")]
+        addr: String,
+    },
     #[command(about = "Valide une ou plusieurs entrees (humain)")]
     Validate {
         #[arg(required = true, num_args = 1..)]
@@ -192,6 +200,13 @@ pub fn run() -> KbResult<()> {
             let conn = open_db(&db_path)?;
             let mut server = McpServer::new(conn, config);
             server.run_stdio()
+        }
+        Command::HttpServe { addr } => {
+            let bcpe_dir = db_path
+                .parent()
+                .map(|p| p.join("bcpe_db"))
+                .unwrap_or_else(|| PathBuf::from("bcpe_db"));
+            crate::server::run_http_server(&addr, &bcpe_dir, Some(&db_path))
         }
         Command::Validate { entry_ids, by } => {
             let mut conn = open_db(&db_path)?;

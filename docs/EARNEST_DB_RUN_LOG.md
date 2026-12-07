@@ -44,5 +44,26 @@
   - `src/search.rs`: trigram BM25 FTS + `f32` cosine vector index.
   - `src/db.rs`: thread-safe `EarnestDb` (`Arc<RwLock<Inner>>`, `TableHandle`, `compact()`).
   - `src/server.rs`: mini-DSL `execute()`.
-- **Integrated into Repository**: copied into [`crates/earnest-db`](../crates/earnest-db) (`kv-wal-engine = { path = "../kv-wal-engine" }`) — `cargo test` (`15/15`, `0.26s` integration) and `cargo clippy --all-targets -- -D warnings` (`0` warnings) verified in-tree.
-- **Next step**: wire `earnest-db` behind a `StorageBackend` trait for graph/vector memory or BCPE.
+- **Integrated into Repository**: copied into [`crates/earnest-db`](../crates/earnest-db) (`kv-wal-engine = { path = "../kv-wal-engine" }`) — `cargo test` (`17/17` after hardening, `0.27s` integration) and `cargo clippy --all-targets -- -D warnings` (`0` warnings) verified in-tree.
+
+---
+
+## 5. Hardening, Release Benchmark & BCPE Phase 1–2 Integration
+- **Hardening (`crates/earnest-db/src/db.rs` & `tests/integration.rs`)**:
+  - **OS Exclusive Lock (`earnest.lock` via `File::try_lock()`)**: prevents two processes from opening the same `earnest.wal` concurrently (`DbError::Locked`), automatically released by the OS on drop/crash.
+  - **Persistent Sequential Counter (`next_id(table)`)**: atomic transactional `meta:seq:<table>` counter for monotonic integer IDs (`entry_id`).
+  - **Naked `Arc<EarnestDb>` Concurrency**: `concurrent_readers_and_writers_never_error` now exercises `Arc<EarnestDb>` directly without an outer `RwLock`.
+- **`--release` Benchmark (`crates/earnest-db/examples/bench_db.rs`, `2,000` docs)**:
+  - **Fill** (`2,000` inserts + WAL + FTS + Vec): `1,691.34 ms` (**`1,182 ops/s`**)
+  - **Relate** (`200` graph edges): `89.64 ms` (**`2,231 ops/s`**)
+  - **Point Get** (`1,000` reads): `1.25 ms` (**`797,321 ops/s`**)
+  - **Query Where** (`20` filtered scans): `67.62 ms` (**`296 q/s`**, `400` hits)
+  - **Graph BFS** (`depth=5`, `200` traversals): `1.61 ms` (**`124,077 q/s`**, `1,000` nodes)
+  - **FTS BM25** (`200` queries): `2,337.05 ms` (**`86 q/s`**, `2,000` hits)
+  - **Vec Cosine** (`200` queries): `63.97 ms` (**`3,127 q/s`**, `1,000` hits)
+  - **Compact**: **`24.00 ms`**
+  - **Drain** (`2,000` deletes + WAL + index cleanup): `1,684.47 ms` (**`1,187 ops/s`**, `remaining=0`)
+- **BCPE Single-Owner Bridge (`earnest-bcpe` + `earnest-ide`)**:
+  - `earnest-bcpe/src/db/earnest_store.rs`: `BcpeEarnestStore` with SQLite `kb.db` → `earnest-db` importer (`products`, `entries`, `entry_deps`, `incidents`), graph BFS, and FTS BM25.
+  - `earnest-bcpe/src/server.rs` (`kb http-serve`): single-owner HTTP server + FIFO `mpsc` queue (`KbQueue`) serializing multi-client writes (`queue_serializes_concurrent_http_clients_without_errors`, `6/6` `earnest-bcpe` unit tests OK).
+  - `earnest-ide/core/src/server/mod.rs`: `try_proxy_bcpe_http` routes `/api/ide/kb/*` through `earnest-bcpe` (`EARNEST_BCPE_HTTP_URL` / `http://127.0.0.1:4190`) with transparent SQLite fallback (`29/29` `earnest-ide-core` unit tests OK).

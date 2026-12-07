@@ -24,6 +24,7 @@ chrono = { version = "0.4", features = ["clock"] }
 schemars = "0.8"
 log-sanitizer = { path = "../crates/log-sanitizer" }
 symbol-index = { path = "../crates/symbol-index" }
+earnest-db = { path = "../crates/earnest-db" }
 
 [dev-dependencies]
 tempfile = "3"

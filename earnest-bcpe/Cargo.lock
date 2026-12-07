@@ -197,6 +197,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "clap",
+ "earnest-db",
  "log-sanitizer",
  "regex",
  "rusqlite",
@@ -206,6 +207,13 @@ dependencies = [
  "symbol-index",
  "tempfile",
  "yaml_serde",
+]
+
+[[package]]
+name = "earnest-db"
+version = "0.1.0"
+dependencies = [
+ "kv-wal-engine",
 ]
 
 [[package]]
@@ -369,6 +377,10 @@ dependencies = [
  "futures-util",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "kv-wal-engine"
+version = "0.1.0"
 
 [[package]]
 name = "libc"

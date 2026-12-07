@@ -1065,6 +1065,14 @@ fn handle_request(mut req: tiny_http::Request) {
 
         // --- BASE DE CONNAISSANCES D'EXPÉRIENCE (BCPE) : PRODUITS ---
         if path == "/api/ide/kb/products" {
+            if let Some((st, body)) = try_proxy_bcpe_http("GET", "/products", None) {
+                let resp = Response::from_string(body)
+                    .with_status_code(st)
+                    .with_header(json_header)
+                    .with_header(cors_header);
+                req.respond(resp).ok();
+                return;
+            }
             let kb_path = resolve_kb_db_path();
 
             let mut products = Vec::new();
@@ -1096,6 +1104,19 @@ fn handle_request(mut req: tiny_http::Request) {
 
         // --- BASE DE CONNAISSANCES D'EXPÉRIENCE (BCPE) : LISTE & RECHERCHE ---
         if path == "/api/ide/kb/entries" {
+            let q_raw = query.get("q").map(|s| s.as_str()).unwrap_or("");
+            let p_raw = query.get("product").map(|s| s.as_str()).unwrap_or("");
+            if !q_raw.is_empty() || !p_raw.is_empty() || try_proxy_bcpe_http("GET", "/health", None).is_some() {
+                let target = format!("/entries?product={}&q={}", p_raw, q_raw);
+                if let Some((st, body)) = try_proxy_bcpe_http("GET", &target, None) {
+                    let resp = Response::from_string(body)
+                        .with_status_code(st)
+                        .with_header(json_header)
+                        .with_header(cors_header);
+                    req.respond(resp).ok();
+                    return;
+                }
+            }
             let q_filter = query.get("q").map(|s| s.to_lowercase()).unwrap_or_default();
             let kind_filter = query.get("kind").map(|s| s.as_str()).unwrap_or("");
             let status_filter = query.get("status").map(|s| s.as_str()).unwrap_or("");
@@ -2610,6 +2631,14 @@ Garde l'indentation appropriée.";
 
         // --- BASE DE CONNAISSANCES D'EXPÉRIENCE (BCPE) : ANNOTATION & VALIDATION ---
         if path == "/api/ide/kb/annotate" {
+            if let Some((st, body)) = try_proxy_bcpe_http("POST", "/entries/annotate", Some(&payload)) {
+                let resp = Response::from_string(body)
+                    .with_status_code(st)
+                    .with_header(json_header)
+                    .with_header(cors_header);
+                req.respond(resp).ok();
+                return;
+            }
             let entry_id = payload["entry_id"].as_i64().unwrap_or(0);
             let new_status = payload["status"].as_str().unwrap_or("valide");
             let annotator = payload["annotator"].as_str().unwrap_or("developer");
@@ -2661,6 +2690,14 @@ Garde l'indentation appropriée.";
 
         // --- BASE DE CONNAISSANCES D'EXPÉRIENCE (BCPE) : CRÉATION / MISE À JOUR PRODUIT ---
         if path == "/api/ide/kb/products" {
+            if let Some((st, body)) = try_proxy_bcpe_http("POST", "/products/create", Some(&payload)) {
+                let resp = Response::from_string(body)
+                    .with_status_code(st)
+                    .with_header(json_header)
+                    .with_header(cors_header);
+                req.respond(resp).ok();
+                return;
+            }
             let raw_id = payload["product_id"].as_str().unwrap_or("").trim().to_lowercase();
             let product_id: String = raw_id
                 .chars()
@@ -2714,6 +2751,14 @@ Garde l'indentation appropriée.";
 
         // --- BASE DE CONNAISSANCES D'EXPÉRIENCE (BCPE) : MISE À JOUR D'UNE ENTRÉE ---
         if path == "/api/ide/kb/update" {
+            if let Some((st, body)) = try_proxy_bcpe_http("POST", "/entries/update", Some(&payload)) {
+                let resp = Response::from_string(body)
+                    .with_status_code(st)
+                    .with_header(json_header)
+                    .with_header(cors_header);
+                req.respond(resp).ok();
+                return;
+            }
             let entry_id = payload["entry_id"].as_i64().unwrap_or(0);
             let product_id = payload["product_id"].as_str().unwrap_or("earnest").trim();
             let kind = payload["kind"].as_str().unwrap_or("regle");
@@ -2773,6 +2818,14 @@ Garde l'indentation appropriée.";
 
         // --- BASE DE CONNAISSANCES D'EXPÉRIENCE (BCPE) : SUPPRESSION D'UNE ENTRÉE ---
         if path == "/api/ide/kb/delete" {
+            if let Some((st, body)) = try_proxy_bcpe_http("POST", "/entries/delete", Some(&payload)) {
+                let resp = Response::from_string(body)
+                    .with_status_code(st)
+                    .with_header(json_header)
+                    .with_header(cors_header);
+                req.respond(resp).ok();
+                return;
+            }
             let entry_id = payload["entry_id"].as_i64().unwrap_or(0);
             if entry_id <= 0 {
                 let resp = Response::from_string(serde_json::json!({"status": "error", "error": "entry_id invalide"}).to_string())
@@ -2947,6 +3000,14 @@ Garde l'indentation appropriée.";
         }
 
         if path == "/api/ide/kb/create" {
+            if let Some((st, body)) = try_proxy_bcpe_http("POST", "/entries/create", Some(&payload)) {
+                let resp = Response::from_string(body)
+                    .with_status_code(st)
+                    .with_header(json_header)
+                    .with_header(cors_header);
+                req.respond(resp).ok();
+                return;
+            }
             let product_id = payload["product_id"].as_str().unwrap_or("earnest");
             let kind = payload["kind"].as_str().unwrap_or("regle");
             let title = payload["title"].as_str().unwrap_or("").trim();
@@ -3146,6 +3207,30 @@ fn probe_model_capabilities(provider_type: &str, base_url: &str, model: &str) ->
     }
 
     (values, default_val, context_chars)
+}
+
+fn try_proxy_bcpe_http(
+    method: &str,
+    path_and_query: &str,
+    body: Option<&serde_json::Value>,
+) -> Option<(u16, String)> {
+    let base = std::env::var("EARNEST_BCPE_HTTP_URL")
+        .unwrap_or_else(|_| "http://127.0.0.1:4190".to_string());
+    let url = format!("{}{}", base.trim_end_matches('/'), path_and_query);
+    let client = reqwest::blocking::Client::builder()
+        .connect_timeout(std::time::Duration::from_millis(250))
+        .timeout(std::time::Duration::from_secs(3))
+        .build()
+        .ok()?;
+    let req = if method.eq_ignore_ascii_case("POST") {
+        client.post(&url).json(body.unwrap_or(&serde_json::json!({})))
+    } else {
+        client.get(&url)
+    };
+    let resp = req.send().ok()?;
+    let status = resp.status().as_u16();
+    let text = resp.text().ok()?;
+    Some((status, text))
 }
 
 fn resolve_kb_db_path() -> PathBuf {

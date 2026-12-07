@@ -3250,11 +3250,21 @@ document.addEventListener('DOMContentLoaded', () => {
     const btnProjectManager = document.getElementById('btn-project-manager');
     const projectModal = document.getElementById('project-modal');
     const projectList = document.getElementById('project-list');
+    const projectInspector = document.getElementById('project-inspector');
+    const projCountBadge = document.getElementById('proj-count-badge');
+    const projSearchInput = document.getElementById('proj-search-input');
+    const projStackFilter = document.getElementById('proj-stack-filter');
     const btnToggleNewProject = document.getElementById('btn-toggle-new-project');
     const newProjectForm = document.getElementById('new-project-form');
     const projNameInput = document.getElementById('proj-name-input');
     const projRootInput = document.getElementById('proj-root-input');
+    const projDescInput = document.getElementById('proj-desc-input');
+    const projTemplateSelect = document.getElementById('proj-template-select');
+    const projGitInit = document.getElementById('proj-git-init');
     const btnBrowseProjRoot = document.getElementById('btn-browse-proj-root');
+    let selectedInspectProjectId = null;
+    if (projSearchInput) projSearchInput.addEventListener('input', () => renderProjectsModal());
+    if (projStackFilter) projStackFilter.addEventListener('change', () => renderProjectsModal());
     if (btnBrowseProjRoot && projRootInput) {
         btnBrowseProjRoot.addEventListener('click', async () => {
             btnBrowseProjRoot.disabled = true;
@@ -3336,91 +3346,210 @@ document.addEventListener('DOMContentLoaded', () => {
         } catch (e) { }
     }
 
+    function stackBadgeHtml(stack) {
+        const map = {
+            'Rust': ['🦀 Rust', 'rgba(249,115,22,0.16)', '#fb923c'],
+            'Node.js': ['🟩 Node.js', 'rgba(34,197,94,0.16)', '#4ade80'],
+            'Python': ['🐍 Python', 'rgba(59,130,246,0.16)', '#60a5fa'],
+            'Go': ['🐹 Go', 'rgba(6,182,212,0.16)', '#22d3ee'],
+            'Web': ['🌐 Web', 'rgba(168,85,247,0.16)', '#c084fc'],
+            'Missing': ['⚠️ Absent', 'rgba(244,63,94,0.18)', '#fb7185']
+        };
+        const [lbl, bg, fg] = map[stack] || ['📁 Projet', 'rgba(148,163,184,0.15)', '#94a3b8'];
+        return `<span style="font-size:0.64rem;padding:1px 6px;border-radius:4px;background:${bg};color:${fg};font-weight:600;">${lbl}</span>`;
+    }
+
+    function renderProjectInspector(p) {
+        if (!projectInspector) return;
+        if (!p) {
+            projectInspector.innerHTML = '<div style="color:var(--text-muted);font-size:0.75rem;">Sélectionne un projet à gauche pour inspecter son état, ses runs et ses actions rapides.</div>';
+            return;
+        }
+        const m = p.meta || {};
+        const isCurrent = p.id === state.currentProjectId;
+        const govLabel = m.gov_mode === 'architecture' ? 'M3 Archi' : (m.gov_mode === 'constrained' ? 'M2 Contraint' : 'M1 Normal');
+        const tokStr = Number(m.total_tokens || 0).toLocaleString();
+        projectInspector.innerHTML = `
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+                <div style="flex:1;">
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                        ${stackBadgeHtml(m.stack)}
+                        <span style="font-size:0.66rem;padding:1px 6px;border-radius:4px;background:rgba(56,189,248,0.14);color:#38bdf8;">${escapeHtml(govLabel)}</span>
+                        ${m.git_branch ? `<span style="font-size:0.66rem;padding:1px 6px;border-radius:4px;background:rgba(255,255,255,0.07);color:#cbd5e1;">🌿 ${escapeHtml(m.git_branch)}</span>` : ''}
+                        ${isCurrent ? '<span style="font-size:0.66rem;color:#4ade80;font-weight:700;">● ACTIF</span>' : ''}
+                    </div>
+                </div>
+                <button id="insp-btn-pin" class="icon-btn" title="Épingler / Favori" style="font-size:0.9rem;color:${p.pinned ? '#fbbf24' : '#64748b'};">${p.pinned ? '★' : '☆'}</button>
+            </div>
+            <div style="display:grid;gap:6px;">
+                <div>
+                    <label style="font-size:0.68rem;color:var(--text-muted);">Nom</label>
+                    <input id="insp-edit-name" type="text" value="${escapeHtml(p.name)}" style="width:100%;box-sizing:border-box;background:#0b0f19;border:1px solid var(--border-subtle);color:#fff;padding:4px 7px;border-radius:4px;font-size:0.78rem;font-weight:600;" />
+                </div>
+                <div>
+                    <label style="font-size:0.68rem;color:var(--text-muted);">Description</label>
+                    <input id="insp-edit-desc" type="text" value="${escapeHtml(p.description || '')}" placeholder="Ajouter une note..." style="width:100%;box-sizing:border-box;background:#0b0f19;border:1px solid var(--border-subtle);color:#cbd5e1;padding:4px 7px;border-radius:4px;font-size:0.73rem;" />
+                </div>
+                <div style="font-family:var(--font-mono);font-size:0.7rem;color:var(--text-muted);background:#0b0f19;padding:4px 7px;border-radius:4px;border:1px solid rgba(255,255,255,0.06);word-break:break-all;">
+                    ${escapeHtml(p.root_path)}
+                </div>
+            </div>
+            <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;">
+                <div style="background:rgba(255,255,255,0.03);border:1px solid var(--border-subtle);border-radius:4px;padding:6px;">
+                    <div style="font-size:0.64rem;color:var(--text-muted);">Runs / Statut</div>
+                    <div style="font-weight:700;color:#fff;font-size:0.76rem;">${m.runs_count || 0} ${m.last_run_status ? `(${escapeHtml(m.last_run_status)})` : ''}</div>
+                </div>
+                <div style="background:rgba(255,255,255,0.03);border:1px solid var(--border-subtle);border-radius:4px;padding:6px;">
+                    <div style="font-size:0.64rem;color:var(--text-muted);">Tokens cumulés</div>
+                    <div style="font-weight:700;color:#fff;font-size:0.76rem;">${tokStr}</div>
+                </div>
+                <div style="background:rgba(255,255,255,0.03);border:1px solid var(--border-subtle);border-radius:4px;padding:6px;">
+                    <div style="font-size:0.64rem;color:var(--text-muted);">Invariants / Shadow</div>
+                    <div style="font-weight:700;color:#fff;font-size:0.76rem;">${m.invariants_count || 0} contrat(s) ${m.shadow_exists ? '• 🌘' : ''}</div>
+                </div>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:2px;">
+                <button id="insp-btn-open" class="btn-primary" style="padding:5px 12px;font-size:0.74rem;font-weight:700;">🚀 Ouvrir dans l'IDE</button>
+                <button id="insp-btn-save" class="icon-btn" style="border:1px solid var(--border-subtle);padding:5px 10px;font-size:0.72rem;color:#38bdf8;">💾 Sauvegarder</button>
+                <button id="insp-btn-explorer" class="icon-btn" style="border:1px solid var(--border-subtle);padding:5px 10px;font-size:0.72rem;">📁 Explorateur</button>
+                ${m.shadow_exists ? '<button id="insp-btn-clean-shadow" class="icon-btn" style="border:1px solid var(--border-subtle);padding:5px 10px;font-size:0.72rem;color:#fbbf24;">🧹 Nettoyer Shadow</button>' : ''}
+                ${!m.git_branch && m.exists ? '<button id="insp-btn-git-init" class="icon-btn" style="border:1px solid var(--border-subtle);padding:5px 10px;font-size:0.72rem;color:#4ade80;">🌿 Git Init</button>' : ''}
+                ${!isCurrent ? '<button id="insp-btn-delete" class="icon-btn" style="border:1px solid rgba(244,63,94,0.35);padding:5px 10px;font-size:0.72rem;color:#fb7185;">🗑️ Retirer</button>' : ''}
+            </div>
+        `;
+
+        const runAction = async (action) => {
+            const res = await fetch('/api/ide/projects/action', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action, id: p.id, root_path: p.root_path })
+            });
+            return res.json().catch(() => ({}));
+        };
+
+        projectInspector.querySelector('#insp-btn-open')?.addEventListener('click', async () => {
+            await switchProject(p);
+            closeProjectModal();
+        });
+        projectInspector.querySelector('#insp-btn-pin')?.addEventListener('click', async () => {
+            await runAction('toggle_pin');
+            await loadProjectsList();
+        });
+        projectInspector.querySelector('#insp-btn-save')?.addEventListener('click', async () => {
+            const newName = projectInspector.querySelector('#insp-edit-name').value.trim() || p.name;
+            const newDesc = projectInspector.querySelector('#insp-edit-desc').value.trim();
+            await fetch('/api/ide/projects', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id: p.id, name: newName, root_path: p.root_path, description: newDesc })
+            });
+            await loadProjectsList();
+        });
+        projectInspector.querySelector('#insp-btn-explorer')?.addEventListener('click', () => runAction('open_explorer'));
+        projectInspector.querySelector('#insp-btn-clean-shadow')?.addEventListener('click', async () => {
+            await runAction('clean_shadow');
+            await loadProjectsList();
+        });
+        projectInspector.querySelector('#insp-btn-git-init')?.addEventListener('click', async () => {
+            await runAction('git_init');
+            await loadProjectsList();
+        });
+        projectInspector.querySelector('#insp-btn-delete')?.addEventListener('click', async () => {
+            if (!confirm(`Retirer "${p.name}" de la liste ? (Les fichiers sur le disque sont conservés.)`)) return;
+            await fetch('/api/ide/projects/delete', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id: p.id })
+            });
+            if (selectedInspectProjectId === p.id) selectedInspectProjectId = null;
+            await loadProjectsList();
+        });
+    }
+
     function renderProjectsModal() {
         if (!projectList) return;
         projectList.innerHTML = '';
 
         if (!state.projects || state.projects.length === 0) {
-            // Projet par défaut si base vide
             state.projects = [{
                 id: 'earnest',
                 name: 'Earnest',
                 root_path: '.',
-                description: 'Workspace principal'
+                description: 'Workspace principal',
+                meta: { exists: true, stack: 'Rust', gov_mode: 'normal', runs_count: 0 }
             }];
         }
 
-        state.projects.forEach(p => {
+        const q = (projSearchInput ? projSearchInput.value : '').trim().toLowerCase();
+        const stFilter = projStackFilter ? projStackFilter.value : 'all';
+
+        const filtered = state.projects
+            .filter(p => {
+                const m = p.meta || {};
+                if (stFilter === 'pinned' && !p.pinned) return false;
+                if (stFilter !== 'all' && stFilter !== 'pinned' && m.stack !== stFilter) return false;
+                if (q) {
+                    const hay = `${p.name} ${p.root_path} ${p.description || ''} ${m.stack || ''} ${m.git_branch || ''}`.toLowerCase();
+                    if (!hay.includes(q)) return false;
+                }
+                return true;
+            })
+            .sort((a, b) => {
+                if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+                if ((a.id === state.currentProjectId) !== (b.id === state.currentProjectId)) {
+                    return a.id === state.currentProjectId ? -1 : 1;
+                }
+                return String(b.updated_at || '').localeCompare(String(a.updated_at || ''));
+            });
+
+        if (projCountBadge) projCountBadge.textContent = String(filtered.length);
+        if (!selectedInspectProjectId || !filtered.some(p => p.id === selectedInspectProjectId)) {
+            selectedInspectProjectId = (filtered.find(p => p.id === state.currentProjectId) || filtered[0] || {}).id || null;
+        }
+        renderProjectInspector(filtered.find(p => p.id === selectedInspectProjectId) || null);
+
+        if (filtered.length === 0) {
+            projectList.innerHTML = '<div style="padding:1rem;color:var(--text-muted);font-size:0.75rem;">Aucun projet ne correspond au filtre.</div>';
+            return;
+        }
+
+        filtered.forEach(p => {
+            const m = p.meta || {};
             const isCurrent = p.id === state.currentProjectId;
+            const isSelected = p.id === selectedInspectProjectId;
             const item = document.createElement('div');
             item.className = `palette-item ${isCurrent ? 'active' : ''}`;
-            item.style.cssText = 'padding: 0.6rem 0.8rem; border-radius: 4px; display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;';
+            item.style.cssText = `padding:0.55rem 0.7rem;border-radius:5px;display:flex;flex-direction:column;gap:3px;margin-bottom:5px;cursor:pointer;border:1px solid ${isSelected ? 'var(--accent-cyan)' : 'rgba(255,255,255,0.06)'};background:${isSelected ? 'rgba(56,189,248,0.08)' : 'rgba(255,255,255,0.02)'};`;
             item.innerHTML = `
-                <div style="flex: 1; cursor: pointer;">
-                    <div style="font-weight: 700; color: ${isCurrent ? 'var(--accent-cyan)' : 'var(--text-primary)'}; font-size: 0.82rem;">
-                        📁 ${escapeHtml(p.name)} ${isCurrent ? '<span style="font-size:0.68rem; color:var(--accent-emerald);">● Actif</span>' : ''}
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                    <div style="font-weight:700;color:${isCurrent ? 'var(--accent-cyan)' : 'var(--text-primary)'};font-size:0.8rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                        ${p.pinned ? '★ ' : ''}${escapeHtml(p.name)}
                     </div>
-                    <div style="color: var(--text-muted); font-size: 0.7rem; font-family: var(--font-mono);">${escapeHtml(p.root_path)}</div>
+                    <div style="display:flex;align-items:center;gap:4px;flex-shrink:0;">
+                        ${stackBadgeHtml(m.stack)}
+                    </div>
                 </div>
-                <div style="display: flex; gap: 6px;">
-                    ${!isCurrent ? `<button class="icon-btn btn-del-proj" title="Supprimer" style="color:var(--accent-rose); font-size:0.75rem;">✕</button>` : ''}
+                <div style="color:var(--text-muted);font-size:0.68rem;font-family:var(--font-mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(p.root_path)}</div>
+                <div style="display:flex;gap:8px;font-size:0.65rem;color:#94a3b8;">
+                    ${isCurrent ? '<span style="color:#4ade80;">● Actif</span>' : ''}
+                    ${m.git_branch ? `<span>🌿 ${escapeHtml(m.git_branch)}</span>` : ''}
+                    <span>${m.runs_count || 0} run(s)</span>
                 </div>
             `;
 
-            item.querySelector('div').addEventListener('click', () => {
+            item.addEventListener('click', () => {
+                selectedInspectProjectId = p.id;
+                if (newProjectForm && newProjectForm.style.display === 'flex') {
+                    newProjectForm.style.display = 'none';
+                    if (btnSubmitNewProject) btnSubmitNewProject.style.display = 'none';
+                    if (projectInspector) projectInspector.style.display = 'flex';
+                }
+                renderProjectsModal();
+            });
+            item.addEventListener('dblclick', () => {
                 switchProject(p);
                 closeProjectModal();
             });
-
-            const delBtn = item.querySelector('.btn-del-proj');
-            if (delBtn) {
-                delBtn.addEventListener('click', async (e) => {
-                    e.stopPropagation();
-                    if (!confirm(`Supprimer le projet "${p.name}" ?`)) return;
-                    await fetch('/api/ide/projects/delete', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ id: p.id })
-                    });
-                    if (state.currentProjectId === p.id) {
-                        state.currentProjectId = null;
-                        state.currentProjectName = null;
-                        state.currentRoot = '.';
-                        if (topProjectName) topProjectName.textContent = 'Aucun projet';
-                    }
-                    loadProjectsList();
-    (async function syncChatModels() {
-        const cms = document.getElementById('chat-model-select');
-        if (!cms) return;
-        try {
-            const [mRes, sRes] = await Promise.all([
-                fetch('/api/ide/models'),
-                fetch('/api/ide/settings')
-            ]);
-            if (mRes.ok) {
-                const mData = await mRes.json();
-                const list = Array.isArray(mData) ? mData : (mData.models || mData.providers || mData.data || []);
-                cms.innerHTML = '';
-                list.forEach(m => {
-                    const opt = document.createElement('option');
-                    opt.value = m.id;
-                    opt.textContent = `${m.name} (${m.model || m.provider_type || ''})`;
-                    cms.appendChild(opt);
-                });
-            }
-            if (sRes.ok) {
-                const sData = await sRes.json();
-                if (sData.default_model) cms.value = sData.default_model;
-            }
-            if (typeof refreshEffortDropdown === 'function' && cms.value) {
-                refreshEffortDropdown(cms.value);
-            }
-        } catch (e) {
-            console.warn('syncChatModels error:', e);
-        }
-    })();
-                });
-            }
 
             projectList.appendChild(item);
         });
@@ -3503,6 +3632,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!projectModal) return;
         projectModal.classList.add('open');
         newProjectForm.style.display = 'none';
+        if (projectInspector) projectInspector.style.display = 'flex';
         if (btnSubmitNewProject) btnSubmitNewProject.style.display = 'none';
         loadProjectsList();
     (async function syncChatModels() {
@@ -3548,6 +3678,7 @@ document.addEventListener('DOMContentLoaded', () => {
         btnToggleNewProject.addEventListener('click', () => {
             const isShown = newProjectForm.style.display === 'flex';
             newProjectForm.style.display = isShown ? 'none' : 'flex';
+            if (projectInspector) projectInspector.style.display = isShown ? 'flex' : 'none';
             if (btnSubmitNewProject) btnSubmitNewProject.style.display = isShown ? 'none' : 'inline-flex';
             if (!isShown) projNameInput.focus();
         });
@@ -3555,6 +3686,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (btnCancelNewProject) {
         btnCancelNewProject.addEventListener('click', () => {
             newProjectForm.style.display = 'none';
+            if (projectInspector) projectInspector.style.display = 'flex';
             if (btnSubmitNewProject) btnSubmitNewProject.style.display = 'none';
         });
     }
@@ -3576,13 +3708,18 @@ document.addEventListener('DOMContentLoaded', () => {
             btnSubmitNewProject.disabled = true;
             btnSubmitNewProject.textContent = '...';
             try {
+                const descVal = projDescInput ? projDescInput.value.trim() : '';
+                const tplVal = projTemplateSelect ? projTemplateSelect.value : 'empty';
+                const gitInitVal = projGitInit ? Boolean(projGitInit.checked) : false;
                 const res = await fetch('/api/ide/projects', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                         name,
                         root_path: root,
-                        description: `Projet ${name}`
+                        description: descVal || `Projet ${name}`,
+                        template: tplVal,
+                        init_git: gitInitVal
                     })
                 });
                 const data = await res.json();
@@ -3606,7 +3743,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
                 projNameInput.value = '';
                 projRootInput.value = '';
+                if (projDescInput) projDescInput.value = '';
                 newProjectForm.style.display = 'none';
+                if (projectInspector) projectInspector.style.display = 'flex';
 
                 // Rafraîchir la liste des projets et basculer directement sur le nouveau projet créé
                 await loadProjectsList();

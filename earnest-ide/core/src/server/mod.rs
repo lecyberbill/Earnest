@@ -653,20 +653,40 @@ fn handle_request(mut req: tiny_http::Request) {
 
         if path == "/api/ide/projects" {
             let conn = get_connection(None).unwrap();
+            let pinned_json: String = conn
+                .query_row(
+                    "SELECT value FROM app_settings WHERE key = 'earnest_pinned_projects'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or_else(|_| "[]".to_string());
+            let pinned_ids: Vec<String> = serde_json::from_str(&pinned_json).unwrap_or_default();
+
             let mut list = Vec::new();
             if let Ok(mut stmt) = conn.prepare("SELECT id, name, root_path, description, created_at, updated_at FROM projects ORDER BY updated_at DESC") {
                 if let Ok(rows) = stmt.query_map([], |row| {
-                    Ok(serde_json::json!({
-                        "id": row.get::<_, String>(0)?,
-                        "name": row.get::<_, String>(1)?,
-                        "root_path": row.get::<_, String>(2)?,
-                        "description": row.get::<_, Option<String>>(3)?.unwrap_or_default(),
-                        "created_at": row.get::<_, Option<String>>(4)?.unwrap_or_default(),
-                        "updated_at": row.get::<_, Option<String>>(5)?.unwrap_or_default()
-                    }))
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                        row.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                        row.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                    ))
                 }) {
-                    for r in rows.flatten() {
-                        list.push(r);
+                    for (id, name, root_path, description, created_at, updated_at) in rows.flatten() {
+                        let meta = inspect_project_meta(&conn, &id, &root_path);
+                        let pinned = pinned_ids.iter().any(|p| p == &id);
+                        list.push(serde_json::json!({
+                            "id": id,
+                            "name": name,
+                            "root_path": root_path,
+                            "description": description,
+                            "created_at": created_at,
+                            "updated_at": updated_at,
+                            "pinned": pinned,
+                            "meta": meta
+                        }));
                     }
                 }
             }
@@ -1487,6 +1507,8 @@ Garde l'indentation appropriée.";
             let name = payload["name"].as_str().unwrap_or("Nouveau Projet");
             let root_path = payload["root_path"].as_str().unwrap_or(".");
             let desc = payload["description"].as_str().unwrap_or("");
+            let template = payload["template"].as_str().unwrap_or("empty");
+            let init_git = payload["init_git"].as_bool().unwrap_or(false);
 
             if !root_path.is_empty() && root_path != "." {
                 if let Err(e) = std::fs::create_dir_all(root_path) {
@@ -1496,6 +1518,10 @@ Garde l'indentation appropriée.";
                         .with_header(cors_header);
                     req.respond(resp).ok();
                     return;
+                }
+                scaffold_project_template(std::path::Path::new(root_path), name, template);
+                if init_git && !std::path::Path::new(root_path).join(".git").exists() {
+                    let _ = crate::hidden_command("git").arg("init").current_dir(root_path).output();
                 }
             }
 
@@ -1512,6 +1538,75 @@ Garde l'indentation appropriée.";
             }
 
             let resp = Response::from_string(serde_json::json!({"status": "saved", "id": p_id, "name": name, "root_path": root_path}).to_string())
+                .with_header(json_header)
+                .with_header(cors_header);
+            req.respond(resp).ok();
+            return;
+        }
+
+        if path == "/api/ide/projects/action" {
+            let conn = get_connection(None).unwrap();
+            let action = payload["action"].as_str().unwrap_or("");
+            let p_id = payload["id"].as_str().unwrap_or("");
+            let root_path = payload["root_path"].as_str().unwrap_or("");
+            let result = match action {
+                "toggle_pin" => {
+                    let cur: String = conn
+                        .query_row(
+                            "SELECT value FROM app_settings WHERE key = 'earnest_pinned_projects'",
+                            [],
+                            |r| r.get(0),
+                        )
+                        .unwrap_or_else(|_| "[]".to_string());
+                    let mut ids: Vec<String> = serde_json::from_str(&cur).unwrap_or_default();
+                    let pinned = if let Some(pos) = ids.iter().position(|x| x == p_id) {
+                        ids.remove(pos);
+                        false
+                    } else {
+                        if !p_id.is_empty() {
+                            ids.push(p_id.to_string());
+                        }
+                        true
+                    };
+                    let val = serde_json::to_string(&ids).unwrap_or_else(|_| "[]".to_string());
+                    let _ = conn.execute(
+                        "INSERT INTO app_settings (key, value) VALUES ('earnest_pinned_projects', ?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        rusqlite::params![val],
+                    );
+                    serde_json::json!({"status": "ok", "pinned": pinned})
+                }
+                "clean_shadow" => {
+                    let rp = std::path::Path::new(root_path);
+                    let mut cleaned = Vec::new();
+                    for sub in [".ide/shadow_worktree", ".ide/shadow_target"] {
+                        let target = rp.join(sub);
+                        if target.exists() && std::fs::remove_dir_all(&target).is_ok() {
+                            cleaned.push(sub);
+                        }
+                    }
+                    serde_json::json!({"status": "ok", "cleaned": cleaned})
+                }
+                "git_init" => {
+                    let out = crate::hidden_command("git").arg("init").current_dir(root_path).output();
+                    match out {
+                        Ok(o) if o.status.success() => serde_json::json!({"status": "ok"}),
+                        Ok(o) => serde_json::json!({"status": "error", "error": String::from_utf8_lossy(&o.stderr).to_string()}),
+                        Err(e) => serde_json::json!({"status": "error", "error": e.to_string()}),
+                    }
+                }
+                "open_explorer" => {
+                    #[cfg(target_os = "windows")]
+                    let res = std::process::Command::new("explorer").arg(root_path).spawn();
+                    #[cfg(not(target_os = "windows"))]
+                    let res = std::process::Command::new("xdg-open").arg(root_path).spawn();
+                    match res {
+                        Ok(_) => serde_json::json!({"status": "ok"}),
+                        Err(e) => serde_json::json!({"status": "error", "error": e.to_string()}),
+                    }
+                }
+                _ => serde_json::json!({"status": "error", "error": "action inconnue"}),
+            };
+            let resp = Response::from_string(result.to_string())
                 .with_header(json_header)
                 .with_header(cors_header);
             req.respond(resp).ok();
@@ -3208,6 +3303,123 @@ fn probe_model_capabilities(provider_type: &str, base_url: &str, model: &str) ->
     }
 
     (values, default_val, context_chars)
+}
+
+fn inspect_project_meta(
+    conn: &rusqlite::Connection,
+    project_id: &str,
+    root_path: &str,
+) -> serde_json::Value {
+    let rp = std::path::Path::new(root_path);
+    let exists = rp.is_dir();
+    let stack = if !exists {
+        "Missing"
+    } else if rp.join("Cargo.toml").is_file() {
+        "Rust"
+    } else if rp.join("package.json").is_file() {
+        "Node.js"
+    } else if rp.join("pyproject.toml").is_file() || rp.join("requirements.txt").is_file() {
+        "Python"
+    } else if rp.join("go.mod").is_file() {
+        "Go"
+    } else if rp.join("index.html").is_file() || rp.join("public/index.html").is_file() {
+        "Web"
+    } else {
+        "Other"
+    };
+
+    let git_branch = std::fs::read_to_string(rp.join(".git/HEAD"))
+        .ok()
+        .map(|s| {
+            let t = s.trim();
+            t.strip_prefix("ref: refs/heads/").unwrap_or(t).to_string()
+        })
+        .unwrap_or_default();
+
+    let gov_mode = std::fs::read_to_string(rp.join(".ide/policy.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v["mode"].as_str().map(|m| m.to_string()))
+        .unwrap_or_else(|| "normal".to_string());
+
+    let invariants_count = std::fs::read_to_string(rp.join(".ide/invariants.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v["contracts"].as_array().map(|a| a.len()))
+        .unwrap_or(0);
+
+    let shadow_exists = rp.join(".ide/shadow_worktree").exists() || rp.join(".ide/shadow_target").exists();
+
+    let (runs_count, total_tokens): (i64, i64) = conn
+        .query_row(
+            "SELECT COUNT(*), COALESCE(SUM(total_tokens), 0) FROM runs WHERE project_id = ?1",
+            rusqlite::params![project_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap_or((0, 0));
+
+    let last_run_status: String = conn
+        .query_row(
+            "SELECT status FROM runs WHERE project_id = ?1 ORDER BY created_at DESC LIMIT 1",
+            rusqlite::params![project_id],
+            |r| r.get(0),
+        )
+        .unwrap_or_default();
+
+    serde_json::json!({
+        "exists": exists,
+        "stack": stack,
+        "git_branch": git_branch,
+        "gov_mode": gov_mode,
+        "invariants_count": invariants_count,
+        "shadow_exists": shadow_exists,
+        "runs_count": runs_count,
+        "total_tokens": total_tokens,
+        "last_run_status": last_run_status,
+    })
+}
+
+fn scaffold_project_template(root: &std::path::Path, name: &str, template: &str) {
+    let slug: String = name
+        .trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let pkg = if slug.is_empty() { "app".to_string() } else { slug };
+    match template {
+        "rust_std" if !root.join("Cargo.toml").exists() => {
+            let _ = std::fs::create_dir_all(root.join("src"));
+            let _ = std::fs::write(
+                root.join("Cargo.toml"),
+                format!("[package]\nname = \"{}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n", pkg),
+            );
+            let _ = std::fs::write(
+                root.join("src/main.rs"),
+                format!("fn main() {{\n    println!(\"Hello from {}!\");\n}}\n", name),
+            );
+        }
+        "node_esm" if !root.join("package.json").exists() => {
+            let _ = std::fs::create_dir_all(root.join("src"));
+            let _ = std::fs::write(
+                root.join("package.json"),
+                format!("{{\n  \"name\": \"{}\",\n  \"version\": \"0.1.0\",\n  \"type\": \"module\",\n  \"private\": true,\n  \"scripts\": {{ \"start\": \"node src/index.js\", \"test\": \"node --test\" }}\n}}\n", pkg),
+            );
+            let _ = std::fs::write(root.join("src/index.js"), format!("console.log('Hello from {}');\n", name));
+        }
+        "python" if !root.join("pyproject.toml").exists() => {
+            let _ = std::fs::write(root.join("pyproject.toml"), format!("[project]\nname = \"{}\"\nversion = \"0.1.0\"\n", pkg));
+            let _ = std::fs::write(root.join("main.py"), format!("if __name__ == '__main__':\n    print('Hello from {}')\n", name));
+        }
+        "web_vanilla" if !root.join("index.html").exists() => {
+            let _ = std::fs::write(
+                root.join("index.html"),
+                format!("<!DOCTYPE html>\n<html lang=\"fr\">\n<head><meta charset=\"utf-8\"><title>{}</title></head>\n<body><h1>{}</h1><script type=\"module\" src=\"app.js\"></script></body>\n</html>\n", name, name),
+            );
+            let _ = std::fs::write(root.join("app.js"), "console.log('App ready');\n");
+        }
+        _ => {}
+    }
 }
 
 fn ensure_bcpe_http_daemon() {

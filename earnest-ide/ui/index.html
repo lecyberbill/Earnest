@@ -1453,95 +1453,128 @@
     </div>
 
     <!-- Modal Project Manager -->
-    <div class="palette-overlay" id="project-modal" style="width: min(820px, 90vw); max-width: 820px;">
-        <div class="palette-input-box" style="display: flex; justify-content: space-between; align-items: center;">
-            <div
-                style="font-weight: 700; color: #fff; font-size: 0.85rem; display: flex; align-items: center; gap: 0.4rem;">
-                <span>📁 PROJECT MANAGER</span>
+    <div class="palette-overlay" id="project-modal" style="width: min(1040px, 94vw); max-width: 1040px;">
+        <div class="palette-input-box" style="display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
+            <div style="font-weight: 700; color: #fff; font-size: 0.88rem; display: flex; align-items: center; gap: 0.5rem;">
+                <span>📁 GESTIONNAIRE DE PROJETS</span>
+                <span id="proj-count-badge" style="font-size: 0.7rem; padding: 1px 7px; border-radius: 99px; background: rgba(56,189,248,0.15); color: #38bdf8;">0</span>
             </div>
-            <div style="display: flex; align-items: center; gap: 0.5rem;">
-                <button id="btn-toggle-new-project" class="btn-primary" style="padding: 4px 10px; font-size: 0.72rem;">+
-                    New Project</button>
+            <div style="display: flex; align-items: center; gap: 0.45rem; flex: 1; justify-content: flex-end; flex-wrap: wrap;">
+                <input type="text" id="proj-search-input" placeholder="🔍 Filtrer par nom, chemin, stack..."
+                    style="width: 240px; background: #0b0f19; border: 1px solid var(--border-subtle); color: #fff; padding: 4px 8px; font-size: 0.74rem; border-radius: 4px;" />
+                <select id="proj-stack-filter"
+                    style="background: #0b0f19; border: 1px solid var(--border-subtle); color: #cbd5e1; padding: 4px 8px; font-size: 0.74rem; border-radius: 4px;">
+                    <option value="all">Toutes stacks</option>
+                    <option value="pinned">★ Favoris</option>
+                    <option value="Rust">🦀 Rust</option>
+                    <option value="Node.js">🟩 Node.js</option>
+                    <option value="Python">🐍 Python</option>
+                    <option value="Go">🐹 Go</option>
+                    <option value="Web">🌐 Web</option>
+                </select>
+                <button id="btn-toggle-new-project" class="btn-primary" style="padding: 4px 10px; font-size: 0.72rem;">+ Nouveau Projet</button>
                 <button id="btn-submit-new-project" class="btn-primary"
-                    style="display: none; padding: 4px 12px; font-size: 0.72rem; background: var(--accent-emerald); color: #052e16; font-weight: 700; border: none;">Create &amp; Switch</button>
+                    style="display: none; padding: 4px 12px; font-size: 0.72rem; background: var(--accent-emerald); color: #052e16; font-weight: 700; border: none;">Créer &amp; Ouvrir</button>
             </div>
         </div>
 
-        <!-- 2-Column Body: Left = New Project, Right = Existing Projects -->
-        <div style="display: grid; grid-template-columns: 1.2fr 1fr; gap: 1rem; padding: 0.85rem 1rem; align-items: start; max-height: 70vh; overflow-y: auto;">
-            <!-- Left Column: New Project Form -->
-            <div id="new-project-form"
-                style="display: none; padding: 0.75rem; border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--bg-surface, #121316); flex-direction: column; gap: 0.5rem; font-family: var(--font-mono); font-size: 0.75rem;">
-            <div>
-                <label style="color: var(--text-muted); font-size: 0.7rem;">Project Name</label>
-                <input type="text" id="proj-name-input" placeholder="e.g. My Web App, Backend API"
-                    style="width: 100%; box-sizing: border-box; background: #0b0f19; border: 1px solid var(--border-subtle); color: #fff; padding: 4px 6px; font-size: 0.75rem; border-radius: 4px;" />
+        <!-- 2-Column Body: Left = Project Cards List, Right = Inspector OR New Project Form -->
+        <div style="display: grid; grid-template-columns: 1fr 1.25fr; gap: 1rem; padding: 0.85rem 1rem; align-items: start; height: min(64vh, 560px);">
+            <!-- Left Column: Projects List -->
+            <div style="display: flex; flex-direction: column; gap: 0.4rem; height: 100%; overflow: hidden;">
+                <div class="palette-list" id="project-list" style="padding: 0; flex: 1; overflow-y: auto; padding-right: 4px;"></div>
             </div>
-            <div>
-                <label style="color: var(--text-muted); font-size: 0.7rem;">Root Directory Path (relative or
-                    absolute)</label>
-                <div style="display: flex; gap: 0.4rem; align-items: center;">
-                    <input type="text" id="proj-root-input" placeholder="e.g. . or /path/to/project"
-                        style="flex: 1; box-sizing: border-box; background: #0b0f19; border: 1px solid var(--border-subtle); color: #fff; padding: 4px 6px; font-size: 0.75rem; border-radius: 4px;" />
-                    <button type="button" id="btn-browse-proj-root" class="icon-btn"
-                        style="border: 1px solid var(--border-subtle); padding: 4px 10px; font-size: 0.72rem; white-space: nowrap;">Browse...</button>
+
+            <!-- Right Column: Selected Project Inspector + New Project Form -->
+            <div style="height: 100%; overflow-y: auto; padding-right: 4px; display: flex; flex-direction: column; gap: 0.65rem;">
+                <div id="project-inspector"
+                    style="padding: 0.85rem; border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--bg-surface, #121316); display: flex; flex-direction: column; gap: 0.65rem; font-size: 0.76rem;">
+                    <div style="color: var(--text-muted); font-size: 0.75rem;">Sélectionne un projet à gauche pour inspecter son état, ses runs et ses actions rapides.</div>
                 </div>
-            </div>
 
-            <!-- Agent Governance Mode Selection -->
-            <div style="margin-top: 0.4rem;">
-                <label
-                    style="color: var(--accent-cyan); font-weight: 700; font-size: 0.72rem; display: block; margin-bottom: 0.35rem;">
-                    🛡️ Agent Governance Mode:
-                </label>
-                <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 0.4rem;">
-                    <label class="gov-mode-card"
-                        style="border: 1px solid var(--border-subtle); border-radius: 4px; padding: 0.45rem; background: rgba(255, 255, 255, 0.03); cursor: pointer; display: flex; flex-direction: column; gap: 0.2rem;">
-                        <div style="display: flex; align-items: center; gap: 0.3rem;">
-                            <input type="radio" name="proj-gov-mode" value="normal" checked />
-                            <strong style="color: #fff; font-size: 0.72rem;">1. Normal</strong>
+                <div id="new-project-form"
+                    style="display: none; padding: 0.85rem; border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--bg-surface, #121316); flex-direction: column; gap: 0.55rem; font-family: var(--font-mono); font-size: 0.75rem;">
+                    <div style="font-weight: 700; color: #38bdf8; font-size: 0.8rem;">✨ Créer ou importer un projet</div>
+                    <div>
+                        <label style="color: var(--text-muted); font-size: 0.7rem;">Nom du projet *</label>
+                        <input type="text" id="proj-name-input" placeholder="ex. MonApp, API_Rust..."
+                            style="width: 100%; box-sizing: border-box; background: #0b0f19; border: 1px solid var(--border-subtle); color: #fff; padding: 5px 8px; font-size: 0.76rem; border-radius: 4px;" />
+                    </div>
+                    <div>
+                        <label style="color: var(--text-muted); font-size: 0.7rem;">Dossier racine *</label>
+                        <div style="display: flex; gap: 0.4rem; align-items: center;">
+                            <input type="text" id="proj-root-input" placeholder="ex. D:\Projet\MonApp"
+                                style="flex: 1; box-sizing: border-box; background: #0b0f19; border: 1px solid var(--border-subtle); color: #fff; padding: 5px 8px; font-size: 0.76rem; border-radius: 4px;" />
+                            <button type="button" id="btn-browse-proj-root" class="icon-btn"
+                                style="border: 1px solid var(--border-subtle); padding: 5px 10px; font-size: 0.72rem; white-space: nowrap;">📁 Parcourir...</button>
                         </div>
-                        <span style="color: var(--text-muted); font-size: 0.65rem;">Standard open tools (read,
-                            write, terminal)</span>
-                    </label>
+                    </div>
+                    <div>
+                        <label style="color: var(--text-muted); font-size: 0.7rem;">Description (optionnel)</label>
+                        <input type="text" id="proj-desc-input" placeholder="Courte description du projet..."
+                            style="width: 100%; box-sizing: border-box; background: #0b0f19; border: 1px solid var(--border-subtle); color: #fff; padding: 5px 8px; font-size: 0.74rem; border-radius: 4px;" />
+                    </div>
+                    <div style="display: grid; grid-template-columns: 1fr auto; gap: 0.6rem; align-items: center;">
+                        <div>
+                            <label style="color: var(--text-muted); font-size: 0.7rem;">Template de démarrage</label>
+                            <select id="proj-template-select"
+                                style="width: 100%; background: #0b0f19; border: 1px solid var(--border-subtle); color: #fff; padding: 5px 8px; font-size: 0.74rem; border-radius: 4px;">
+                                <option value="empty">📂 Dossier vide / existant</option>
+                                <option value="rust_std">🦀 Rust std (0-dep Cargo)</option>
+                                <option value="node_esm">🟩 Node.js 24 ESM</option>
+                                <option value="python">🐍 Python (pyproject.toml)</option>
+                                <option value="web_vanilla">🌐 Web HTML/JS vanilla</option>
+                            </select>
+                        </div>
+                        <label style="display: flex; align-items: center; gap: 0.35rem; margin-top: 14px; color: #cbd5e1; font-size: 0.72rem; cursor: pointer;">
+                            <input type="checkbox" id="proj-git-init" checked />
+                            <span>git init</span>
+                        </label>
+                    </div>
 
-                    <label class="gov-mode-card"
-                        style="border: 1px solid var(--border-subtle); border-radius: 4px; padding: 0.45rem; background: rgba(255, 255, 255, 0.03); cursor: pointer; display: flex; flex-direction: column; gap: 0.2rem;">
-                        <div style="display: flex; align-items: center; gap: 0.3rem;">
-                            <input type="radio" name="proj-gov-mode" value="architecture" />
-                            <strong style="color: #38bdf8; font-size: 0.72rem;">3. Archi Spec-First</strong>
+                    <!-- Agent Governance Mode Selection -->
+                    <div style="margin-top: 0.25rem;">
+                        <label style="color: var(--accent-cyan); font-weight: 700; font-size: 0.72rem; display: block; margin-bottom: 0.35rem;">
+                            🛡️ Mode de gouvernance initial :
+                        </label>
+                        <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 0.4rem;">
+                            <label class="gov-mode-card"
+                                style="border: 1px solid var(--border-subtle); border-radius: 4px; padding: 0.45rem; background: rgba(255, 255, 255, 0.03); cursor: pointer; display: flex; flex-direction: column; gap: 0.2rem;">
+                                <div style="display: flex; align-items: center; gap: 0.3rem;">
+                                    <input type="radio" name="proj-gov-mode" value="normal" checked />
+                                    <strong style="color: #fff; font-size: 0.72rem;">1. Normal</strong>
+                                </div>
+                                <span style="color: var(--text-muted); font-size: 0.65rem;">Outils libres / Bicéphale Phase 1-2</span>
+                            </label>
+                            <label class="gov-mode-card"
+                                style="border: 1px solid var(--border-subtle); border-radius: 4px; padding: 0.45rem; background: rgba(255, 255, 255, 0.03); cursor: pointer; display: flex; flex-direction: column; gap: 0.2rem;">
+                                <div style="display: flex; align-items: center; gap: 0.3rem;">
+                                    <input type="radio" name="proj-gov-mode" value="architecture" />
+                                    <strong style="color: #38bdf8; font-size: 0.72rem;">3. Archi Spec-First</strong>
+                                </div>
+                                <span style="color: var(--text-muted); font-size: 0.65rem;">Invariants &amp; validation humaine</span>
+                            </label>
+                            <label class="gov-mode-card"
+                                style="border: 1px solid var(--border-subtle); border-radius: 4px; padding: 0.45rem; background: rgba(255, 255, 255, 0.03); cursor: pointer; display: flex; flex-direction: column; gap: 0.2rem;">
+                                <div style="display: flex; align-items: center; gap: 0.3rem;">
+                                    <input type="radio" name="proj-gov-mode" value="constrained" />
+                                    <strong style="color: #4ade80; font-size: 0.72rem;">2. Contraint</strong>
+                                </div>
+                                <span style="color: var(--text-muted); font-size: 0.65rem;">Shadow Sandbox &amp; SHA-256</span>
+                            </label>
                         </div>
-                        <span style="color: var(--text-muted); font-size: 0.65rem;">Zero code written. Invariant
-                            specification &amp; human approval</span>
-                    </label>
-
-                    <label class="gov-mode-card"
-                        style="border: 1px solid var(--border-subtle); border-radius: 4px; padding: 0.45rem; background: rgba(255, 255, 255, 0.03); cursor: pointer; display: flex; flex-direction: column; gap: 0.2rem;">
-                        <div style="display: flex; align-items: center; gap: 0.3rem;">
-                            <input type="radio" name="proj-gov-mode" value="constrained" />
-                            <strong style="color: #4ade80; font-size: 0.72rem;">2. Constrained</strong>
-                        </div>
-                        <span style="color: var(--text-muted); font-size: 0.65rem;">write_code under Shadow
-                            Sandbox &amp; SHA-256 lock</span>
-                    </label>
+                    </div>
+                    <div style="display: flex; gap: 0.5rem; margin-top: 0.4rem; justify-content: flex-end;">
+                        <button id="btn-cancel-new-project" class="icon-btn"
+                            style="border: 1px solid var(--border-subtle); padding: 4px 10px; font-size: 0.72rem;">Annuler</button>
+                    </div>
                 </div>
-            </div>
-                <div style="display: flex; gap: 0.5rem; margin-top: 0.5rem; justify-content: flex-end;">
-                    <button id="btn-cancel-new-project" class="icon-btn"
-                        style="border: 1px solid var(--border-subtle); padding: 4px 10px; font-size: 0.72rem;">Cancel</button>
-                </div>
-            </div>
-
-            <!-- Right Column: Existing Projects -->
-            <div style="display: flex; flex-direction: column; gap: 0.4rem;">
-                <div style="font-size: 0.72rem; font-weight: 700; color: var(--text-muted); font-family: var(--font-mono); text-transform: uppercase;">Existing Projects</div>
-                <div class="palette-list" id="project-list" style="padding: 0; max-height: 55vh; overflow-y: auto;"></div>
             </div>
         </div>
 
-        <div
-            style="padding: 0.5rem 1rem; border-top: 1px solid var(--border-subtle); background: var(--surface-dim); display: flex; justify-content: flex-end;">
-            <button id="btn-close-project-modal" class="icon-btn" style="font-size: 0.72rem;">Close (Esc)</button>
+        <div style="padding: 0.5rem 1rem; border-top: 1px solid var(--border-subtle); background: var(--surface-dim); display: flex; justify-content: space-between; align-items: center;">
+            <span style="font-size: 0.7rem; color: var(--text-muted);">Astuce : épinglez (★) vos projets favoris pour les garder en haut de liste.</span>
+            <button id="btn-close-project-modal" class="icon-btn" style="font-size: 0.72rem;">Fermer (Esc)</button>
         </div>
     </div>
 

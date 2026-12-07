@@ -363,7 +363,11 @@ fn handle_op(store: &BcpeEarnestStore, op: KbOp) -> (u16, Value) {
         }
         KbOp::AnnotateEntry { payload } => {
             let eid = payload["entry_id"].as_i64().unwrap_or(0);
-            let action = payload["action"].as_str().unwrap_or("");
+            let raw_status = payload["status"]
+                .as_str()
+                .or_else(|| payload["action"].as_str())
+                .unwrap_or("")
+                .trim();
             let Ok(rid) = RecordId::new("entries", &eid.to_string()) else {
                 return (400, json!({"status": "error", "error": "entry_id invalide"}));
             };
@@ -373,16 +377,23 @@ fn handle_op(store: &BcpeEarnestStore, op: KbOp) -> (u16, Value) {
                 Err(e) => return (500, json!({"status": "error", "error": e.to_string()})),
             };
             let mut m = existing.data;
-            let new_status = match action {
-                "approve" => "valide",
-                "reject" => "a_revoir",
+            let new_status = match raw_status {
+                "valide" | "approve" => "valide",
+                "a_revoir" | "reject" => "a_revoir",
                 "archive" => "archive",
-                _ => return (400, json!({"status": "error", "error": "action invalide"})),
+                "non_teste" => "non_teste",
+                _ => return (400, json!({"status": "error", "error": "statut/action invalide"})),
             };
+            let now = Utc::now().to_rfc3339();
             m.insert("status".into(), DbValue::Str(new_status.to_string()));
-            m.insert("updated_at".into(), DbValue::Str(Utc::now().to_rfc3339()));
+            if new_status == "valide" {
+                let by = payload["annotator"].as_str().unwrap_or("human_expert");
+                m.insert("validated_by".into(), DbValue::Str(by.to_string()));
+                m.insert("validated_at".into(), DbValue::Str(now.clone()));
+            }
+            m.insert("updated_at".into(), DbValue::Str(now));
             match db.insert(rid, DbValue::Object(m)) {
-                Ok(()) => (200, json!({"status": "UPDATED", "new_status": new_status})),
+                Ok(()) => (200, json!({"status": "OK", "new_status": new_status})),
                 Err(e) => (500, json!({"status": "error", "error": e.to_string()})),
             }
         }

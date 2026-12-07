@@ -27,8 +27,9 @@ fn invariants_rejects_missing_probe_id() {
 }
 
 #[test]
-fn invariants_rejects_missing_runner() {
-    let invalid = json!({
+fn invariants_defaults_missing_runner_to_cli_exec() {
+    let val = json!({
+        "schema_version": "1.0.0",
         "project_id": "test-proj",
         "contracts": [{
             "id": "C1",
@@ -43,9 +44,8 @@ fn invariants_rejects_missing_runner() {
             }]
         }]
     });
-    let res: Result<InvariantsFile, _> = serde_json::from_value(invalid);
-    assert!(res.is_err(), "Should reject probe without runner");
-    assert!(res.unwrap_err().to_string().contains("runner"));
+    let parsed: InvariantsFile = serde_json::from_value(val).expect("Should default missing runner");
+    assert_eq!(parsed.contracts[0].probes[0].runner, "cli_exec");
 }
 
 #[test]

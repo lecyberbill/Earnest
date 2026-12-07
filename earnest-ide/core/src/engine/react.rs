@@ -168,7 +168,6 @@ impl<'a> ReActEngine<'a> {
 
             // 1. write_code (Mode 2 - Sandbox Shadow)
             "write_code" => {
-                let target_contract_id = args["target_contract_id"].as_str().or_else(|| args["contract_id"].as_str()).unwrap_or("");
                 let raw_target_file = args["target_file"].as_str().unwrap_or("");
                 let target_file_owned = match ShadowRunner::normalize_rel_path(&self.workspace_root, raw_target_file) {
                     Ok(rel) => rel,
@@ -176,6 +175,19 @@ impl<'a> ReActEngine<'a> {
                 };
                 let target_file = target_file_owned.as_str();
                 let patch = args["patch"].as_str().unwrap_or("");
+                let parsed_files_owned: Option<Vec<Value>> = args["files"]
+                    .as_array()
+                    .cloned()
+                    .or_else(|| {
+                        args["files"]
+                            .as_str()
+                            .and_then(|s| serde_json::from_str::<Vec<Value>>(s.trim()).ok())
+                    });
+                let files_slice = parsed_files_owned.as_deref().filter(|a| !a.is_empty());
+                let is_stage_only = args["stage_only"].as_bool().unwrap_or(false)
+                    || files_slice
+                        .map(|arr| arr.iter().any(|it| it["stage_only"].as_bool().unwrap_or(false)))
+                        .unwrap_or(false);
 
                 // Vérification cryptographique stricte du SHA-256 vs invariants.lock
                 if let Err(e) = verify_invariants_lock(&self.workspace_root, &policy.invariants_file, &policy.lock_file) {
@@ -185,7 +197,7 @@ impl<'a> ReActEngine<'a> {
                     }).to_string(), None);
                 }
 
-                // Charger le contrat correspondant
+                // Charger le contrat correspondant (optionnel en stage_only, ou auto-inféré par fichier)
                 let inv_path = self.workspace_root.join(&policy.invariants_file);
                 let inv_content = match std::fs::read_to_string(&inv_path) {
                     Ok(c) => c,
@@ -196,13 +208,28 @@ impl<'a> ReActEngine<'a> {
                     Err(e) => return (serde_json::json!({"status": "error", "error": format!("Parse invariants.json: {}", e)}).to_string(), None),
                 };
 
-                let target_contract = match inv_file.contracts.iter().find(|c| c.id == target_contract_id) {
-                    Some(c) => c,
-                    None => return (serde_json::json!({
-                        "status": "error",
-                        "error": format!("Contrat d'invariants '{}' introuvable dans .ide/invariants.json", target_contract_id)
-                    }).to_string(), None),
-                };
+                let mut target_contract_id = args["target_contract_id"]
+                    .as_str()
+                    .or_else(|| args["contract_id"].as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if target_contract_id.is_empty() {
+                    if let Some(arr) = files_slice {
+                        if let Some(cid) = arr.iter().find_map(|it| {
+                            it["target_contract_id"]
+                                .as_str()
+                                .or_else(|| it["contract_id"].as_str())
+                                .filter(|s| !s.is_empty())
+                        }) {
+                            target_contract_id = cid.to_string();
+                        }
+                    }
+                }
+                if target_contract_id.is_empty() && !target_file.is_empty() {
+                    if let Some(c) = inv_file.contracts.iter().find(|c| c.target_file == target_file) {
+                        target_contract_id = c.id.clone();
+                    }
+                }
 
                 let read_existing_file = |file_rel: &str| -> Result<String, String> {
                     let shadow_candidate = self.workspace_root.join(&policy.shadow_env.path).join(file_rel);
@@ -333,13 +360,13 @@ impl<'a> ReActEngine<'a> {
 
                 // Exécution dans le shadow worktree (mono-fichier ou multi-fichiers atomique via `files`)
                 let runner = ShadowRunner::new(&self.workspace_root, &policy.shadow_env.path, policy.shadow_env.timeout_ms);
-                if args["stage_only"].as_bool().unwrap_or(false) {
+                if is_stage_only {
                     if let Err(e) = runner.prepare_shadow_worktree() {
                         return (serde_json::json!({"status": "error", "error": e}).to_string(), None);
                     }
                     let shadow_root = self.workspace_root.join(&policy.shadow_env.path);
                     let mut staged = Vec::new();
-                    if let Some(files_arr) = args["files"].as_array().filter(|a| !a.is_empty()) {
+                    if let Some(files_arr) = files_slice {
                         for item in files_arr {
                             let raw_f = item["target_file"].as_str().or_else(|| item["path"].as_str()).unwrap_or("");
                             let f_owned = match ShadowRunner::normalize_rel_path(&self.workspace_root, raw_f) {
@@ -378,10 +405,19 @@ impl<'a> ReActEngine<'a> {
                     return (serde_json::json!({
                         "status": "STAGED",
                         "staged_files": staged,
-                        "message": "Fichier(s) écrit(s) dans le shadow worktree sans exécution des sondes. Appelez write_code sans stage_only pour valider et fusionner."
+                        "message": "Fichier(s) écrit(s) dans le shadow worktree sans exécution des sondes. Utilise `shadow_check` pour tester ou `shadow_validate_and_merge` / `write_code` (sans `stage_only`) pour valider et fusionner."
                     }).to_string(), None);
                 }
-                let exec_result = if let Some(files_arr) = args["files"].as_array().filter(|a| !a.is_empty()) {
+
+                let target_contract = match inv_file.contracts.iter().find(|c| c.id == target_contract_id) {
+                    Some(c) => c,
+                    None => return (serde_json::json!({
+                        "status": "error",
+                        "error": format!("Contrat d'invariants '{}' introuvable dans .ide/invariants.json", target_contract_id)
+                    }).to_string(), None),
+                };
+
+                let exec_result = if let Some(files_arr) = files_slice {
                     let mut owned_pairs: Vec<(String, String)> = Vec::with_capacity(files_arr.len());
                     for item in files_arr {
                         let raw_f = item["target_file"].as_str().or_else(|| item["path"].as_str()).unwrap_or("");
@@ -459,13 +495,27 @@ impl<'a> ReActEngine<'a> {
                             "directive": alert_msg
                         }).to_string(), None)
                     } else {
+                        let architect_advice = if cur_count == 2 && self.resolve_architect_pair().is_some() {
+                            let err_txt = exec_result.failure_reason.as_deref().unwrap_or("");
+                            let raw_res = self.tool_ask_architect(&serde_json::json!({
+                                "problem": format!("2 échecs consécutifs sur la sonde '{}' (contrat {}, fichier '{}'). Donne la correction exacte pour débloquer immédiatement.", failed_probe_id, target_contract_id, target_file),
+                                "error_output": err_txt,
+                                "tried": format!("write_code sur {}", target_file)
+                            }));
+                            serde_json::from_str::<Value>(&raw_res)
+                                .ok()
+                                .and_then(|v| v["guidance"].as_str().or_else(|| v["advice"].as_str()).map(|s| s.to_string()))
+                        } else {
+                            None
+                        };
                         (serde_json::json!({
                             "status": "PROBE_FAILED",
                             "consecutive_failures": cur_count,
                             "failed_probe_id": failed_probe_id,
                             "failure_reason": exec_result.failure_reason,
                             "probes": exec_result.probes,
-                            "message": "Le patch a échoué en sandbox shadow worktree. L'espace de travail réel est resté 100% intact. Corrigez le code."
+                            "architect_advice": architect_advice,
+                            "message": "Le patch a échoué en sandbox shadow worktree (tes fichiers restent conservés dans .ide/shadow_worktree pour correction ciblée ; le projet réel est intact)."
                         }).to_string(), None)
                     }
                 }
@@ -944,13 +994,27 @@ impl<'a> ReActEngine<'a> {
                         }
                     }
                     let cur_count = if !failed_probe_id.is_empty() { *failure_counts.get(&failed_probe_id).unwrap_or(&1) } else { 1 };
+                    let architect_advice = if cur_count == 2 && self.resolve_architect_pair().is_some() {
+                        let err_txt = exec_result.failure_reason.as_deref().unwrap_or("");
+                        let raw_res = self.tool_ask_architect(&serde_json::json!({
+                            "problem": format!("2 échecs consécutifs sur la sonde '{}' lors de shadow_validate_and_merge (contrat {}). Donne la correction exacte.", failed_probe_id, target_contract_id),
+                            "error_output": err_txt,
+                            "tried": format!("shadow_validate_and_merge {}", target_contract_id)
+                        }));
+                        serde_json::from_str::<Value>(&raw_res)
+                            .ok()
+                            .and_then(|v| v["advice"].as_str().map(|s| s.to_string()))
+                    } else {
+                        None
+                    };
                     (serde_json::json!({
                         "status": if cur_count >= policy.guardrails.max_consecutive_failures { "FAILURE_THRESHOLD_EXCEEDED" } else { "PROBE_FAILED" },
                         "consecutive_failures": cur_count,
                         "failed_probe_id": failed_probe_id,
                         "failure_reason": exec_result.failure_reason,
                         "probes": exec_result.probes,
-                        "message": "Validation shadow échouée. Utilisez `shadow_check` pour diagnostiquer sans pénalité avant de relancer `shadow_validate_and_merge`."
+                        "architect_advice": architect_advice,
+                        "message": "Validation shadow échouée (fichiers conservés dans .ide/shadow_worktree). Utilisez `shadow_check` ou corrigez directement avec `write_code` (`edits`/`target`)."
                     }).to_string(), None)
                 }
             }
@@ -2004,11 +2068,18 @@ impl<'a> ReActEngine<'a> {
                 return Err("Circuit breaker LLM ouvert : trop d'échecs consécutifs dans la fenêtre glissante.".to_string());
             }
             compact_messages_if_needed(&mut messages, context_budget_chars);
-            let think_effort = THINK_EFFORT
+            let base_effort = THINK_EFFORT
                 .get_or_init(|| std::sync::Mutex::new("low".to_string()))
                 .lock()
                 .map(|g| g.clone())
                 .unwrap_or_else(|_| "low".to_string());
+            let think_effort = effective_think_effort_after_stalls(&base_effort, empty_tool_nudges);
+            if empty_tool_nudges > 0 && think_effort != base_effort {
+                println!(
+                    "  ⚡ [ANTI-STALL] Réduction auto de l'effort {} → {} (relance #{})",
+                    base_effort, think_effort, empty_tool_nudges
+                );
+            }
             let mut stream_cb = |kind: &str, chunk: &str| {
                 on_trace(&run_id, step_order, "token", Some(kind), chunk, &active_backend_name);
             };
@@ -2051,19 +2122,20 @@ impl<'a> ReActEngine<'a> {
                 && chat_res.reasoning_content.as_deref().map(|r| !r.trim().is_empty()).unwrap_or(false);
             let has_code_fence = chat_res.content.contains("```");
             let unfinished_announcement = react_resilience::looks_like_unfinished_thought(&chat_res.content);
+            let max_stalls = if self.resolve_architect_pair().is_some() { 3 } else { 5 };
             let normal_stalled = chat_res.tool_calls.is_empty()
                 && policy.mode == GovernanceMode::Normal
-                && empty_tool_nudges < 5
+                && empty_tool_nudges < max_stalls
                 && (chat_res.content.matches("```").count() % 2 == 1
                     || truncated_in_thought
                     || unfinished_announcement);
             let arch_stalled = chat_res.tool_calls.is_empty()
                 && policy.mode == GovernanceMode::Architecture
-                && empty_tool_nudges < 5;
+                && empty_tool_nudges < max_stalls;
             let constrained_stalled = chat_res.tool_calls.is_empty()
                 && policy.mode == GovernanceMode::Constrained
                 && !merged_successfully
-                && empty_tool_nudges < 5
+                && empty_tool_nudges < max_stalls
                 && (truncated_in_thought
                     || has_code_fence
                     || staged_in_run
@@ -2977,14 +3049,14 @@ impl<'a> ReActEngine<'a> {
         let roadmap = std::fs::read_to_string(self.workspace_root.join(".ide/ARCHITECTURE_ROADMAP.md"))
             .unwrap_or_default();
         let initial_req = self.initial_prompt.borrow().clone();
-        let reason_stop = if empty_tool_nudges >= 5 {
-            "BLOQUÉ (5 relances consécutives sans appel d'outil ni conclusion)"
+        let reason_stop = if empty_tool_nudges >= 3 {
+            format!("BLOQUÉ ({} relances consécutives sans appel d'outil ni conclusion)", empty_tool_nudges)
         } else {
-            "FIN ANNONCÉE PAR LE WORKER (aucun appel d'outil sur le dernier tour)"
+            "FIN ANNONCÉE PAR LE WORKER (aucun appel d'outil sur le dernier tour)".to_string()
         };
 
-        let chunk_hint = if empty_tool_nudges >= 5 {
-            " IMPORTANT : le Worker vient de bloquer après 5 relances sans appel d'outil (souvent à cause d'un gros fichier envoyé d'un bloc) ; ordonne-lui de procéder par petits morceaux (`write_code` avec `stage_only: true` puis `append: true`, ~35 lignes / 1 test par appel)."
+        let chunk_hint = if empty_tool_nudges >= 3 {
+            " IMPORTANT : le Worker vient de bloquer après plusieurs relances sans appel d'outil (souvent à cause d'une sur-réflexion ou d'un gros fichier envoyé d'un bloc) ; ordonne-lui de procéder par petits morceaux (`write_code` avec `stage_only: true` puis `append: true` ou `edits`, ~35 lignes / 1 test par appel)."
         } else {
             ""
         };
@@ -3608,18 +3680,38 @@ fn apply_begin_patch_hunks(existing: &str, raw_patch: &str, file_rel: &str) -> R
     Ok(current)
 }
 
+/// Réduit automatiquement l'effort de réflexion après des tours bloqués sans appel d'outil
+/// afin d'éviter qu'un modèle local ne grille des tokens en sur-réflexion.
+fn effective_think_effort_after_stalls(base: &str, nudges: usize) -> String {
+    let norm = base.trim().to_lowercase();
+    if nudges == 0 || matches!(norm.as_str(), "off" | "none" | "false" | "") {
+        return base.to_string();
+    }
+    match nudges {
+        1 => match norm.as_str() {
+            "max" | "xhigh" | "high" => "medium".to_string(),
+            _ => base.to_string(),
+        },
+        2 => "low".to_string(),
+        _ => "off".to_string(),
+    }
+}
+
 /// Empêche `write_code` (`patch` sans `target`/`replacement` ni `append`) d'écraser
-/// accidentellement un fichier substantiel par un petit fragment de quelques lignes.
+/// accidentellement un fichier substantiel par un extrait partiel ou tronqué.
 fn check_write_code_clobber(existing: &str, raw_patch: &str, file_rel: &str) -> Result<(), String> {
     let existing_lines = existing.lines().count();
     let patch_lines = raw_patch.lines().count();
-    if existing.len() > 800
+    let too_short_small = existing.len() > 800
         && existing_lines > 25
         && raw_patch.len() < existing.len() / 3
-        && patch_lines < existing_lines / 3
-    {
+        && patch_lines < existing_lines / 3;
+    let too_short_large = existing_lines > 40
+        && raw_patch.len() < existing.len() / 2
+        && patch_lines < existing_lines / 2;
+    if too_short_small || too_short_large {
         return Err(format!(
-            "Refus d'écraser '{}' ({} octets, {} lignes) par un `patch` très court ({} octets, {} lignes) qui ressemble à un extrait partiel. Utilise `target` + `replacement` (sans `patch`) pour une édition ciblée, ou `append: true`.",
+            "Refus d'écraser '{}' ({} octets, {} lignes) par un `patch` trop court ({} octets, {} lignes) qui ressemble à un extrait partiel. Utilise `target` + `replacement`, `edits`, ou `start_line`/`end_line` pour une édition ciblée, ou `append: true`.",
             file_rel,
             existing.len(),
             existing_lines,
@@ -3633,6 +3725,16 @@ fn check_write_code_clobber(existing: &str, raw_patch: &str, file_rel: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn effective_think_effort_steps_down_on_stalls() {
+        assert_eq!(effective_think_effort_after_stalls("high", 0), "high");
+        assert_eq!(effective_think_effort_after_stalls("high", 1), "medium");
+        assert_eq!(effective_think_effort_after_stalls("xhigh", 1), "medium");
+        assert_eq!(effective_think_effort_after_stalls("high", 2), "low");
+        assert_eq!(effective_think_effort_after_stalls("high", 3), "off");
+        assert_eq!(effective_think_effort_after_stalls("off", 2), "off");
+    }
 
     #[test]
     fn check_write_code_clobber_rejects_short_fragment_overwrite() {

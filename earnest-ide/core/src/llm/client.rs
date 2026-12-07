@@ -128,38 +128,50 @@ impl LLMClient {
     }
 
     fn resolve_ollama_think(&self, effort: &str) -> Value {
-        if effort == "off" || effort == "none" || effort == "false" {
+        let eff = effort.trim().to_lowercase();
+        if matches!(eff.as_str(), "off" | "none" | "false" | "") {
             return serde_json::json!(false);
         }
         let cache = OLLAMA_THINK_CAPS.get_or_init(|| Mutex::new(HashMap::new()));
-        let supports_tiers = {
-            if let Ok(guard) = cache.lock() {
-                guard.get(&self.model).and_then(|v| v.as_bool())
-            } else {
-                None
-            }
-        };
-        let has_tiers = match supports_tiers {
-            Some(b) => b,
+        let key = format!("{}|{}", self.base_url.trim_end_matches('/'), self.model);
+        let cached_vals: Option<Vec<String>> = cache
+            .lock()
+            .ok()
+            .and_then(|guard| guard.get(&key).and_then(|v| v.as_array()).map(|arr| {
+                arr.iter().filter_map(|x| x.as_str().map(|s| s.to_lowercase())).collect()
+            }));
+        let vals = match cached_vals {
+            Some(v) => v,
             None => {
-                let show_url = format!("{}/api/show", self.base_url);
-                let mut found = false;
+                let show_url = format!("{}/api/show", self.base_url.trim_end_matches('/'));
+                let mut found = Vec::new();
                 if let Ok(resp) = self.client.post(&show_url).json(&serde_json::json!({ "model": self.model })).send() {
                     if let Ok(data) = resp.json::<Value>() {
                         if let Some(values) = data["thinking"]["values"].as_array() {
-                            found = values.iter().any(|v| v.as_str() == Some("low") || v.as_str() == Some("medium"));
+                            for v in values {
+                                if let Some(s) = v.as_str() {
+                                    found.push(s.to_lowercase());
+                                }
+                            }
                         }
                     }
                 }
                 if let Ok(mut guard) = cache.lock() {
-                    guard.insert(self.model.clone(), serde_json::json!(found));
+                    guard.insert(key, serde_json::json!(found));
                 }
                 found
             }
         };
-        if has_tiers {
-            let tier = if effort == "on" || effort == "true" { "low" } else { effort };
+        if vals.is_empty() {
+            return serde_json::json!(true);
+        }
+        let tier = if eff == "on" || eff == "true" { "low" } else { eff.as_str() };
+        if vals.iter().any(|v| v == tier) {
             serde_json::json!(tier)
+        } else if matches!(tier, "xhigh" | "max") && vals.iter().any(|v| v == "high") {
+            serde_json::json!("high")
+        } else if vals.iter().any(|v| v == "medium") && matches!(tier, "low" | "medium" | "high") {
+            serde_json::json!("medium")
         } else {
             serde_json::json!(true)
         }

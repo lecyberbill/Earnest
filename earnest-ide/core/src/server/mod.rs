@@ -1934,6 +1934,8 @@ Garde l'indentation appropriée.";
 
             let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
             let _ = tx.send(format!("event: init\ndata: {}\n\n", serde_json::json!({"status": "started"})).into_bytes());
+            let phase_state = std::sync::Arc::new(std::sync::Mutex::new(("🧠 Initialisation…".to_string(), 0usize)));
+            let phase_state_cb = std::sync::Arc::clone(&phase_state);
 
             thread::spawn(move || {
                 let conn = match get_connection(None) {
@@ -1950,6 +1952,19 @@ Garde l'indentation appropriée.";
                 let tx_trace = tx.clone();
 
                 let res = engine.run_with_callback_and_images(&prompt, &images, |r_id, step, s_type, t_name, pay, backend| {
+                    if let Ok(mut st) = phase_state_cb.lock() {
+                        st.1 = step;
+                        st.0 = match (s_type, t_name) {
+                            ("tool_call", Some("shadow_check")) => "🧪 Compilation & tests (shadow_check)…".to_string(),
+                            ("tool_call", Some("shadow_validate_and_merge")) => "🔀 Validation & fusion shadow…".to_string(),
+                            ("tool_call", Some("ask_architect")) => "🏛️ Escalade Architecte…".to_string(),
+                            ("tool_call", Some(t)) => format!("🔧 {}…", t),
+                            ("tool_output", _) => "🧠 Analyse du résultat…".to_string(),
+                            ("token", Some("thinking")) | ("thought", _) => "💭 Réflexion…".to_string(),
+                            ("token", _) => "✍️ Rédaction…".to_string(),
+                            _ => "⏳ Traitement…".to_string(),
+                        };
+                    }
                     let trace_json = serde_json::json!({
                         "run_id": r_id,
                         "step": step,
@@ -1986,11 +2001,33 @@ Garde l'indentation appropriée.";
             let headers = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n";
             if writer.write_all(headers).is_ok() {
                 let _ = writer.flush();
-                while let Ok(chunk) = rx.recv() {
-                    if writer.write_all(&chunk).is_err() {
-                        break;
+                let run_started = std::time::Instant::now();
+                loop {
+                    match rx.recv_timeout(std::time::Duration::from_secs(2)) {
+                        Ok(chunk) => {
+                            if writer.write_all(&chunk).is_err() {
+                                break;
+                            }
+                            let _ = writer.flush();
+                        }
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                            let (phase, step) = phase_state
+                                .lock()
+                                .map(|g| (g.0.clone(), g.1))
+                                .unwrap_or_else(|_| ("⏳ En cours…".to_string(), 0));
+                            let hb = serde_json::json!({
+                                "phase": phase,
+                                "step": step,
+                                "elapsed_s": run_started.elapsed().as_secs()
+                            });
+                            let msg = format!("event: heartbeat\ndata: {}\n\n", hb);
+                            if writer.write_all(msg.as_bytes()).is_err() {
+                                break;
+                            }
+                            let _ = writer.flush();
+                        }
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                     }
-                    let _ = writer.flush();
                 }
             }
             return;
@@ -2695,14 +2732,9 @@ Garde l'indentation appropriée.";
             let kb_path = resolve_kb_db_path();
             let now = chrono::Utc::now().to_rfc3339();
             if let Ok(conn) = rusqlite::Connection::open(&kb_path) {
-                conn.execute(
-                    "INSERT OR IGNORE INTO products (product_id, name, current_version) VALUES (?, ?, '1.0.0')",
-                    rusqlite::params![product_id, product_id],
-                ).ok();
                 match conn.execute(
-                    "UPDATE entries SET product_id = ?, kind = ?, title = ?, symptom = ?, cause = ?, correction = ?, example = ?, updated_at = ? WHERE entry_id = ?",
+                    "UPDATE entries SET kind = ?, title = ?, symptom = ?, cause = ?, correction = ?, example = ?, updated_at = ? WHERE entry_id = ?",
                     rusqlite::params![
-                        product_id,
                         kind,
                         title,
                         if symptom.is_empty() { None } else { Some(symptom) },
@@ -2829,7 +2861,7 @@ Garde l'indentation appropriée.";
                 c.arg("server.js");
                 (c, "node server.js".to_string(), root_path.clone())
             } else if has_pkg_start {
-                let mut c = if cfg!(target_os = "windows") {
+                let c = if cfg!(target_os = "windows") {
                     let mut w = crate::hidden_command("cmd");
                     w.args(["/C", "npm", "start"]);
                     w
@@ -2839,6 +2871,10 @@ Garde l'indentation appropriée.";
                     u
                 };
                 (c, "npm start".to_string(), root_path.clone())
+            } else if root_path.join("Cargo.toml").exists() && root_path.join("src").join("main.rs").exists() {
+                let mut c = crate::hidden_command("cargo");
+                c.args(["run", "--quiet"]);
+                (c, format!("cargo run (port {})", port), root_path.clone())
             } else if root_path.join("public").join("index.html").exists() {
                 let mut c = crate::hidden_command("py");
                 c.args(["-3", "-m", "http.server", &port.to_string()]);
@@ -2866,7 +2902,8 @@ Garde l'indentation appropriée.";
                     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
                     let mut ready = false;
                     let mut exited_status: Option<std::process::ExitStatus> = None;
-                    for _ in 0..20 {
+                    let max_polls = if label.starts_with("cargo ") { 60 } else { 20 };
+                    for _ in 0..max_polls {
                         if let Ok(Some(st)) = child.try_wait() {
                             exited_status = Some(st);
                             break;

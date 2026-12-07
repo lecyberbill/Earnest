@@ -13,10 +13,15 @@ pub struct SymbolSpec {
     pub postconditions: Vec<String>,
 }
 
+fn default_probe_runner() -> String {
+    "cli_exec".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProbeSpec {
     pub probe_id: String,
     /// 'static_ast' | 'cli_exec' | 'memory_sanitizer'
+    #[serde(default = "default_probe_runner")]
     pub runner: String,
     #[serde(default)]
     pub query: Option<String>,

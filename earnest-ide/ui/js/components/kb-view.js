@@ -368,6 +368,8 @@ export class KbView {
             const t = (k) => (window.t ? window.t(k) : k);
             const titleEl = modal.querySelector('span');
             if (titleEl) titleEl.textContent = t('kb.modal_title');
+            const prodSel = this.container.querySelector('#kb-new-product');
+            if (prodSel) prodSel.disabled = false;
             this.container.querySelector('#kb-new-title').value = '';
             this.container.querySelector('#kb-new-symptom').value = '';
             this.container.querySelector('#kb-new-correction').value = '';
@@ -418,7 +420,9 @@ export class KbView {
                 if (data.status === 'CREATED' || data.status === 'UPDATED') {
                     const savedId = data.entry_id || this.editingEntryId;
                     closeModal();
-                    this.container.querySelector('#kb-new-title').value = '';
+                    const prodSel = this.container.querySelector('#kb-new-product');
+            if (prodSel) prodSel.disabled = false;
+            this.container.querySelector('#kb-new-title').value = '';
                     this.container.querySelector('#kb-new-symptom').value = '';
                     this.container.querySelector('#kb-new-correction').value = '';
                     this.container.querySelector('#kb-new-example').value = '';
@@ -698,7 +702,10 @@ export class KbView {
                 }
                 this.container.querySelector('#kb-new-kind').value = item.kind || 'regle';
                 const prodSel = this.container.querySelector('#kb-new-product');
-                if (prodSel) prodSel.value = item.product_id || 'earnest';
+                if (prodSel) {
+                    prodSel.value = item.product_id || 'earnest';
+                    prodSel.disabled = true;
+                }
                 this.container.querySelector('#kb-new-title').value = item.title || '';
                 this.container.querySelector('#kb-new-symptom').value = item.symptom || '';
                 this.container.querySelector('#kb-new-correction').value = item.correction || '';

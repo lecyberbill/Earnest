@@ -370,7 +370,13 @@ impl ShadowRunner {
                         let error_message = if zero_tests_trap {
                             Some("Aucun test exécuté (running 0 tests) : un filtre cargo test qui ne matche aucun test est refusé.".to_string())
                         } else if !passed {
-                            Some(format!("Code de sortie: {} (attendu: {}). Stderr: {}", actual_code, expected_code, stderr.trim()))
+                            let err_trimmed = stderr.trim();
+                            let detail = if !err_trimmed.is_empty() {
+                                prioritize_diagnostic_output(err_trimmed, 1500)
+                            } else {
+                                prioritize_diagnostic_output(stdout.trim(), 1500)
+                            };
+                            Some(format!("Code de sortie: {} (attendu: {}). Détails:\n{}", actual_code, expected_code, detail))
                         } else {
                             None
                         };
@@ -380,7 +386,7 @@ impl ShadowRunner {
                             runner: probe.runner.clone(),
                             passed,
                             error_message,
-                            output: Some(format!("{}\n{}", stdout, stderr)),
+                            output: Some(prioritize_diagnostic_output(&format!("{}\n{}", stdout, stderr), 4000)),
                             duration_ms: start.elapsed().as_millis(),
                         }
                     }
@@ -556,12 +562,9 @@ impl ShadowRunner {
                 failure_reason: None,
             }
         } else {
-            // Échec : Rollback en shadow, l'espace réel reste 100% intact
-            let _ = crate::hidden_command("git")
-                .args(["reset", "--hard", "HEAD"])
-                .current_dir(&self.shadow_path)
-                .output();
-
+            // Échec : l'espace réel reste 100% intact (pas de merge_to_workspace).
+            // On conserve les modifications dans shadow_worktree pour que l'agent puisse corriger
+            // directement l'erreur avec `edits`/`target` sans perdre son travail stagé.
             ShadowExecutionResult {
                 success: false,
                 contract_id: contract.id.clone(),
@@ -640,16 +643,19 @@ impl ShadowRunner {
             cmds.push(("python", "python -m pytest -q".to_string()));
         }
 
-        // 3. Node / TypeScript (uniquement si node_modules est présent)
-        if self.shadow_path.join("package.json").is_file()
-            && self.shadow_path.join("node_modules").is_dir()
-        {
-            if self.shadow_path.join("tsconfig.json").is_file() {
+        // 3. Node / TypeScript (y compris Node 24 zéro-dépendance sans node_modules)
+        if self.shadow_path.join("package.json").is_file() {
+            let has_node_modules = self.shadow_path.join("node_modules").is_dir();
+            if has_node_modules && self.shadow_path.join("tsconfig.json").is_file() {
                 cmds.push(("typescript", "npx tsc --noEmit".to_string()));
             }
             if let Ok(pkg) = fs::read_to_string(self.shadow_path.join("package.json")) {
                 if pkg.contains("\"test\"") && !pkg.contains("no test specified") {
-                    cmds.push(("node", "npm test".to_string()));
+                    if has_node_modules {
+                        cmds.push(("node", "npm test".to_string()));
+                    } else {
+                        cmds.push(("node", "node --test".to_string()));
+                    }
                 }
             }
         }
@@ -824,7 +830,12 @@ impl ShadowRunner {
         let out = run_command_with_timeout(&mut cmd, 60, &cmd_display)?;
         let exit_code = out.status.code().unwrap_or(-1);
         let stdout = prioritize_diagnostic_output(&String::from_utf8_lossy(&out.stdout), 8_000);
-        let stderr = prioritize_diagnostic_output(&String::from_utf8_lossy(&out.stderr), 8_000);
+        let mut stderr = prioritize_diagnostic_output(&String::from_utf8_lossy(&out.stderr), 8_000);
+        let dom_warnings = check_html_js_dom_coherence(&self.shadow_path);
+        if !dom_warnings.is_empty() {
+            let warn_block = format!("\n[DOM COHERENCE WARNING]\n{}", dom_warnings.join("\n"));
+            stderr.push_str(&warn_block);
+        }
 
         Ok(serde_json::json!({
             "status": if out.status.success() { "ok" } else { "failed" },
@@ -832,6 +843,7 @@ impl ShadowRunner {
             "exit_code": exit_code,
             "stdout": stdout,
             "stderr": stderr,
+            "dom_coherence_warnings": dom_warnings,
         }))
     }
 }
@@ -874,36 +886,53 @@ fn run_command_with_timeout(
 ) -> Result<std::process::Output, String> {
     use std::io::Read;
     use std::process::Stdio;
+    use std::sync::{mpsc, Arc, Mutex};
     use std::time::{Duration, Instant};
+
+    fn spawn_pipe_reader(
+        pipe: Option<impl Read + Send + 'static>,
+    ) -> (Arc<Mutex<Vec<u8>>>, mpsc::Receiver<()>) {
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let buf_c = Arc::clone(&buf);
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            if let Some(mut p) = pipe {
+                let mut tmp = [0u8; 4096];
+                while let Ok(n) = p.read(&mut tmp) {
+                    if n == 0 {
+                        break;
+                    }
+                    if let Ok(mut g) = buf_c.lock() {
+                        g.extend_from_slice(&tmp[..n]);
+                    }
+                }
+            }
+            let _ = tx.send(());
+        });
+        (buf, rx)
+    }
 
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Échec lancement '{}': {}", label, e))?;
 
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-    let t_out = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut p) = stdout_pipe {
-            let _ = p.read_to_end(&mut buf);
-        }
-        buf
-    });
-    let t_err = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut p) = stderr_pipe {
-            let _ = p.read_to_end(&mut buf);
-        }
-        buf
-    });
+    let (out_buf, out_done) = spawn_pipe_reader(child.stdout.take());
+    let (err_buf, err_done) = spawn_pipe_reader(child.stderr.take());
 
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let stdout = t_out.join().unwrap_or_default();
-                let stderr = t_err.join().unwrap_or_default();
+                let out_ok = out_done.recv_timeout(Duration::from_millis(350)).is_ok();
+                let err_ok = err_done.recv_timeout(Duration::from_millis(350)).is_ok();
+                let stdout = out_buf.lock().map(|g| g.clone()).unwrap_or_default();
+                let mut stderr = err_buf.lock().map(|g| g.clone()).unwrap_or_default();
+                if !out_ok || !err_ok {
+                    stderr.extend_from_slice(
+                        b"\n[AVERTISSEMENT] Un sous-processus enfant a garde stdout/stderr ouvert apres la fin du runner (pensez a kill() + wait() vos processus dans les tests).\n",
+                    );
+                }
                 return Ok(std::process::Output {
                     status,
                     stdout,
@@ -921,8 +950,8 @@ fn run_command_with_timeout(
                     }
                     let _ = child.kill();
                     let _ = child.wait();
-                    let _ = t_out.join();
-                    let _ = t_err.join();
+                    let _ = out_done.recv_timeout(Duration::from_millis(300));
+                    let _ = err_done.recv_timeout(Duration::from_millis(300));
                     return Err(format!(
                         "Timeout ({}s) sur '{}' — arbre de processus terminé pour éviter tout verrou LNK1104.",
                         timeout_secs, label
@@ -963,9 +992,114 @@ fn has_any_passed_tests(stdout: &str) -> bool {
     false
 }
 
+/// Vérifie la cohérence statique des IDs DOM entre les fichiers `.html` et `.js` du shadow worktree.
+fn check_html_js_dom_coherence(root: &std::path::Path) -> Vec<String> {
+    use std::collections::HashSet;
+
+    fn collect_files(dir: &std::path::Path, htmls: &mut Vec<std::path::PathBuf>, jss: &mut Vec<std::path::PathBuf>) {
+        if htmls.len() + jss.len() >= 80 {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else { return; };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name_s = name.to_string_lossy();
+            if path.is_dir() {
+                if matches!(name_s.as_ref(), "node_modules" | ".git" | ".ide" | "target" | "dist" | "build") {
+                    continue;
+                }
+                collect_files(&path, htmls, jss);
+            } else if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+                if ext.eq_ignore_ascii_case("html") {
+                    htmls.push(path);
+                } else if ext.eq_ignore_ascii_case("js") || ext.eq_ignore_ascii_case("mjs") {
+                    jss.push(path);
+                }
+            }
+        }
+    }
+
+    fn extract_attr_ids(content: &str, out: &mut HashSet<String>) {
+        for pat in ["id=\"", "id='"] {
+            let quote = pat.chars().last().unwrap_or('"');
+            let mut rest = content;
+            while let Some(pos) = rest.find(pat) {
+                let after = &rest[pos + pat.len()..];
+                if let Some(end) = after.find(quote) {
+                    let id = after[..end].trim();
+                    if !id.is_empty() && !id.contains("${") && !id.contains(' ') {
+                        out.insert(id.to_string());
+                    }
+                    rest = &after[end + 1..];
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+
+    fn extract_js_refs(content: &str, out: &mut Vec<String>) {
+        for pat in ["getElementById(\"", "getElementById('", "querySelector(\"#", "querySelector('#"] {
+            let quote = if pat.contains('"') { '"' } else { '\'' };
+            let mut rest = content;
+            while let Some(pos) = rest.find(pat) {
+                let after = &rest[pos + pat.len()..];
+                if let Some(end) = after.find(quote) {
+                    let id = after[..end].trim();
+                    if !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) {
+                        out.push(id.to_string());
+                    }
+                    rest = &after[end + 1..];
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+
+    let mut htmls = Vec::new();
+    let mut jss = Vec::new();
+    collect_files(root, &mut htmls, &mut jss);
+    if htmls.is_empty() || jss.is_empty() {
+        return Vec::new();
+    }
+
+    let mut declared_ids = HashSet::new();
+    for h in &htmls {
+        if let Ok(txt) = std::fs::read_to_string(h) {
+            extract_attr_ids(&txt, &mut declared_ids);
+        }
+    }
+
+    let mut js_contents = Vec::new();
+    for j in &jss {
+        if let Ok(txt) = std::fs::read_to_string(j) {
+            extract_attr_ids(&txt, &mut declared_ids);
+            js_contents.push((j.strip_prefix(root).unwrap_or(j).to_string_lossy().to_string(), txt));
+        }
+    }
+
+    let mut warnings = Vec::new();
+    let mut seen = HashSet::new();
+    for (rel, txt) in js_contents {
+        let mut refs = Vec::new();
+        extract_js_refs(&txt, &mut refs);
+        for id in refs {
+            if !declared_ids.contains(&id) && seen.insert(id.clone()) {
+                warnings.push(format!(
+                    "ID DOM '#{}' référencé dans '{}' mais introuvable dans les fichiers .html",
+                    id, rel
+                ));
+            }
+        }
+    }
+    warnings
+}
+
 #[cfg(test)]
 mod tests {
-    use super::has_any_passed_tests;
+    use super::{check_html_js_dom_coherence, has_any_passed_tests};
 
     #[test]
     fn has_any_passed_tests_ignores_empty_doctests_when_suite_passed() {
@@ -974,6 +1108,23 @@ mod tests {
 
         let none = "running 0 tests\ntest result: ok. 0 passed; 0 failed;\n";
         assert!(!has_any_passed_tests(none));
+    }
+
+    #[test]
+    fn check_html_js_dom_coherence_flags_missing_ids() {
+        let tmp = std::env::temp_dir().join(format!("earnest_dom_coh_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(tmp.join("index.html"), r#"<div id="tree-body"></div>"#).unwrap();
+        std::fs::write(
+            tmp.join("app.js"),
+            r#"const a = document.getElementById('tree-body'); const b = document.getElementById('file-tree-body');"#,
+        )
+        .unwrap();
+        let warns = check_html_js_dom_coherence(&tmp);
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert_eq!(warns.len(), 1);
+        assert!(warns[0].contains("file-tree-body"));
     }
 }
 

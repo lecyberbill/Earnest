@@ -203,6 +203,22 @@ This log documents the real end-to-end runs executed on **Operation Center** (`e
 
 ---
 
+### Run 14 — IDE Dual-Head Reliability, Non-Destructive Shadow & `SVG_Studio` / `PulseDB` E2E (`2026-12-07`)
+- **Earnest IDE Reliability & UX Upgrades**:
+  - **Ollama Effort Fallback & `ANTI-STALL`** (`earnest-ide/core/src/llm/client.rs` & `engine/react.rs`): cached `/api/show` `thinking.values` with safe `xhigh`/`max` → `high` fallback; added `effective_think_effort_after_stalls` (automatic step-down `high/xhigh/max → medium → low → off` across consecutive no-tool turns) and reduced Dual-Head stall escalation threshold from `5` to `3`.
+  - **Live SSE Heartbeat** (`earnest-ide/core/src/server/mod.rs` & `earnest-ide/ui/js/app.js`): emitted `event: heartbeat` every `2 s` during silent compilation/inference phases (`phase`, `step`, `elapsed_s`) rendered in `.ide-live-heartbeat`.
+  - **Governance & Shadow Fluidity** (`earnest-ide/core/src/governance/invariants.rs`, `shadow.rs`, `engine/react.rs`):
+    - Added `#[serde(default = "default_probe_runner")]` (`"cli_exec"`) on `ProbeSpec::runner` and zero-dep `node --test` detection in `detect_project_verification_commands` (without requiring `node_modules`).
+    - Added `check_html_js_dom_coherence` in `run_shadow_check` to catch orphan `getElementById`/`querySelector('#...')` references across `.html` and `.js`.
+    - Tightened `check_write_code_clobber` (`< 50%` on files `> 40` lines).
+    - Removed destructive `git reset --hard HEAD` on probe failure in `shadow_worktree`, included `prioritize_diagnostic_output(stdout)` in `error_message` when `stderr` is empty, added `350 ms` non-blocking pipe drain in `run_command_with_timeout` (avoiding hangs when test children leak pipes), honored stringified `files` + per-item `stage_only` + optional/auto-inferred `target_contract_id`, and triggered proactive Architect consultation (`guidance`) at `consecutive_failures == 2`.
+  - **KB Edit & Rust Preview Live** (`earnest-ide/core/src/server/mod.rs` & `ui/js/components/kb-view.js`): fixed `/api/ide/kb/update` omitting immutable `product_id` from SQL `UPDATE`, disabled `#kb-new-product` in edit mode, and added `Cargo.toml` + `src/main.rs` (`cargo run --quiet`) support in `/api/ide/preview/start`.
+- **Dual-Head E2E Validation (`qwen4:35b-a3b` + `deepseek_cloud`/`deepseek-flash`)**:
+  - **`D:\Projet\SVG_Studio`** (Node.js 24 ESM, 0 npm deps, 10 contracts `C1–C10`): delivered all 13 files; `node --test` → **`17/17` passed, `0` failed** (`229 ms`, including HTTP CRUD, path traversal `403`, `SIGTERM` server shutdown, DOM ID coherence, SVG export).
+  - **`D:\Projet\PulseDB`** (Rust 100% `std` Time-Series engine + HTTP/1.1 + SSE + HTML/JS dashboard, 12 contracts `C1–C12`): continuation run `run_d1f7c61c2b2e` completed in `199,575 ms` (`589,997` local tokens at `0 €` + `2,228` cloud tokens, `12/12` contracts merged); `cargo test` → **`11/11` passed, `0` failed** (`8` unit + `3` integration, `0.08 s`); `cargo clippy --all-targets -- -D warnings` → **0 warnings** (`0.30 s`).
+
+---
+
 ## 2. Supporting Cargo, Node & Release Build Suites
 
 | Crate / Target | Test / Build Result | Notes |
@@ -214,10 +230,10 @@ This log documents the real end-to-end runs executed on **Operation Center** (`e
 | `crates/earnest-browser` | **2 unit OK** | `HTTP/1.1` CDP + Edge priority |
 | `crates/js-syntax-check` | **6 unit + 6 integration + 1 doctest OK** | Exposed via `check_js_syntax` / `check_diagnostics` |
 | `earnest-core` | **34 unit tests OK** | Includes `rrf_merge_deduplicates_and_boosts_multi_engine_hits`, `ssrf_guard_blocks_private_and_loopback_hosts`, `filter_relevant_results_drops_unrelated_bing_noise` |
-| `earnest-ide/core` | **38 tests OK** (27 unit + 1 `earnest_gov_mcp` + 6 `governance_tests` + 4 `json_repair_robustness`) | Includes `has_any_passed_tests_ignores_empty_doctests_when_suite_passed`, `decodes_base64_with_optional_data_url_prefix`, `builds_deepseek_multipart_with_purpose_before_file`, `filter_relevant_results_drops_unrelated_bing_noise` |
+| `earnest-ide/core` | **29 unit tests OK** | Includes `effective_think_effort_steps_down_on_stalls`, `check_html_js_dom_coherence_flags_missing_ids`, `has_any_passed_tests_ignores_empty_doctests_when_suite_passed`, `decodes_base64_with_optional_data_url_prefix`, `filter_relevant_results_drops_unrelated_bing_noise` |
 | `earnest-ide/ui/js/i18n.js` | **`node --check` exit 0** | Full FR/EN keys for dual-head extended autonomy, Mode 1 Dual-Head & live HITL |
-| `earnest-ide/ui/js/app.js` | **`node --check` exit 0** | `.ide-plan-panel`, `#llm-choose-mode1-bicephale`, `#btn-mode1-delegate`, disabled-provider guard, `Ctrl+V`/Drag&Drop/`📎`, `.run-model-badge`, `🌐 Preview`, Markdown export |
-| `earnest-ide/ui/js/components/kb-view.js` | **`node --check` exit 0** | Defensive `bindEvents()`, single `loadProducts()`, `8s` fetch timeout |
+| `earnest-ide/ui/js/app.js` | **`node --check` exit 0** | `.ide-plan-panel`, `.ide-live-heartbeat`, `#llm-choose-mode1-bicephale`, `#btn-mode1-delegate`, `Ctrl+V`/Drag&Drop/`📎`, `.run-model-badge`, `🌐 Preview`, Markdown export |
+| `earnest-ide/ui/js/components/kb-view.js` | **`node --check` exit 0** | Defensive `bindEvents()`, single `loadProducts()`, `8s` fetch timeout, disabled `product_id` on edit |
 | `ui/js/components/run-console.js` | **`node --check` exit 0** | `#ask-user-banner`, `#plan-panel` auto-finalization, dynamic `#effort-selector` |
 | `src-tauri` (`earnest-desktop`) | **`cargo build --release` OK** (`31.93 s`) | Includes `resvg` SVG/PNG/JPEG in `create_docx`/`create_pdf`, dynamic `Effort`, `preserve_thinking` |
-| `earnest-ide/src-tauri` (`earnest-ide-desktop`) | **`cargo build --release` OK** (`1m 19s`) | Includes `ask_architect` Mode 1 Phase 2, Preview `8s`/`Escape`, `write_code` `edits`/`start_line`, `prioritize_diagnostic_output`, WebView2 anti-freeze (`100ms` throttle, lazy `thought`) |
+| `earnest-ide/src-tauri` (`earnest-ide-desktop`) | **`cargo build --release` OK** (`27.86 s`) | Includes SSE heartbeat, `ANTI-STALL` effort step-down, non-destructive shadow + `350ms` pipe drain, `check_html_js_dom_coherence`, `architect_advice` (`guidance`), KB update fix, Rust `Cargo.toml` Preview |

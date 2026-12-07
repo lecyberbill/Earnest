@@ -2466,6 +2466,21 @@ document.addEventListener('DOMContentLoaded', () => {
                     if (!dataLine) continue;
                     try {
                         const payload = JSON.parse(dataLine.replace('data: ', ''));
+                        if (eventType === 'heartbeat') {
+                            let hb = assistantBubble.querySelector('.ide-live-heartbeat');
+                            if (!hb) {
+                                hb = document.createElement('div');
+                                hb.className = 'ide-live-heartbeat';
+                                hb.style.cssText = 'margin:4px 0;padding:3px 8px;border-radius:4px;background:rgba(56,189,248,0.08);border:1px solid rgba(56,189,248,0.25);color:#7dd3fc;font-size:0.72rem;display:flex;justify-content:space-between;align-items:center;';
+                            }
+                            const phaseTxt = payload.phase || '⏳ En cours…';
+                            const stepTxt = payload.step ? `étape ${payload.step}` : 'démarrage';
+                            const elapsedTxt = typeof payload.elapsed_s === 'number' ? `${payload.elapsed_s}s` : '';
+                            hb.textContent = `${phaseTxt} (${stepTxt}${elapsedTxt ? ` · ${elapsedTxt}` : ''})`;
+                            assistantBubble.appendChild(hb);
+                            chatStream.scrollTop = chatStream.scrollHeight;
+                            continue;
+                        }
                         if (eventType === 'plan_update') {
                             let planBox = assistantBubble.querySelector('.ide-plan-panel');
                             if (!planBox) {
@@ -2581,6 +2596,8 @@ document.addEventListener('DOMContentLoaded', () => {
                                 assistantBubble._tokTimer = null;
                             }
                             if (assistantBubble._tokQueue) assistantBubble._tokQueue.length = 0;
+                            const oldHb = assistantBubble.querySelector('.ide-live-heartbeat');
+                            if (oldHb) oldHb.remove();
                             const oldStream = assistantBubble.querySelector('.live-token-stream');
                             if (oldStream) oldStream.remove();
                             const thoughtDiv = document.createElement('div');
@@ -2619,6 +2636,8 @@ document.addEventListener('DOMContentLoaded', () => {
                                 firstTrace.remove();
                             }
                         } else if (payload.step_type === 'tool_call' || payload.step_type === 'action') {
+                            const oldHb = assistantBubble.querySelector('.ide-live-heartbeat');
+                            if (oldHb) oldHb.remove();
                             const oldStream = assistantBubble.querySelector('.live-token-stream');
                             if (oldStream) oldStream.remove();
                             const actionDiv = document.createElement('div');
@@ -2694,6 +2713,8 @@ document.addEventListener('DOMContentLoaded', () => {
                             } catch (_) { }
                         } else if (eventType === 'completed' || payload.status === 'completed' || payload.status === 'success' || (payload.status && payload.status.startsWith('awaiting_approval'))) {
                             // Réponse finale terminée ou interrompue pour approbation
+                            const oldHb = assistantBubble.querySelector('.ide-live-heartbeat');
+                            if (oldHb) oldHb.remove();
                             const oldStream = assistantBubble.querySelector('.live-token-stream');
                             if (oldStream) oldStream.remove();
                             const finalAnswer = document.createElement('div');
@@ -2760,6 +2781,8 @@ document.addEventListener('DOMContentLoaded', () => {
                             loadTree();
                             if (typeof refreshGovernanceStatus === 'function') refreshGovernanceStatus();
                         } else if (eventType === 'error' || payload.error) {
+                            const oldHb = assistantBubble.querySelector('.ide-live-heartbeat');
+                            if (oldHb) oldHb.remove();
                             const errDiv = document.createElement('div');
                             errDiv.style.color = 'var(--accent-rose)';
                             errDiv.textContent = `⚠️ Erreur : ${payload.error || 'Erreur inconnue'}`;

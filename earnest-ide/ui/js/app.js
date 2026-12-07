@@ -2056,15 +2056,23 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // Explorateur de base récursif (dossiers extensibles / refermables)
+    let _treeLoadSeq = 0;
     async function loadTree() {
         const treeRoot = document.getElementById('tree-root');
-        treeRoot.innerHTML = '';
-        await renderDirectoryNode(treeRoot, state.currentRoot, 0);
+        if (!treeRoot) return;
+        const seq = ++_treeLoadSeq;
+        const frag = document.createDocumentFragment();
+        const ok = await renderDirectoryNode(frag, state.currentRoot, 0);
+        if (seq !== _treeLoadSeq) return; // Une requête plus récente est en cours
+        if (ok) {
+            treeRoot.replaceChildren(frag);
+        }
     }
 
     async function renderDirectoryNode(containerEl, dirPath, depth) {
         try {
             const res = await fetch(`/api/ide/tree?root=${encodeURIComponent(dirPath)}`);
+            if (!res.ok) return false;
             const data = await res.json();
             const entries = data.entries || [];
 
@@ -2134,8 +2142,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
                 containerEl.appendChild(nodeWrapper);
             });
+            return true;
         } catch (e) {
-            containerEl.innerHTML = `<div style="color:var(--accent-rose); font-size:0.75rem; padding:0.5rem;">Erreur dossier: ${e.message}</div>`;
+            return false;
         }
     }
 

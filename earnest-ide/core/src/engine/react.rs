@@ -360,53 +360,67 @@ impl<'a> ReActEngine<'a> {
 
                 // Exécution dans le shadow worktree (mono-fichier ou multi-fichiers atomique via `files`)
                 let runner = ShadowRunner::new(&self.workspace_root, &policy.shadow_env.path, policy.shadow_env.timeout_ms);
-                if is_stage_only {
-                    if let Err(e) = runner.prepare_shadow_worktree() {
-                        return (serde_json::json!({"status": "error", "error": e}).to_string(), None);
-                    }
-                    let shadow_root = self.workspace_root.join(&policy.shadow_env.path);
+                let shadow_root = self.workspace_root.join(&policy.shadow_env.path);
+                let stage_into_shadow = || -> Result<Vec<String>, String> {
+                    runner.prepare_shadow_worktree()?;
                     let mut staged = Vec::new();
                     if let Some(files_arr) = files_slice {
                         for item in files_arr {
                             let raw_f = item["target_file"].as_str().or_else(|| item["path"].as_str()).unwrap_or("");
-                            let f_owned = match ShadowRunner::normalize_rel_path(&self.workspace_root, raw_f) {
-                                Ok(rel) => rel,
-                                Err(e) => return (serde_json::json!({"status": "error", "error": e}).to_string(), None),
-                            };
+                            let f_owned = ShadowRunner::normalize_rel_path(&self.workspace_root, raw_f)?;
                             let f = f_owned.as_str();
                             let p = item["patch"].as_str().or_else(|| item["content"].as_str()).unwrap_or("");
                             if !f.is_empty() {
-                                match resolve_patch(f, p, item) {
-                                    Ok(resolved) => {
-                                        let dest = shadow_root.join(f);
-                                        if let Some(parent) = dest.parent() { std::fs::create_dir_all(parent).ok(); }
-                                        if let Err(e) = std::fs::write(&dest, resolved) {
-                                            return (serde_json::json!({"status": "error", "error": e.to_string()}).to_string(), None);
-                                        }
-                                        staged.push(f.to_string());
-                                    }
-                                    Err(e) => return (serde_json::json!({"status": "error", "error": e}).to_string(), None),
-                                }
+                                let resolved = resolve_patch(f, p, item)?;
+                                let dest = shadow_root.join(f);
+                                if let Some(parent) = dest.parent() { std::fs::create_dir_all(parent).ok(); }
+                                std::fs::write(&dest, resolved).map_err(|e| e.to_string())?;
+                                staged.push(f.to_string());
                             }
                         }
                     } else if !target_file.is_empty() {
-                        match resolve_patch(target_file, patch, args) {
-                            Ok(resolved) => {
-                                let dest = shadow_root.join(target_file);
-                                if let Some(parent) = dest.parent() { std::fs::create_dir_all(parent).ok(); }
-                                if let Err(e) = std::fs::write(&dest, resolved) {
-                                    return (serde_json::json!({"status": "error", "error": e.to_string()}).to_string(), None);
-                                }
-                                staged.push(target_file.to_string());
-                            }
-                            Err(e) => return (serde_json::json!({"status": "error", "error": e}).to_string(), None),
-                        }
+                        let resolved = resolve_patch(target_file, patch, args)?;
+                        let dest = shadow_root.join(target_file);
+                        if let Some(parent) = dest.parent() { std::fs::create_dir_all(parent).ok(); }
+                        std::fs::write(&dest, resolved).map_err(|e| e.to_string())?;
+                        staged.push(target_file.to_string());
                     }
+                    Ok(staged)
+                };
+
+                if is_stage_only {
+                    let staged = match stage_into_shadow() {
+                        Ok(s) => s,
+                        Err(e) => return (serde_json::json!({"status": "error", "error": e}).to_string(), None),
+                    };
                     return (serde_json::json!({
                         "status": "STAGED",
                         "staged_files": staged,
                         "message": "Fichier(s) écrit(s) dans le shadow worktree sans exécution des sondes. Utilise `shadow_check` pour tester ou `shadow_validate_and_merge` / `write_code` (sans `stage_only`) pour valider et fusionner."
                     }).to_string(), None);
+                }
+
+                // Si des `mod foo;` sont déjà déclarés dans src/lib.rs ou src/main.rs mais absents du shadow worktree,
+                // on stage automatiquement sans lancer `cargo test` (évite les faux échecs E0583 pendant le staging).
+                let has_pending_patch = files_slice.is_some()
+                    || !patch.is_empty()
+                    || args["target"].as_str().is_some()
+                    || args["edits"].as_array().is_some();
+                if has_pending_patch {
+                    if let Ok(staged) = stage_into_shadow() {
+                        let missing = missing_declared_rust_modules(&shadow_root, &self.workspace_root);
+                        if !missing.is_empty() {
+                            return (serde_json::json!({
+                                "status": "STAGED_INCOMPLETE_CRATE",
+                                "staged_files": staged,
+                                "missing_modules": missing,
+                                "message": format!(
+                                    "Modules Rust déclarés mais encore absents ({}) : écriture stagée dans shadow_worktree sans lancer cargo_test ni compter d'échec. Crée d'abord ces modules.",
+                                    missing.join(", ")
+                                )
+                            }).to_string(), None);
+                        }
+                    }
                 }
 
                 let target_contract = match inv_file.contracts.iter().find(|c| c.id == target_contract_id) {
@@ -729,6 +743,9 @@ impl<'a> ReActEngine<'a> {
                         let _ = std::fs::create_dir_all(parent);
                     }
                     let _ = std::fs::write(&roadmap_path, summary);
+                    if self.is_real_worker_local() {
+                        let _ = shard_roadmap_to_steps(&self.workspace_root, summary);
+                    }
                 }
                 let inv_path = self.workspace_root.join(&policy.invariants_file);
                 if !inv_path.is_file() {
@@ -1843,7 +1860,13 @@ impl<'a> ReActEngine<'a> {
             ),
             GovernanceMode::Normal if mode1_bi => "MODE 1 BICÉPHALE (PHASE 1 — CADRAGE / VIBE CODING) : Tu es l'Architecte. Échange librement avec l'utilisateur pour explorer le code, lever les ambiguïtés (`ask_user_question` si besoin) et border l'objectif. Ne fais PAS encore de gros chantiers d'implémentation toi-même : dès que l'utilisateur valide le plan (ou te demande de déléguer), appelle `delegate_to_worker(brief, target_files, verification_cmd)` pour passer la main au Worker local.".to_string(),
             GovernanceMode::Normal => "MODE 1 (NORMAL) : Tu as un accès libre aux outils de développement usuels. Garde ta réflexion (thinking) très courte (quelques lignes max, JAMAIS de brouillons de code complets dedans) et passe immédiatement à l'action avec 'write_file' / 'edit_file' fichier par fichier, puis vérifie avec 'terminal_exec'.".to_string(),
-            GovernanceMode::Architecture => "MODE 3 (ARCHITECTURE / SPEC-FIRST) : Garde ta réflexion (thinking) très courte et factuelle. Interdiction FORMELLE d'écrire ou modifier du code source directement. Conçois uniquement l'architecture et formalise les contrats d'invariants ('add_invariant' avec id, title, statement, target_file, test_query) puis demande la validation humaine via 'request_architecture_review'. IMPORTANT : dans `request_architecture_review(summary)`, rédige une FEUILLE DE ROUTE EXÉCUTABLE et auto-suffisante pour un petit modèle en Mode 2 (fichiers exacts à créer, packages/versions exacts vérifiés via web_search/web_fetch si besoin, signatures/endpoints exacts, étapes ordonnées et commandes de test) afin qu'il n'ait qu'à dérouler sans poser aucune question.".to_string(),
+            GovernanceMode::Architecture => {
+                let mut base = "MODE 3 (ARCHITECTURE / SPEC-FIRST) : Garde ta réflexion (thinking) très courte et factuelle. Interdiction FORMELLE d'écrire ou modifier du code source directement. Conçois uniquement l'architecture et formalise les contrats d'invariants ('add_invariant' avec id, title, statement, target_file, test_query) puis demande la validation humaine via 'request_architecture_review'. IMPORTANT : dans `request_architecture_review(summary)`, rédige une FEUILLE DE ROUTE EXÉCUTABLE et auto-suffisante pour un petit modèle en Mode 2 (fichiers exacts à créer, packages/versions exacts vérifiés via web_search/web_fetch si besoin, signatures/endpoints exacts, étapes ordonnées et commandes de test) afin qu'il n'ait qu'à dérouler sans poser aucune question.".to_string();
+                if self.is_real_worker_local() {
+                    base.push_str(" WORKER LOCAL DÉTECTÉ : découpe clairement la feuille de route par sections `## Étape N — ...` (1 module/fichier par section, en posant `src/lib.rs` / points d'entrée en dernier ou en rappelant `stage_only: true` jusqu'à complétion) ; elles seront automatiquement extraites en fiches `.ide/steps/step_XX.md` pour que le Worker local reste focalisé étape par étape.");
+                }
+                base
+            }
             GovernanceMode::Constrained => "MODE 2 (CONTRAINT PAR INVARIANTS) : Garde ta réflexion (thinking) très courte et factuelle ; passe directement aux appels d'outils. Suis étape par étape la `[FEUILLE DE ROUTE D'ARCHITECTURE VALIDÉE]` ci-dessous sans poser de question. Toute modification de code passe IMPÉRATIVEMENT par 'write_code' et est validée en sandbox isolée (shadow worktree) par les sondes scellées. Modifie UN seul fichier à la fois : utilise 'target'/'replacement' (sans 'patch') pour les éditions ciblées, ou 'stage_only: true' fichier par fichier puis 'shadow_check(check_only: true)' pour vérifier la compilation avant 'shadow_validate_and_merge'. Pendant une correction multi-fichiers, passe TOUJOURS 'stage_only: true' jusqu'à ce que 'shadow_check' soit vert. Les fichiers déjà présents sur le disque ou stagés dans le shadow worktree sont conservés. Dès que la fusion réussit et les sondes passent, fournis ta réponse finale sans appel inutile. Si tu coinces sur une erreur persistante, appelle `ask_architect` pour consulter le modèle Architecte, ou `request_contract_mutation` si un contrat est bloquant.".to_string(),
         };
 
@@ -1864,6 +1887,21 @@ impl<'a> ReActEngine<'a> {
                     ctx.push_str("\n\n[FEUILLE DE ROUTE D'ARCHITECTURE VALIDÉE — EXÉCUTE SANS POSER DE QUESTION]\n");
                     ctx.push_str(&bounded);
                     ctx.push('\n');
+                }
+            }
+            let steps_dir = self.workspace_root.join(".ide/steps");
+            if let Ok(entries) = std::fs::read_dir(&steps_dir) {
+                let mut step_files: Vec<String> = entries
+                    .flatten()
+                    .filter_map(|e| e.file_name().to_str().map(|s| format!(".ide/steps/{}", s)))
+                    .collect();
+                step_files.sort();
+                if !step_files.is_empty() {
+                    ctx.push_str(&format!(
+                        "\n[FICHES D'ÉTAPES DISPONIBLES ({}) : {}]\n(Lis la fiche de ton étape courante via `read_file` si la roadmap est tronquée.)\n",
+                        step_files.len(),
+                        step_files.join(", ")
+                    ));
                 }
             }
             let runner = ShadowRunner::new(&self.workspace_root, &policy.shadow_env.path, policy.shadow_env.timeout_ms);
@@ -2902,6 +2940,25 @@ impl<'a> ReActEngine<'a> {
         None
     }
 
+    fn is_real_worker_local(&self) -> bool {
+        let Some((_, real_id)) = self.resolve_architect_pair() else {
+            return false;
+        };
+        let backends = if !self.router.backends.is_empty() {
+            self.router.backends.clone()
+        } else {
+            LLMRouter::from_db(self.conn).backends
+        };
+        backends
+            .iter()
+            .find(|b| b.id == real_id || b.model == real_id || b.name == real_id)
+            .map(|b| is_local_backend(&b.provider_type, &b.base_url))
+            .unwrap_or_else(|| {
+                let low = real_id.to_lowercase();
+                low.contains("ollama") || low.contains("qwen") || low.contains("lmstudio")
+            })
+    }
+
     fn resolve_architect_pair(&self) -> Option<(String, String)> {
         self.resolve_architect_config().map(|(a, r, _)| (a, r))
     }
@@ -3678,6 +3735,83 @@ fn apply_begin_patch_hunks(existing: &str, raw_patch: &str, file_rel: &str) -> R
         })?;
     }
     Ok(current)
+}
+
+/// Détecte les modules `mod foo;` / `pub mod foo;` déclarés dans `src/lib.rs` ou `src/main.rs`
+/// qui n'ont pas encore de fichier `src/foo.rs` ni `src/foo/mod.rs`.
+fn missing_declared_rust_modules(shadow_root: &Path, workspace_root: &Path) -> Vec<String> {
+    if !shadow_root.join("Cargo.toml").is_file() && !workspace_root.join("Cargo.toml").is_file() {
+        return Vec::new();
+    }
+    let mut missing = Vec::new();
+    for root_file in ["src/lib.rs", "src/main.rs"] {
+        let shadow_f = shadow_root.join(root_file);
+        let ws_f = workspace_root.join(root_file);
+        let content = std::fs::read_to_string(&shadow_f)
+            .or_else(|_| std::fs::read_to_string(&ws_f))
+            .unwrap_or_default();
+        for raw in content.lines() {
+            let line = raw.trim();
+            if line.starts_with("//") || line.contains('{') {
+                continue;
+            }
+            let rest = line.strip_prefix("pub ").map(str::trim_start).unwrap_or(line);
+            if let Some(after) = rest.strip_prefix("mod ") {
+                if let Some(name) = after.trim().strip_suffix(';') {
+                    let mod_name = name.trim();
+                    if !mod_name.is_empty()
+                        && mod_name != "tests"
+                        && mod_name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    {
+                        let exists = shadow_root.join(format!("src/{}.rs", mod_name)).is_file()
+                            || shadow_root.join(format!("src/{}/mod.rs", mod_name)).is_file()
+                            || workspace_root.join(format!("src/{}.rs", mod_name)).is_file()
+                            || workspace_root.join(format!("src/{}/mod.rs", mod_name)).is_file();
+                        if !exists && !missing.iter().any(|m| m == mod_name) {
+                            missing.push(mod_name.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    missing
+}
+
+/// Découpe `.ide/ARCHITECTURE_ROADMAP.md` en micro-fiches `.ide/steps/step_XX.md`
+/// par sections `## ` lorsque le worker est un modèle local.
+fn shard_roadmap_to_steps(workspace_root: &Path, summary: &str) -> usize {
+    let steps_dir = workspace_root.join(".ide/steps");
+    let _ = std::fs::remove_dir_all(&steps_dir);
+    let mut sections: Vec<(String, String)> = Vec::new();
+    let mut cur_title = String::new();
+    let mut cur_body = String::new();
+    for line in summary.lines() {
+        if let Some(title) = line.strip_prefix("## ") {
+            if !cur_title.is_empty() && !cur_body.trim().is_empty() {
+                sections.push((cur_title, cur_body));
+            }
+            cur_title = title.trim().to_string();
+            cur_body = format!("{}\n", line);
+        } else if !cur_title.is_empty() {
+            cur_body.push_str(line);
+            cur_body.push('\n');
+        }
+    }
+    if !cur_title.is_empty() && !cur_body.trim().is_empty() {
+        sections.push((cur_title, cur_body));
+    }
+    if sections.len() < 2 {
+        return 0;
+    }
+    if std::fs::create_dir_all(&steps_dir).is_err() {
+        return 0;
+    }
+    for (idx, (_, body)) in sections.iter().enumerate() {
+        let p = steps_dir.join(format!("step_{:02}.md", idx + 1));
+        let _ = std::fs::write(p, body);
+    }
+    sections.len()
 }
 
 /// Réduit automatiquement l'effort de réflexion après des tours bloqués sans appel d'outil

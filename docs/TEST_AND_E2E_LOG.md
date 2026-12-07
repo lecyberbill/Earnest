@@ -223,6 +223,7 @@ This log documents the real end-to-end runs executed on **Operation Center** (`e
 
 | Crate / Target | Test / Build Result | Notes |
 |---|---|---|
+| `crates/earnest-db` | **5 unit + 10 integration OK** | Zero external deps (`../kv-wal-engine`), Clippy `-D warnings`: **0 warnings** (`#![forbid(unsafe_code)]`) |
 | `crates/earnest-pdf` | **7 integration + 1 doctest OK** | Clippy `-D warnings`: **0 warnings** |
 | `crates/earnest-svg` | **4 integration OK** | Clippy `-D warnings`: **0 warnings** |
 | `crates/earnest-office` | **1 unit + 3 integration OK** | Includes `roundtrip_docx_and_xlsx` |
@@ -236,4 +237,4 @@ This log documents the real end-to-end runs executed on **Operation Center** (`e
 | `earnest-ide/ui/js/components/kb-view.js` | **`node --check` exit 0** | Defensive `bindEvents()`, single `loadProducts()`, `8s` fetch timeout, disabled `product_id` on edit |
 | `ui/js/components/run-console.js` | **`node --check` exit 0** | `#ask-user-banner`, `#plan-panel` auto-finalization, dynamic `#effort-selector` |
 | `src-tauri` (`earnest-desktop`) | **`cargo build --release` OK** (`31.93 s`) | Includes `resvg` SVG/PNG/JPEG in `create_docx`/`create_pdf`, dynamic `Effort`, `preserve_thinking` |
-| `earnest-ide/src-tauri` (`earnest-ide-desktop`) | **`cargo build --release` OK** (`27.86 s`) | Includes SSE heartbeat, `ANTI-STALL` effort step-down, non-destructive shadow + `350ms` pipe drain, `check_html_js_dom_coherence`, `architect_advice` (`guidance`), KB update fix, Rust `Cargo.toml` Preview |
+| `earnest-ide/src-tauri` (`earnest-ide-desktop`) | **`cargo build --release` OK** (`34.90 s`) | Includes SSE heartbeat, `ANTI-STALL`, Rust auto-stage on missing `mod`, Mode 3 local `.ide/steps/` sharding, `shadow_target` orphan cleanup, `loadTree()` `DocumentFragment` fix |

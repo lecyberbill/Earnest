@@ -929,9 +929,16 @@ fn run_command_with_timeout(
                 let stdout = out_buf.lock().map(|g| g.clone()).unwrap_or_default();
                 let mut stderr = err_buf.lock().map(|g| g.clone()).unwrap_or_default();
                 if !out_ok || !err_ok {
+                    #[cfg(target_os = "windows")]
+                    cleanup_shadow_target_processes();
                     stderr.extend_from_slice(
-                        b"\n[AVERTISSEMENT] Un sous-processus enfant a garde stdout/stderr ouvert apres la fin du runner (pensez a kill() + wait() vos processus dans les tests).\n",
+                        b"\n[AVERTISSEMENT] Un sous-processus enfant a garde stdout/stderr ouvert apres la fin du runner (processus orphelin dans shadow_target termine automatiquement ; pensez a kill() + wait() dans vos tests).\n",
                     );
+                } else {
+                    #[cfg(target_os = "windows")]
+                    if String::from_utf8_lossy(&stderr).contains("LNK1104") {
+                        cleanup_shadow_target_processes();
+                    }
                 }
                 return Ok(std::process::Output {
                     status,
@@ -965,6 +972,18 @@ fn run_command_with_timeout(
                 }
         }
     }
+}
+
+#[cfg(target_os = "windows")]
+fn cleanup_shadow_target_processes() {
+    let _ = crate::hidden_command("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -like '*\\.ide\\shadow_target\\*' } | Stop-Process -Force -ErrorAction SilentlyContinue",
+        ])
+        .output();
 }
 
 /// Retourne `true` si la sortie de `cargo test` contient au moins une section ayant

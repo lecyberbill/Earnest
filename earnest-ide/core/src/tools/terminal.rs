@@ -22,6 +22,17 @@ pub fn execute_terminal_with_approval(
     cwd: Option<&Path>,
     request_ui_approval: bool,
 ) -> (Result<Value, String>, Option<String>) {
+    execute_terminal_with_approval_and_tasks(command, timeout_secs, cwd, request_ui_approval, None, None)
+}
+
+pub fn execute_terminal_with_approval_and_tasks(
+    command: &str,
+    timeout_secs: u64,
+    cwd: Option<&Path>,
+    request_ui_approval: bool,
+    wait_ms: Option<u64>,
+    task_mgr: Option<&crate::tools::tasks::TaskManager>,
+) -> (Result<Value, String>, Option<String>) {
     let effective_dir: PathBuf = cwd
         .map(Path::to_path_buf)
         .or_else(|| std::env::current_dir().ok())
@@ -90,6 +101,10 @@ pub fn execute_terminal_with_approval(
         Verdict::Allowed { .. } => {}
     }
 
+    if let Some(mgr) = task_mgr {
+        let effective_wait = wait_ms.unwrap_or(10_000);
+        return (mgr.run_command_with_handoff(command, timeout_secs, effective_wait, Some(&effective_dir)), None);
+    }
     (run_subprocess(command, timeout_secs, Some(&effective_dir)), None)
 }
 

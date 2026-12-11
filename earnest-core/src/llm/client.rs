@@ -45,7 +45,11 @@ fn is_ollama_oom_error(status: u16, body: &str) -> bool {
 }
 
 fn next_smaller_num_ctx(cur: u64) -> Option<u64> {
-    if cur > 32768 {
+    if cur > 131072 {
+        Some(131072)
+    } else if cur > 65536 {
+        Some(65536)
+    } else if cur > 32768 {
         Some(32768)
     } else if cur > 16384 {
         Some(16384)
@@ -68,6 +72,11 @@ pub fn reset_cancel() {
 
 pub fn is_cancelled() -> bool {
     CANCEL_RUN.load(Ordering::SeqCst)
+}
+
+/// Normalise une URL de base de backend LLM : espaces retirés et barres finales supprimées.
+pub fn normalize_base_url(raw: &str) -> String {
+    raw.trim().trim_end_matches('/').to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -232,7 +241,7 @@ impl LLMClient {
             .and_then(|v| v.parse::<u64>().ok())
             .filter(|&v| v >= 2048);
         let mut num_ctx = env_num_ctx
-            .unwrap_or_else(|| cached_ollama_num_ctx(&self.base_url, &self.model).unwrap_or(65536));
+            .unwrap_or_else(|| cached_ollama_num_ctx(&self.base_url, &self.model).unwrap_or(131072));
 
         let num_predict: i64 = std::env::var("EARNEST_OLLAMA_NUM_PREDICT")
             .ok()
@@ -585,7 +594,7 @@ pub fn parse_tool_args_with_repair(name: &str, raw_args: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_tool_args_with_repair;
+    use super::{normalize_base_url, parse_tool_args_with_repair};
 
     #[test]
     fn repairs_malformed_tool_args_instead_of_dropping_to_empty() {
@@ -610,6 +619,24 @@ mod tests {
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].name, "web_search");
         assert_eq!(calls[0].arguments["query"], "météo");
+    }
+
+    #[test]
+    fn normalize_base_url_regression() {
+        assert_eq!(
+            normalize_base_url("http://localhost:11434/"),
+            "http://localhost:11434"
+        );
+        assert_eq!(
+            normalize_base_url("  http://localhost:11434///  "),
+            "http://localhost:11434"
+        );
+        assert_eq!(normalize_base_url(""), "");
+        assert_eq!(normalize_base_url("/"), "");
+        assert_eq!(
+            normalize_base_url("https://api.example.com/v1"),
+            "https://api.example.com/v1"
+        );
     }
 }
 

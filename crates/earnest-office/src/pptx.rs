@@ -78,9 +78,10 @@ pub fn create_pptx(path: &Path, spec: &PptxSpec) -> Result<u64, String> {
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>"#,
         );
-        if has_notes {
-            if let Some(notes) = &slide.notes {
-            if !notes.trim().is_empty() {
+        if has_notes
+            && let Some(notes) = &slide.notes
+            && !notes.trim().is_empty()
+        {
                 ct_overrides.push_str(&format!(
                     r#"  <Override PartName="/ppt/notesSlides/notesSlide{}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"/>"#,
                     num
@@ -111,8 +112,6 @@ pub fn create_pptx(path: &Path, spec: &PptxSpec) -> Result<u64, String> {
                     escape_xml(notes)
                 );
                 entries.push((format!("ppt/notesSlides/notesSlide{}.xml", num), notes_xml));
-            }
-        }
         }
         slide_rels.push_str("</Relationships>");
         entries.push((format!("ppt/slides/_rels/slide{}.xml.rels", num), slide_rels));
@@ -132,15 +131,15 @@ pub fn create_pptx(path: &Path, spec: &PptxSpec) -> Result<u64, String> {
         ));
 
         let mut body_y = 1280000i64;
-        if let Some(sub) = &slide.subtitle {
-            if !sub.trim().is_empty() {
+        if let Some(sub) = &slide.subtitle
+            && !sub.trim().is_empty()
+        {
                 shapes.push_str(&format!(
                     r#"<p:sp><p:nvSpPr><p:cNvPr id="4" name="Subtitle"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="700000" y="1150000"/><a:ext cx="10792000" cy="450000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="fr-FR" sz="1800" i="1"><a:solidFill><a:srgbClr val="{}"/></a:solidFill></a:rPr><a:t>{}</a:t></a:r></a:p></p:txBody></p:sp>"#,
                     accent_hex,
                     escape_xml(sub)
                 ));
                 body_y = 1700000;
-            }
         }
 
         if !slide.bullets.is_empty() {

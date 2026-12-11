@@ -75,6 +75,13 @@ export class ChatView extends HTMLElement {
         this.initVoiceRecognition();
         this.loadProviders();
         this.loadSessions();
+        window.addEventListener('earnest:models_updated', () => this.loadProviders());
+        window.addEventListener('earnest:view_activated', (e) => {
+            if (e.detail?.view === 'chat') {
+                this.loadProviders();
+                this.loadSessions();
+            }
+        });
         this.psyState = 'idle';
         this.startPsyBotAnimation();
 
@@ -390,13 +397,21 @@ export class ChatView extends HTMLElement {
             const res = await fetch('/api/model_providers');
             const list = await res.json();
             if (!Array.isArray(list)) return;
-            select.innerHTML = '<option value="auto">Modèle : Auto (Priorité)</option>';
-            list.filter(p => p.is_enabled).forEach(p => {
+            const prev = (select.value && select.value !== 'auto') ? select.value : '';
+            const enabled = list.filter(p => p.is_enabled);
+            select.innerHTML = '';
+            enabled.forEach(p => {
                 const opt = document.createElement('option');
                 opt.value = p.id;
                 opt.textContent = `${p.name} (${p.model})`;
                 select.appendChild(opt);
             });
+            if (prev && Array.from(select.options).some(o => o.value === prev)) {
+                select.value = prev;
+            } else {
+                const def = enabled.find(p => (p.role || 'worker') === 'worker') || enabled[0];
+                if (def) select.value = def.id;
+            }
         } catch (_) {}
     }
 

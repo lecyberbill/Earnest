@@ -5,6 +5,8 @@ pub mod docs_read;
 pub mod skills;
 pub mod web;
 pub mod email;
+pub mod tasks;
+pub mod transcribe;
 
 use serde_json::Value;
 
@@ -438,15 +440,17 @@ pub fn get_primitive_tools_schemas() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "create_svg",
-                "description": "Génère un fichier SVG (.svg) propre sans écrire de XML : graphiques (bar, line, pie, donut, gauge, scatter) ou diagrammes (diagram). Idéal pour schémas et données.",
+                "description": "Génère un fichier SVG (.svg) propre sans écrire de XML : graphiques (bar, line, pie, donut, gauge, scatter), diagrammes (diagram) ou infographies éditoriales (timeline, kpi_grid, layers).",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "path": { "type": "string", "description": "Nom du fichier cible (.svg), ex: 'schema.svg'." },
-                        "kind": { "type": "string", "description": "Type de visuel : 'bar', 'line', 'pie', 'donut', 'gauge', 'scatter' ou 'diagram'." },
+                        "kind": { "type": "string", "description": "Type de visuel : 'bar', 'line', 'pie', 'donut', 'gauge', 'scatter', 'diagram', 'timeline', 'kpi_grid' ou 'layers'." },
                         "title": { "type": "string", "description": "Titre optionnel" },
                         "subtitle": { "type": "string", "description": "Sous-titre optionnel" },
-                        "theme": { "type": "string", "description": "'dark' (défaut) ou 'light'" },
+                        "kicker": { "type": "string", "description": "Surtitre éditorial optionnel (pour timeline/kpi_grid/layers)" },
+                        "footer": { "type": "string", "description": "Source / pied de page optionnel (pour timeline/kpi_grid/layers)" },
+                        "theme": { "type": "string", "description": "'dark' (défaut), 'light' ou 'editorial'" },
                         "labels": { "type": "array", "items": { "type": "string" }, "description": "Pour bar/line/pie/donut : noms des catégories" },
                         "values": { "type": "array", "items": { "type": "number" }, "description": "Pour bar/line/pie/donut : valeurs numériques" },
                         "value": { "type": "number", "description": "Pour gauge : valeur actuelle" },
@@ -457,9 +461,30 @@ pub fn get_primitive_tools_schemas() -> Vec<Value> {
                         "unit": { "type": "string", "description": "Unité optionnelle (ex: '€', '%', 'ms')" },
                         "direction": { "type": "string", "description": "Pour diagram : 'lr' (gauche->droite, défaut) ou 'tb' (haut->bas)" },
                         "nodes": { "type": "array", "items": { "type": "object" }, "description": "Pour diagram : [{ id, label, sublabel }]" },
-                        "edges": { "type": "array", "items": { "type": "object" }, "description": "Pour diagram : [{ from, to, label }]" }
+                        "edges": { "type": "array", "items": { "type": "object" }, "description": "Pour diagram : [{ from, to, label }]" },
+                        "events": { "type": "array", "items": { "type": "object" }, "description": "Pour timeline : [{ date, title, body, tag, accent }]" },
+                        "columns": { "type": "integer", "description": "Pour kpi_grid : nombre de colonnes (1-3, défaut 2)" },
+                        "cards": { "type": "array", "items": { "type": "object" }, "description": "Pour kpi_grid : [{ num, value, title, body, tag, accent }]" },
+                        "layers": { "type": "array", "items": { "type": "object" }, "description": "Pour layers : [{ name, badge, accent, items: [{ title, body, tag }] }]" }
                     },
                     "required": ["path", "kind"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "transcribe_media",
+                "description": "Transcrit un fichier audio/vidéo (.mp4, .mp3, .wav, .m4a...) ou une URL vidéo/podcast en texte/Markdown horodaté ou sous-titres SRT via Whisper local (zéro coût LLM).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "source": { "type": "string", "description": "Chemin absolu du fichier média ou URL (si yt-dlp installé)" },
+                        "language": { "type": "string", "description": "Code langue ('fr', 'en', 'auto' par défaut)" },
+                        "format": { "type": "string", "description": "Format de sortie : 'md' (défaut, horodaté), 'txt' ou 'srt'" },
+                        "output_path": { "type": "string", "description": "Nom ou chemin du fichier de sortie (défaut: transcription.md)" }
+                    },
+                    "required": ["source"]
                 }
             }
         }),

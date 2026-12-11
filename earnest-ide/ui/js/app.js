@@ -189,8 +189,121 @@ document.addEventListener('DOMContentLoaded', () => {
     const actBtnSettings = document.getElementById('act-btn-settings');
     const btnOpenSettings = document.getElementById('btn-open-settings');
     let currentRunAbortController = null;
+    let currentStreamReader = null;
+    let chatScrollRaf = null;
+    const chatArchiveCache = [];
+    const MAX_LIVE_CHAT_BUBBLES = 20;
+    const MAX_CACHED_CHAT_BUBBLES = 200;
+
+    function updateChatCacheBanner() {
+        if (!chatStream) return;
+        let banner = chatStream.querySelector('#chat-load-older-banner');
+        if (chatArchiveCache.length === 0) {
+            if (banner) banner.remove();
+            return;
+        }
+        if (!banner) {
+            banner = document.createElement('button');
+            banner.id = 'chat-load-older-banner';
+            banner.type = 'button';
+            banner.style.cssText = 'width:100%; padding:5px 10px; margin-bottom:6px; border-radius:4px; border:1px solid rgba(128,131,255,0.35); background:rgba(19,27,46,0.9); color:#c0c1ff; font-size:0.74rem; cursor:pointer; text-align:center;';
+            banner.addEventListener('click', () => restoreOlderChatBatch(6));
+            chatStream.insertBefore(banner, chatStream.firstChild);
+        }
+        banner.textContent = `⬆️ Charger les messages précédents (${chatArchiveCache.length} en cache)`;
+    }
+
+    function archiveOverflowBubbles() {
+        if (!chatStream) return;
+        const bubbles = Array.from(chatStream.children).filter(el => el.id !== 'chat-load-older-banner');
+        while (bubbles.length > MAX_LIVE_CHAT_BUBBLES) {
+            const oldest = bubbles.shift();
+            if (!oldest) break;
+            chatArchiveCache.push(oldest.outerHTML);
+            if (chatArchiveCache.length > MAX_CACHED_CHAT_BUBBLES) {
+                chatArchiveCache.shift();
+            }
+            oldest.remove();
+        }
+        updateChatCacheBanner();
+    }
+
+    let isRestoringCache = false;
+    let dbRunHistoryOffset = 0;
+    let dbRunHistoryExhausted = false;
+    async function restoreOlderChatBatch(count = 6) {
+        if (!chatStream || isRestoringCache) return;
+        isRestoringCache = true;
+        try {
+            const prevHeight = chatStream.scrollHeight;
+            const prevTop = chatStream.scrollTop;
+            if (chatArchiveCache.length > 0) {
+                const toRestore = chatArchiveCache.splice(-count);
+                const frag = document.createDocumentFragment();
+                const tmp = document.createElement('div');
+                for (const html of toRestore) {
+                    tmp.innerHTML = html;
+                    while (tmp.firstElementChild) {
+                        frag.appendChild(tmp.firstElementChild);
+                    }
+                }
+                const banner = chatStream.querySelector('#chat-load-older-banner');
+                const anchor = banner ? banner.nextSibling : chatStream.firstChild;
+                chatStream.insertBefore(frag, anchor);
+                updateChatCacheBanner();
+                chatStream.scrollTop = prevTop + (chatStream.scrollHeight - prevHeight);
+                return;
+            }
+            if (dbRunHistoryExhausted) return;
+            const proj = encodeURIComponent(state.currentRoot || 'earnest_ide_workspace');
+            const res = await fetch(`/api/ide/runs/recent?project=${proj}&limit=${count}&offset=${dbRunHistoryOffset}`);
+            if (!res.ok) return;
+            const data = await res.json();
+            const runs = Array.isArray(data.runs) ? data.runs : [];
+            if (runs.length === 0) {
+                dbRunHistoryExhausted = true;
+                return;
+            }
+            dbRunHistoryOffset += runs.length;
+            const frag = document.createDocumentFragment();
+            for (const r of runs) {
+                if (r.prompt) {
+                    const u = document.createElement('div');
+                    u.className = 'chat-bubble user';
+                    u.style.cssText = 'background:rgba(99,102,241,0.12);border:1px solid rgba(76,215,246,0.35);padding:0.55rem 0.7rem;border-radius:4px;font-size:0.76rem;align-self:flex-end;max-width:90%;opacity:0.88;';
+                    u.textContent = r.prompt;
+                    frag.appendChild(u);
+                }
+                if (r.final_answer) {
+                    const a = document.createElement('div');
+                    a.className = 'chat-bubble assistant markdown-body';
+                    a.style.cssText = 'background:rgba(30,41,59,0.42);border:1px solid var(--border-subtle);padding:0.65rem;border-radius:4px;font-size:0.76rem;line-height:1.4;opacity:0.9;';
+                    a.innerHTML = renderSafeMarkdown(r.final_answer);
+                    frag.appendChild(a);
+                }
+            }
+            const banner = chatStream.querySelector('#chat-load-older-banner');
+            const anchor = banner ? banner.nextSibling : chatStream.firstChild;
+            chatStream.insertBefore(frag, anchor);
+            chatStream.scrollTop = prevTop + (chatStream.scrollHeight - prevHeight);
+        } catch (_) {} finally {
+            isRestoringCache = false;
+        }
+    }
+
+    function scheduleChatScroll() {
+        if (chatScrollRaf || !chatStream) return;
+        chatScrollRaf = requestAnimationFrame(() => {
+            chatScrollRaf = null;
+            chatStream.scrollTop = chatStream.scrollHeight;
+        });
+    }
     function stopCurrentRun() {
         fetch('/api/ide/run/cancel', { method: 'POST' }).catch(() => {});
+        if (currentStreamReader) {
+            try { currentStreamReader.cancel().catch(() => {}); } catch (e) {}
+            currentStreamReader = null;
+        }
         if (currentRunAbortController) {
             try { currentRunAbortController.abort(); } catch (e) {}
             currentRunAbortController = null;
@@ -355,6 +468,13 @@ document.addEventListener('DOMContentLoaded', () => {
     const agentPrompt = document.getElementById('agent-prompt');
     const btnAgentSend = document.getElementById('btn-agent-send');
     const chatStream = document.getElementById('agent-chat-stream');
+    if (chatStream) {
+        chatStream.addEventListener('scroll', () => {
+            if (chatStream.scrollTop <= 20 && !isRestoringCache && (chatArchiveCache.length > 0 || !dbRunHistoryExhausted)) {
+                restoreOlderChatBatch(6);
+            }
+        }, { passive: true });
+    }
     const btnClearAgent = document.getElementById('btn-clear-agent');
 
     // DOM Elements - Status Bar
@@ -1681,8 +1801,10 @@ document.addEventListener('DOMContentLoaded', () => {
     if (btnTabLogs) btnTabLogs.addEventListener('click', () => switchBottomTab('logs'));
 
     let lastIdeLogId = 0;
+    let isPollingLogs = false;
     async function pollIdeLogs() {
-        if (!bottomLogsContent) return;
+        if (!bottomLogsContent || isPollingLogs) return;
+        isPollingLogs = true;
         try {
             const res = await fetch(`/api/ide/logs?since=${lastIdeLogId}`);
             if (!res.ok) return;
@@ -1699,19 +1821,28 @@ document.addEventListener('DOMContentLoaded', () => {
                 ERROR: '#f87171',
                 DONE: '#34d399',
             };
+            const frag = document.createDocumentFragment();
+            const recent = entries.length > 200 ? entries.slice(-200) : entries;
             for (const entry of entries) {
                 lastIdeLogId = Math.max(lastIdeLogId, entry.id || 0);
+            }
+            for (const entry of recent) {
                 const row = document.createElement('div');
                 row.style.cssText = 'white-space: pre-wrap; word-break: break-word; margin-bottom: 2px;';
                 const c = levelColor[entry.level] || '#cbd5e1';
                 row.innerHTML = `<span style="color:#64748b;">[${escapeHtml(entry.timestamp || '')}]</span> <span style="color:${c};font-weight:600;">[${escapeHtml(entry.level || 'INFO')}]</span> ${escapeHtml(entry.message || '')}`;
-                bottomLogsContent.appendChild(row);
+                frag.appendChild(row);
             }
-            while (bottomLogsContent.children.length > 400) {
+            bottomLogsContent.appendChild(frag);
+            while (bottomLogsContent.children.length > 250) {
                 bottomLogsContent.removeChild(bottomLogsContent.firstChild);
             }
-            bottomLogsContent.scrollTop = bottomLogsContent.scrollHeight;
-        } catch (_) {}
+            if (state.activeBottomTab === 'logs') {
+                bottomLogsContent.scrollTop = bottomLogsContent.scrollHeight;
+            }
+        } catch (_) {} finally {
+            isPollingLogs = false;
+        }
     }
     setInterval(pollIdeLogs, 1000);
 
@@ -2396,14 +2527,45 @@ document.addEventListener('DOMContentLoaded', () => {
         assistantBubble.appendChild(hbEl);
         const hbStart = Date.now();
         const hbTimer = setInterval(() => {
+            if (!assistantBubble.isConnected) {
+                clearInterval(hbTimer);
+                return;
+            }
             const sec = Math.floor((Date.now() - hbStart) / 1000);
             if (!hbEl.isConnected) {
                 assistantBubble.appendChild(hbEl);
             }
             hbEl.textContent = `⏳ En cours… (${sec}s)`;
         }, 1000);
+
+        const stepsDetails = document.createElement('details');
+        stepsDetails.className = 'ide-run-steps';
+        stepsDetails.open = true;
+        stepsDetails.style.cssText = 'margin:2px 0; border:1px solid rgba(255,255,255,0.06); border-radius:4px; padding:4px 6px; background:rgba(6,14,32,0.45);';
+        const stepsSummary = document.createElement('summary');
+        stepsSummary.style.cssText = 'cursor:pointer; font-size:0.72rem; color:var(--text-muted); user-select:none;';
+        stepsSummary.textContent = 'Journal d\'exécution (0 étape)';
+        stepsDetails.appendChild(stepsSummary);
+        let stepNodeCount = 0;
+        let archivedStepCount = 0;
+        function appendStepNode(el) {
+            if (!stepsDetails.isConnected) assistantBubble.appendChild(stepsDetails);
+            stepsDetails.appendChild(el);
+            stepNodeCount++;
+            while (stepsDetails.children.length > 41) {
+                const first = stepsDetails.children[1];
+                if (!first || first === el) break;
+                first.remove();
+                archivedStepCount++;
+            }
+            stepsSummary.textContent = archivedStepCount > 0
+                ? `Journal d'exécution (${stepNodeCount} étapes, ${archivedStepCount} anciennes masquées)`
+                : `Journal d'exécution (${stepNodeCount} étape${stepNodeCount > 1 ? 's' : ''})`;
+        }
+
         chatStream.appendChild(assistantBubble);
-        chatStream.scrollTop = chatStream.scrollHeight;
+        archiveOverflowBubbles();
+        scheduleChatScroll();
 
         try {
             // P5 : Résolution des @mentions de fichiers dans le prompt
@@ -2456,6 +2618,7 @@ document.addEventListener('DOMContentLoaded', () => {
             }
 
             const reader = res.body.getReader();
+            currentStreamReader = reader;
             const decoder = new TextDecoder('utf-8');
             let buffer = '';
             let streamEnded = false;
@@ -2614,14 +2777,14 @@ document.addEventListener('DOMContentLoaded', () => {
                             thoughtDiv.style.fontStyle = 'italic';
                             const rawThought = `💭 ${payload.payload || ''}`;
                             const contentEl = document.createElement('div');
-                            contentEl.className = 'markdown-body';
-                            const isLongThought = rawThought.split('\n').length > 10 || rawThought.length > 800;
-                            const previewThought = rawThought.length > 900 ? rawThought.slice(0, 900) + '\n…' : rawThought;
-                            contentEl.innerHTML = renderSafeMarkdown(previewThought);
+                            contentEl.style.cssText = 'white-space:pre-wrap; word-break:break-word; font-size:0.76rem; line-height:1.4;';
+                            const isLongThought = rawThought.split('\n').length > 8 || rawThought.length > 600;
+                            const previewThought = rawThought.length > 700 ? rawThought.slice(0, 700) + '\n…' : rawThought;
+                            contentEl.textContent = previewThought;
                             thoughtDiv.appendChild(contentEl);
 
                             if (isLongThought) {
-                                contentEl.style.maxHeight = '14em';
+                                contentEl.style.maxHeight = '10em';
                                 contentEl.style.overflow = 'hidden';
                                 const toggleBtn = document.createElement('button');
                                 toggleBtn.textContent = '+ Voir plus';
@@ -2630,20 +2793,16 @@ document.addEventListener('DOMContentLoaded', () => {
                                 toggleBtn.addEventListener('click', () => {
                                     const expanded = contentEl.style.maxHeight === 'none';
                                     if (!expanded && !fullRendered) {
+                                        contentEl.className = 'markdown-body';
                                         contentEl.innerHTML = renderSafeMarkdown(rawThought);
                                         fullRendered = true;
                                     }
-                                    contentEl.style.maxHeight = expanded ? '14em' : 'none';
+                                    contentEl.style.maxHeight = expanded ? '10em' : 'none';
                                     toggleBtn.textContent = expanded ? '+ Voir plus' : '- Réduire';
                                 });
                                 thoughtDiv.appendChild(toggleBtn);
                             }
-                            assistantBubble.appendChild(thoughtDiv);
-                            while (assistantBubble.children.length > 140) {
-                                const firstTrace = assistantBubble.querySelector(':scope > div:not(.ide-plan-panel)');
-                                if (!firstTrace || firstTrace === thoughtDiv) break;
-                                firstTrace.remove();
-                            }
+                            appendStepNode(thoughtDiv);
                         } else if (payload.step_type === 'tool_call' || payload.step_type === 'action') {
                             const oldHb = assistantBubble.querySelector('.ide-live-heartbeat');
                             if (oldHb) oldHb.remove();
@@ -2669,7 +2828,7 @@ document.addEventListener('DOMContentLoaded', () => {
                                 });
                                 actionDiv.appendChild(toggleBtn);
                             }
-                            assistantBubble.appendChild(actionDiv);
+                            appendStepNode(actionDiv);
                         } else if (payload.step_type === 'tool_output') {
                             // Interception des interruptions d'approbation asynchrone (Contrainte 5)
                             try {
@@ -2783,6 +2942,9 @@ document.addEventListener('DOMContentLoaded', () => {
                             metaDiv.appendChild(copyBtn);
                             assistantBubble.appendChild(metaDiv);
 
+                            if (stepNodeCount > 8) {
+                                stepsDetails.open = false;
+                            }
                             streamEnded = true;
                             // Actualiser les vues au cas où des fichiers ont été modifiés
                             refreshGitStatus();
@@ -2796,15 +2958,19 @@ document.addEventListener('DOMContentLoaded', () => {
                             errDiv.style.color = 'var(--accent-rose)';
                             errDiv.textContent = `⚠️ Erreur : ${payload.error || 'Erreur inconnue'}`;
                             assistantBubble.appendChild(errDiv);
+                            if (stepNodeCount > 8) {
+                                stepsDetails.open = false;
+                            }
                             streamEnded = true;
                         }
                     } catch (e) { }
-                    chatStream.scrollTop = chatStream.scrollHeight;
+                    scheduleChatScroll();
                 }
                 if (streamEnded) break;
             }
         } catch (err) {
             if (err && err.name === 'AbortError') {
+                if (stepNodeCount > 4) stepsDetails.open = false;
                 const abortDiv = document.createElement('div');
                 abortDiv.style.cssText = 'color:#fbbf24; font-size:0.78rem; margin-top:0.4rem;';
                 abortDiv.textContent = '⏹️ Run interrompu par l\'utilisateur.';
@@ -2813,6 +2979,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 assistantBubble.innerHTML = `<div style="color:var(--accent-rose);">❌ Erreur d'exécution Copilote: ${escapeHtml(err.message)}</div>`;
             }
         } finally {
+            if (assistantBubble._tokTimer) {
+                clearTimeout(assistantBubble._tokTimer);
+                assistantBubble._tokTimer = null;
+            }
+            if (assistantBubble._tokQueue) assistantBubble._tokQueue.length = 0;
+            currentStreamReader = null;
             currentRunAbortController = null;
             clearInterval(hbTimer);
             hbEl.remove();
@@ -3033,7 +3205,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 closeMentionPopup();
                 return;
             }
-            if (e.key === 'Enter') {
+            if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
                 closeMentionPopup();
                 executeAgentPrompt();
@@ -3235,6 +3407,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (btnClearAgent) {
         btnClearAgent.addEventListener('click', () => {
+            stopCurrentRun();
+            chatArchiveCache.length = 0;
+            dbRunHistoryOffset = 0;
+            dbRunHistoryExhausted = false;
             chatStream.innerHTML = `
                 <div class="chat-bubble assistant" style="background: rgba(30, 41, 59, 0.4); border: 1px solid var(--border-subtle); padding: 0.75rem; border-radius: var(--radius-sm); font-size: 0.8rem; line-height: 1.45;">
                     👋 Prêt pour une nouvelle consigne. Vous pouvez également cliquer sur <strong>📜 Reprendre</strong> pour recharger une session passée.

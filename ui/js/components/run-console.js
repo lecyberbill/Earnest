@@ -21,7 +21,10 @@ export class RunConsole extends HTMLElement {
                             </h2>
                             <p class="card-desc" data-i18n="run.desc">Exécution d'instructions agentiques avec traçabilité complète et monitoring des modèles en direct.</p>
                         </div>
-                        <agent-mascot id="run-mascot"></agent-mascot>
+                        <div style="display: flex; align-items: center; gap: 0.75rem;">
+                            <span id="run-status-pill" style="font-size: 0.72rem; font-family: var(--font-mono); padding: 0.2rem 0.6rem; border-radius: 999px; border: 1px solid var(--border-subtle); background: rgba(15, 23, 42, 0.75); color: var(--text-muted);">Prêt</span>
+                            <agent-mascot id="run-mascot"></agent-mascot>
+                        </div>
                     </div>
                     
                     <!-- Ligne 1 : Zone de saisie large et confortable -->
@@ -33,14 +36,10 @@ export class RunConsole extends HTMLElement {
                     <div style="display: flex; gap: 0.75rem; align-items: center; justify-content: space-between; flex-wrap: wrap; margin-bottom: 1rem; background: rgba(0, 0, 0, 0.25); border: 1px solid var(--border-subtle); padding: 0.6rem 0.85rem; border-radius: var(--radius-sm);">
                         
                         <!-- Groupe Gauche : Choix du Mode & Moteur -->
-                        <div style="display: flex; align-items: center; gap: 0.6rem;">
-                            <span data-i18n="run.routing_label" style="font-size: 0.78rem; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em;">Routage :</span>
-                            <select id="backend-selector" style="background: rgba(15, 23, 42, 0.9); border: 1px solid var(--border-subtle); color: var(--accent-cyan); border-radius: var(--radius-sm); height: 36px; padding: 0 0.85rem; font-family: var(--font-mono); font-size: 0.82rem; cursor: pointer; outline: none;">
-                                <option value="auto" data-i18n="run.route_auto">Routage Auto (Intelligent)</option>
+                        <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
+                            <span data-i18n="run.routing_label" style="font-size: 0.78rem; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em;">Modèle :</span>
+                            <select id="backend-selector" style="background: rgba(15, 23, 42, 0.9); border: 1px solid var(--border-subtle); color: var(--accent-cyan); border-radius: var(--radius-sm); height: 36px; padding: 0 0.85rem; font-family: var(--font-mono); font-size: 0.82rem; cursor: pointer; outline: none; max-width: 280px;">
                                 <option value="multiagent" data-i18n="run.route_multiagent">Mode Multi-Agents (Architecte + Worker + Critique)</option>
-                                <option value="ollama_forced" data-i18n="run.route_ollama">Moteur Local Principal (Ollama)</option>
-                                <option value="lmstudio" data-i18n="run.route_lmstudio">Moteur Local Secondaire (LM Studio)</option>
-                                <option value="cloud" data-i18n="run.route_cloud">API Cloud (Haute Capacité)</option>
                             </select>
                             <select id="effort-selector" data-i18n-title="run.effort_title" title="Niveau de réflexion (Thinking / Reasoning)" style="background: rgba(15, 23, 42, 0.9); border: 1px solid var(--border-subtle); color: #a5b4fc; border-radius: var(--radius-sm); height: 36px; padding: 0 0.75rem; font-family: var(--font-mono); font-size: 0.82rem; cursor: pointer; outline: none;">
                                 <option value="off" selected>Effort : Off</option>
@@ -49,7 +48,12 @@ export class RunConsole extends HTMLElement {
                                 <option value="high">Effort : High</option>
                                 <option value="xhigh">Effort : XHigh</option>
                             </select>
-                            <input type="text" id="output-dir-input" data-i18n-placeholder="run.output_dir_ph" data-i18n-title="run.output_dir_title" placeholder="Dossier cible (défaut : Documents\\Earnest)" title="Dossier de sortie optionnel pour les livrables (laisser vide pour Documents\\Earnest)" style="background: rgba(15, 23, 42, 0.9); border: 1px solid var(--border-subtle); color: var(--text-primary); border-radius: var(--radius-sm); height: 36px; padding: 0 0.75rem; font-family: var(--font-mono); font-size: 0.78rem; width: 240px; outline: none;" />
+                            <div title="Budget de contexte alloué au run (caractères avant compaction / alerte, jusqu'à 4M ≈ 1M tokens)" style="display: inline-flex; align-items: center; gap: 0.45rem; background: rgba(15, 23, 42, 0.9); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); height: 36px; padding: 0 0.65rem;">
+                                <span style="font-size: 0.72rem; font-family: var(--font-mono); color: var(--text-muted);">Ctx:</span>
+                                <input type="range" id="context-budget-slider" min="16000" max="4000000" step="16000" value="64000" style="width: 105px; accent-color: var(--accent-cyan); cursor: pointer;" />
+                                <span id="context-budget-label" style="font-size: 0.72rem; font-family: var(--font-mono); color: var(--accent-cyan); min-width: 52px; text-align: right;">64k</span>
+                            </div>
+                            <input type="text" id="output-dir-input" data-i18n-placeholder="run.output_dir_ph" data-i18n-title="run.output_dir_title" placeholder="Dossier cible (défaut : Documents\\Earnest)" title="Dossier de sortie optionnel pour les livrables (laisser vide pour Documents\\Earnest)" style="background: rgba(15, 23, 42, 0.9); border: 1px solid var(--border-subtle); color: var(--text-primary); border-radius: var(--radius-sm); height: 36px; padding: 0 0.75rem; font-family: var(--font-mono); font-size: 0.78rem; width: 220px; outline: none;" />
                         </div>
 
                         <!-- Groupe Droit : Pièce jointe, Micro et Boutons d'Exécution -->
@@ -166,6 +170,66 @@ export class RunConsole extends HTMLElement {
         const btn = this.querySelector('#btn-run');
         const backendSel = this.querySelector('#backend-selector');
         const effortSel = this.querySelector('#effort-selector');
+        const budgetSlider = this.querySelector('#context-budget-slider');
+        const budgetLabel = this.querySelector('#context-budget-label');
+
+        const updateBudgetUI = (val) => {
+            const num = parseInt(val, 10) || 64000;
+            if (budgetSlider) budgetSlider.value = String(num);
+            if (budgetLabel) {
+                budgetLabel.textContent = num >= 1000000
+                    ? `${(num / 1000000).toFixed(1)}M`
+                    : `${Math.round(num / 1000)}k`;
+            }
+        };
+        const savedBudget = localStorage.getItem('earnest_context_budget_chars');
+        updateBudgetUI(savedBudget || 64000);
+        if (budgetSlider) {
+            budgetSlider.addEventListener('input', () => {
+                updateBudgetUI(budgetSlider.value);
+                localStorage.setItem('earnest_context_budget_chars', budgetSlider.value);
+            });
+        }
+
+        const loadProviderOptions = async () => {
+            if (!backendSel) return;
+            const prev = (backendSel.value && backendSel.value !== 'auto')
+                ? backendSel.value
+                : (localStorage.getItem('earnest_ops_backend') || '');
+            try {
+                const res = await fetch('/api/model_providers');
+                const list = await res.json();
+                if (!Array.isArray(list)) return;
+                const enabled = list.filter(p => p.is_enabled);
+                backendSel.innerHTML = '';
+                const roleTag = (r) => r === 'architect' ? '🧠 Architecte' : (r === 'critic' ? '🔍 Critique' : '⚙️ Worker');
+                enabled.forEach(p => {
+                    const opt = document.createElement('option');
+                    opt.value = p.id;
+                    opt.textContent = `${p.name} (${p.model}) · ${roleTag(p.role)}`;
+                    backendSel.appendChild(opt);
+                });
+                const multiOpt = document.createElement('option');
+                multiOpt.value = 'multiagent';
+                multiOpt.textContent = 'Mode Multi-Agents (Architecte + Worker + Critique)';
+                backendSel.appendChild(multiOpt);
+
+                const hasPrev = prev && prev !== 'auto' && Array.from(backendSel.options).some(o => o.value === prev);
+                if (hasPrev) {
+                    backendSel.value = prev;
+                } else {
+                    const defaultWorker = enabled.find(p => (p.role || 'worker') === 'worker') || enabled[0];
+                    if (defaultWorker) backendSel.value = defaultWorker.id;
+                }
+            } catch (_) {}
+        };
+        if (backendSel) {
+            backendSel.addEventListener('change', () => {
+                localStorage.setItem('earnest_ops_backend', backendSel.value);
+            });
+        }
+        window.addEventListener('earnest:models_updated', loadProviderOptions);
+        loadProviderOptions();
         const formatEffortLabel = (v) => {
             const labels = { off: 'Off', on: 'On', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh', max: 'Max' };
             return `Effort : ${labels[v] || v.toUpperCase()}`;
@@ -450,7 +514,27 @@ export class RunConsole extends HTMLElement {
         const prompt = promptInput.value.trim();
         if (!prompt) return;
 
+        const setStatusPill = (text, tone = 'idle') => {
+            const pill = this.querySelector('#run-status-pill');
+            if (!pill) return;
+            pill.textContent = text;
+            const tones = {
+                idle: { color: 'var(--text-muted)', border: 'var(--border-subtle)', bg: 'rgba(15, 23, 42, 0.75)' },
+                thinking: { color: '#fbbf24', border: 'rgba(251, 191, 36, 0.45)', bg: 'rgba(251, 191, 36, 0.12)' },
+                tool: { color: '#38bdf8', border: 'rgba(56, 189, 248, 0.45)', bg: 'rgba(56, 189, 248, 0.12)' },
+                warning: { color: '#fb923c', border: 'rgba(251, 146, 60, 0.6)', bg: 'rgba(251, 146, 60, 0.16)' },
+                done: { color: '#34d399', border: 'rgba(52, 211, 153, 0.45)', bg: 'rgba(52, 211, 153, 0.12)' },
+                error: { color: '#f87171', border: 'rgba(248, 113, 113, 0.5)', bg: 'rgba(248, 113, 113, 0.14)' },
+            };
+            const st = tones[tone] || tones.idle;
+            pill.style.color = st.color;
+            pill.style.borderColor = st.border;
+            pill.style.background = st.bg;
+        };
+        this._setStatusPill = setStatusPill;
+
         btn.disabled = true;
+        setStatusPill('En réflexion…', 'thinking');
         btn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="animation: spin 1s linear infinite;"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg> Inférence...`;
         if (btnCancel) {
             btnCancel.style.display = 'inline-flex';
@@ -466,14 +550,18 @@ export class RunConsole extends HTMLElement {
 
         try {
             const effortSelector = this.querySelector('#effort-selector');
+            const budgetSliderEl = this.querySelector('#context-budget-slider');
             const outputDirInput = this.querySelector('#output-dir-input');
             const outputDirVal = outputDirInput ? outputDirInput.value.trim() : '';
             const defaultDir = localStorage.getItem('earnest_default_output_dir') || '';
             const paranoidMode = localStorage.getItem('earnest_paranoid_mode') === 'true';
+            const selectedBackend = selector ? selector.value : 'auto';
             const payload = {
                 prompt,
                 project_id: 'default_workspace',
-                backend: selector ? selector.value : 'auto',
+                backend: selectedBackend,
+                provider_id: (selectedBackend && selectedBackend !== 'auto' && selectedBackend !== 'multiagent') ? selectedBackend : null,
+                max_context_chars: budgetSliderEl ? parseInt(budgetSliderEl.value, 10) : 64000,
                 think_effort: effortSelector ? effortSelector.value : 'off',
                 output_dir: outputDirVal || defaultDir || null,
                 paranoid_mode: paranoidMode,
@@ -581,8 +669,20 @@ export class RunConsole extends HTMLElement {
                         const t = data;
                         const prefix = t.tool_name ? `[${t.tool_name}]` : `[${t.step_type.toUpperCase()}]`;
                         this.appendTrace(t.step_type, `${prefix} ${t.payload}`, t.timestamp);
+                        if (this._setStatusPill) {
+                            if (t.step_type === 'context_warning') {
+                                this._setStatusPill('⚠️ Contexte saturé', 'warning');
+                            } else if (t.step_type === 'tool_call') {
+                                this._setStatusPill(`Outil : ${t.tool_name || 'action'}`, 'tool');
+                            } else if (t.step_type === 'thought') {
+                                this._setStatusPill('En réflexion…', 'thinking');
+                            } else if (t.step_type === 'answer') {
+                                this._setStatusPill('Terminé', 'done');
+                            }
+                        }
                         if (pixelStage) pixelStage.setAgentState(t.step_type, t.tool_name || '', t.active_backend || 'ollama');
                     } else if (eventType === 'completed') {
+                        if (this._setStatusPill) this._setStatusPill('Terminé', 'done');
                         if (this._lastPlan && Array.isArray(this._lastPlan.steps) && this._lastPlan.steps.length > 0) {
                             const finalizedSteps = this._lastPlan.steps.map((s) =>
                                 (s.status === 'pending' || s.status === 'in_progress') ? { ...s, status: 'done' } : s
@@ -603,6 +703,7 @@ export class RunConsole extends HTMLElement {
                         reader.cancel().catch(() => {});
                         break sseLoop;
                     } else if (eventType === 'error') {
+                        if (this._setStatusPill) this._setStatusPill('Erreur', 'error');
                         this.appendTrace('error', `Erreur: ${data.error}`);
                         if (pixelStage) pixelStage.setAgentState('error');
                         if (mascot) mascot.setState('sleep');
@@ -810,6 +911,20 @@ export class RunConsole extends HTMLElement {
                     </summary>
                     <div class="react-code-snippet" style="margin-top: 0.5rem; max-height: 250px; overflow-y: auto; white-space: pre-wrap; font-size: 0.78rem;">${rawPayload}</div>
                 </details>
+            `;
+        } else if (type === 'context_warning') {
+            item.className = 'react-step-node react-node-error';
+            item.style.borderColor = 'rgba(251, 146, 60, 0.7)';
+            item.style.background = 'rgba(251, 146, 60, 0.1)';
+            item.innerHTML = `
+                <div class="react-node-header">
+                    <div class="react-node-title" style="color: #fb923c;">
+                        <span class="react-node-pip" style="background: #fb923c;"></span>
+                        <span>⚠️ ALERTE CONTEXTE</span>
+                    </div>
+                    ${timeBadge}
+                </div>
+                <div class="react-node-body" style="color: #fed7aa;">${text.replace(/^\[CONTEXT_WARNING\]\s*/, '')}</div>
             `;
         } else if (type === 'error') {
             item.className = 'react-step-node react-node-error';

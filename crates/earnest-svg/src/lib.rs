@@ -3,6 +3,8 @@
 
 mod charts;
 mod diagram;
+mod infographic;
+mod layout;
 pub mod xml;
 
 pub use xml::{escape_xml, SvgTheme};
@@ -80,6 +82,69 @@ pub struct GaugeSpec {
     pub unit: Option<String>,
 }
 
+/// Événement d'une frise chronologique éditoriale (`timeline`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimelineEvent {
+    pub date: String,
+    pub title: String,
+    pub body: Option<String>,
+    pub tag: Option<String>,
+    pub accent: Option<String>,
+}
+
+/// Spécification d'une frise chronologique (`timeline`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TimelineSpec {
+    pub kicker: Option<String>,
+    pub footer: Option<String>,
+    pub events: Vec<TimelineEvent>,
+}
+
+/// Carte d'une grille KPI / chiffres clés (`kpi_grid`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KpiCard {
+    pub num: Option<String>,
+    pub value: Option<String>,
+    pub title: String,
+    pub body: Option<String>,
+    pub tag: Option<String>,
+    pub accent: Option<String>,
+}
+
+/// Spécification d'une grille KPI (`kpi_grid`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KpiGridSpec {
+    pub kicker: Option<String>,
+    pub footer: Option<String>,
+    pub columns: usize,
+    pub cards: Vec<KpiCard>,
+}
+
+/// Élément d'une couche d'architecture (`layers`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LayerItem {
+    pub title: String,
+    pub body: Option<String>,
+    pub tag: Option<String>,
+}
+
+/// Bandeau de couche d'architecture (`layers`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LayerBand {
+    pub name: String,
+    pub badge: Option<String>,
+    pub accent: Option<String>,
+    pub items: Vec<LayerItem>,
+}
+
+/// Spécification d'un diagramme en couches (`layers`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LayersSpec {
+    pub kicker: Option<String>,
+    pub footer: Option<String>,
+    pub layers: Vec<LayerBand>,
+}
+
 /// Contenu structuré d'un SVG.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SvgContent {
@@ -90,6 +155,9 @@ pub enum SvgContent {
     Gauge(GaugeSpec),
     Scatter(ScatterSpec),
     Diagram(DiagramSpec),
+    Timeline(TimelineSpec),
+    KpiGrid(KpiGridSpec),
+    Layers(LayersSpec),
 }
 
 /// Description complète du SVG à générer.
@@ -113,6 +181,9 @@ pub fn render_svg(spec: &SvgSpec) -> Result<String, String> {
         SvgContent::Gauge(g) => charts::render_gauge_chart(g, title, subtitle, spec.theme),
         SvgContent::Scatter(s) => charts::render_scatter_chart(s, title, subtitle, spec.theme),
         SvgContent::Diagram(d) => diagram::render_diagram(d, title, subtitle, spec.theme),
+        SvgContent::Timeline(tl) => infographic::render_timeline(tl, title, subtitle, spec.theme),
+        SvgContent::KpiGrid(kg) => infographic::render_kpi_grid(kg, title, subtitle, spec.theme),
+        SvgContent::Layers(ly) => infographic::render_layers(ly, title, subtitle, spec.theme),
     }
 }
 

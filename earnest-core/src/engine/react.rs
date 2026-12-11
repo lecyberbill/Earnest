@@ -75,6 +75,8 @@ pub struct ReActEngine<'a> {
     pub output_dir: Option<String>,
     pub paranoid_mode: bool,
     pub goal_mode: bool,
+    pub preferred_provider_id: Option<String>,
+    pub max_context_chars: Option<usize>,
 }
 
 impl<'a> ReActEngine<'a> {
@@ -88,6 +90,8 @@ impl<'a> ReActEngine<'a> {
             output_dir: None,
             paranoid_mode: false,
             goal_mode: false,
+            preferred_provider_id: None,
+            max_context_chars: None,
         }
     }
 
@@ -194,6 +198,7 @@ impl<'a> ReActEngine<'a> {
                     | "create_pptx"
                     | "create_pdf"
                     | "create_svg"
+                    | "transcribe_media"
                     | "send_email"
             )
         {
@@ -204,6 +209,28 @@ impl<'a> ReActEngine<'a> {
             .to_string();
         }
         match name {
+            "transcribe_media" => {
+                let source = args["source"].as_str().unwrap_or("").trim();
+                let language = args["language"].as_str().unwrap_or("auto");
+                let format = args["format"].as_str().unwrap_or("md");
+                let default_name = match format {
+                    "srt" => "transcription.srt",
+                    "txt" => "transcription.txt",
+                    _ => "transcription.md",
+                };
+                let raw_out = args["output_path"].as_str().unwrap_or(default_name);
+                let mut out_path = Self::resolve_output_dir(self.output_dir.as_deref());
+                let p = std::path::Path::new(raw_out);
+                if p.is_absolute() {
+                    out_path = p.to_path_buf();
+                } else {
+                    out_path = out_path.join(p);
+                }
+                match crate::tools::transcribe::transcribe_media(source, language, format, &out_path) {
+                    Ok(val) => val.to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                }
+            }
             "create_svg" => {
                 let raw_path = args["path"].as_str().unwrap_or("graphic.svg");
                 let mut out_path = Self::resolve_output_dir(self.output_dir.as_deref());
@@ -811,11 +838,13 @@ Quand ta mission est entièrement accomplie et vérifiée sur disque, fournis di
         let mut last_error_sig: Option<(String, String)> = None;
         let mut last_tool_sig = String::new();
         let mut repeat_tool_count: usize = 0;
+        let mut consecutive_web_calls: usize = 0;
         let mut loop_detector = loop_detector::LoopDetector::new(
             loop_detector::Config::new(24, 3, 5, 2).unwrap_or_default(),
         );
         let mut step_idx = 0usize;
         let mut tool_history: Vec<(String, String)> = Vec::new();
+        let task_mgr = crate::tools::tasks::TaskManager::new();
         crate::llm::client::reset_cancel();
         loop {
             if crate::llm::client::is_cancelled() {
@@ -824,6 +853,16 @@ Quand ta mission est entièrement accomplie et vérifiée sur disque, fournis di
                 final_answer = "⚠️ Run interrompu par l'utilisateur (checkpoint sauvegardé).".to_string();
                 break;
             }
+            for ev in task_mgr.drain_completed_events() {
+                let note = format!(
+                    "[TÂCHE DE FOND TERMINÉE {}] status={} exit_code={} duration_ms={}\n{}",
+                    ev.task_id, ev.status, ev.exit_code, ev.duration_ms, ev.tail
+                );
+                self.record_trace(&run_id, step_order, "tool_output", Some("manage_task"), &note);
+                on_trace(&run_id, step_order, "tool_output", Some("manage_task"), &note, &active_backend_name);
+                step_order += 1;
+                messages.push(ChatMessage { role: "user".to_string(), content: note, images: None });
+            }
             if step_idx > 0 && step_idx % 5 == 0 {
                 self.save_checkpoint(&run_id, prompt, &messages, step_order, total_tokens);
             }
@@ -831,12 +870,36 @@ Quand ta mission est entièrement accomplie et vérifiée sur disque, fournis di
                 break;
             }
             step_idx += 1;
-            compact_messages(&mut messages, step_budget_chars);
-            compact_messages_by_tokens(&mut messages, step_budget_chars);
+            let effective_budget = self.max_context_chars.unwrap_or(step_budget_chars).max(16_000);
+            compact_messages(&mut messages, effective_budget);
+            compact_messages_by_tokens(&mut messages, effective_budget);
+            let used_chars: usize = messages.iter().map(|m| m.content.len()).sum();
+            if used_chars > effective_budget {
+                let msg = format!(
+                    "Budget de contexte insuffisant ({} car. > {} car.) : augmentez le slider de contexte ou choisissez un modèle avec une plus grande fenêtre.",
+                    used_chars, effective_budget
+                );
+                on_trace(&run_id, step_order, "context_warning", None, &msg, &active_backend_name);
+                return Err(msg);
+            }
+            if used_chars > effective_budget * 85 / 100 {
+                let pct = (used_chars * 100) / effective_budget.max(1);
+                let warn_msg = format!(
+                    "⚠️ Contexte saturé à {}% ({}/{} car.) — compaction active.",
+                    pct, used_chars, effective_budget
+                );
+                on_trace(&run_id, step_order, "context_warning", None, &warn_msg, &active_backend_name);
+                step_order += 1;
+            }
             if !llm_budget.is_retry_allowed() {
                 return Err("Circuit breaker LLM ouvert : trop d'échecs consécutifs dans la fenêtre glissante.".to_string());
             }
-            let (chat_res, active_backend) = match self.router.chat_completion_with_fallback(&messages, Some(&tools), &self.think_effort) {
+            let (chat_res, active_backend) = match self.router.chat_completion_with_fallback_for(
+                &messages,
+                Some(&tools),
+                &self.think_effort,
+                self.preferred_provider_id.as_deref(),
+            ) {
                 Ok(res) => {
                     llm_budget.record_success();
                     res
@@ -877,6 +940,33 @@ Quand ta mission est entièrement accomplie et vérifiée sur disque, fournis di
 
             // S'il n'y a aucun appel d'outil, vérifier si le modèle s'est juste arrêté sur une annonce intermédiaire (tolérance 5 tours)
             if chat_res.tool_calls.is_empty() {
+                if task_mgr.has_running_tasks() {
+                    let wait_msg = "⏳ Tâche(s) en cours en arrière-plan, mise en veille réactive jusqu'à fin d'exécution...";
+                    self.record_trace(&run_id, step_order, "thought", None, wait_msg);
+                    on_trace(&run_id, step_order, "thought", None, wait_msg, &active_backend_name);
+                    step_order += 1;
+                    loop {
+                        if crate::llm::client::is_cancelled() {
+                            break;
+                        }
+                        if let Some(ev) = task_mgr.wait_for_event(std::time::Duration::from_secs(2)) {
+                            let note = format!(
+                                "[TÂCHE DE FOND TERMINÉE {}] status={} exit_code={} duration_ms={}\n{}",
+                                ev.task_id, ev.status, ev.exit_code, ev.duration_ms, ev.tail
+                            );
+                            self.record_trace(&run_id, step_order, "tool_output", Some("manage_task"), &note);
+                            on_trace(&run_id, step_order, "tool_output", Some("manage_task"), &note, &active_backend_name);
+                            step_order += 1;
+                            messages.push(ChatMessage { role: "user".to_string(), content: note, images: None });
+                            break;
+                        }
+                        if !task_mgr.has_running_tasks() {
+                            break;
+                        }
+                    }
+                    empty_tool_nudges = 0;
+                    continue;
+                }
                 if empty_tool_nudges < 5 && looks_like_unfinished_thought(&chat_res.content) {
                     empty_tool_nudges += 1;
                     push_live_log("WARN", &format!("🔄 [ANTI-STALL] Annonce/réflexion sans outil ({}/5), relance automatique", empty_tool_nudges));
@@ -945,8 +1035,42 @@ Quand ta mission est entièrement accomplie et vérifiée sur disque, fournis di
                     last_tool_sig = sig;
                     repeat_tool_count = 1;
                 }
+                if matches!(fn_name.as_str(), "web_search" | "web_fetch") {
+                    consecutive_web_calls += 1;
+                    if consecutive_web_calls >= 18 {
+                        let err = "Arrêt anti-boucle : 18 recherches web consécutives sans production d'artefact.".to_string();
+                        push_live_log("WARN", &err);
+                        return Err(err);
+                    }
+                    if consecutive_web_calls == 12 {
+                        messages.push(ChatMessage {
+                            role: "user".to_string(),
+                            content: "STOP web_search/web_fetch : tu as déjà suffisamment de sources. Produis immédiatement le fichier/livrable demandé dans le dossier de sortie.".to_string(),
+                            images: None,
+                        });
+                    }
+                } else {
+                    consecutive_web_calls = 0;
+                }
                 let is_cacheable_read = matches!(fn_name.as_str(), "recall_memory" | "read_file" | "read_symbol" | "read_skill" | "list_skills" | "list_dir" | "list_files" | "grep_search" | "web_fetch" | "symbol_search" | "workspace_map");
-                let raw_output = if is_cacheable_read {
+                let raw_output = if fn_name == "terminal_exec" {
+                    let cmd = fn_args["command"].as_str().unwrap_or("");
+                    let timeout = fn_args["timeout_sec"].as_u64().unwrap_or(600);
+                    let wait_ms = fn_args["wait_ms"].as_u64().unwrap_or(10_000);
+                    match crate::tools::terminal::execute_terminal_with_tasks(
+                        cmd,
+                        timeout,
+                        Some(wait_ms),
+                        Some(&task_mgr),
+                    ) {
+                        Ok(val) => val.to_string(),
+                        Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                    }
+                } else if fn_name == "manage_task" {
+                    let action = fn_args["action"].as_str().unwrap_or("list");
+                    let tid = fn_args["task_id"].as_str();
+                    task_mgr.manage_task(action, tid).to_string()
+                } else if is_cacheable_read {
                     let hit = cache_mutex.lock().ok().and_then(|mut c| c.get(fn_name, &args_key).map(|s| s.to_string()));
                     if let Some(cached) = hit {
                         push_live_log("CACHE", &format!("♻️ HIT {}", fn_name));
@@ -1274,7 +1398,8 @@ Quand ta mission est entièrement accomplie et vérifiée sur disque, fournis di
             },
             ChatMessage { role: "user".to_string(), content: prompt.to_string(), images: None },
         ];
-        let plan = match self.router.chat_completion_with_fallback(&arch_msgs, None, &self.think_effort) {
+        let arch_pref = self.router.provider_id_for_role("architect");
+        let plan = match self.router.chat_completion_with_fallback_for(&arch_msgs, None, &self.think_effort, arch_pref) {
             Ok((res, backend)) => {
                 on_trace("multiagent", 0, "thought", None, &format!("🧠 [Architecte]\n{}", res.content), &backend);
                 push_live_log("THOUGHT", &format!("🧠 [Architecte] {}", context_trimmer::truncate_tool_output(&res.content, 240)));
@@ -1290,7 +1415,23 @@ Quand ta mission est entièrement accomplie et vérifiée sur disque, fournis di
         };
 
         push_live_log("INFO", "⚙️ [MULTI-AGENT] Phase 2/3 : Worker (exécution)...");
-        let mut result = self.run_with_callback(&worker_prompt, &mut on_trace)?;
+        let worker_pref = self
+            .preferred_provider_id
+            .clone()
+            .or_else(|| self.router.provider_id_for_role("worker").map(|s| s.to_string()));
+        let worker_engine = ReActEngine {
+            conn: self.conn,
+            router: self.router,
+            project_id: self.project_id.clone(),
+            max_steps: self.max_steps,
+            think_effort: self.think_effort.clone(),
+            output_dir: self.output_dir.clone(),
+            paranoid_mode: self.paranoid_mode,
+            goal_mode: self.goal_mode,
+            preferred_provider_id: worker_pref.clone(),
+            max_context_chars: self.max_context_chars,
+        };
+        let mut result = worker_engine.run_with_callback(&worker_prompt, &mut on_trace)?;
 
         if crate::llm::client::is_cancelled() {
             return Ok(result);
@@ -1309,7 +1450,11 @@ Quand ta mission est entièrement accomplie et vérifiée sur disque, fournis di
                 images: None,
             },
         ];
-        if let Ok((crit, backend)) = self.router.chat_completion_with_fallback(&critic_msgs, None, &self.think_effort) {
+        let critic_pref = self
+            .router
+            .provider_id_for_role("critic")
+            .or_else(|| self.router.provider_id_for_role("architect"));
+        if let Ok((crit, backend)) = self.router.chat_completion_with_fallback_for(&critic_msgs, None, &self.think_effort, critic_pref) {
             on_trace(&result.run_id, result.steps_count + 1, "thought", None, &format!("🔍 [Critique]\n{}", crit.content), &backend);
             push_live_log("THOUGHT", &format!("🔍 [Critique] {}", context_trimmer::truncate_tool_output(&crit.content, 240)));
             result.total_tokens += crit.total_tokens;
@@ -1324,6 +1469,8 @@ Quand ta mission est entièrement accomplie et vérifiée sur disque, fournis di
                     output_dir: self.output_dir.clone(),
                     paranoid_mode: self.paranoid_mode,
                     goal_mode: self.goal_mode,
+                    preferred_provider_id: self.preferred_provider_id.clone(),
+                    max_context_chars: self.max_context_chars,
                 };
                 let fix_prompt = format!("{}\n\n--- RETOUR CRITIQUE À CORRIGER ---\n{}", prompt, crit.content);
                 if let Ok(fix_res) = fix_engine.run_with_callback(&fix_prompt, &mut on_trace) {
@@ -1626,6 +1773,8 @@ mod tests {
             output_dir: None,
             paranoid_mode: false,
             goal_mode: false,
+            preferred_provider_id: None,
+            max_context_chars: None,
         };
         let args = serde_json::json!({
             "query": "SymbolIndex",
@@ -1655,6 +1804,8 @@ mod tests {
             output_dir: None,
             paranoid_mode: false,
             goal_mode: false,
+            preferred_provider_id: None,
+            max_context_chars: None,
         };
         let args = serde_json::json!({
             "path": "../crates/symbol-index",
@@ -1700,6 +1851,8 @@ mod tests {
             output_dir: Some(tmp.display().to_string()),
             paranoid_mode: false,
             goal_mode: false,
+            preferred_provider_id: None,
+            max_context_chars: None,
         };
 
         let pdf_raw = engine.dispatch_tool(
@@ -1774,6 +1927,8 @@ mod tests {
             output_dir: None,
             paranoid_mode: false,
             goal_mode: false,
+            preferred_provider_id: None,
+            max_context_chars: None,
         };
 
         let sym_raw = engine.dispatch_tool(
@@ -2323,13 +2478,20 @@ fn parse_svg_spec(args: &Value) -> Result<earnest_svg::SvgSpec, String> {
     let subtitle = args["subtitle"].as_str().map(str::to_string);
     let theme = match args["theme"].as_str().unwrap_or("dark").to_ascii_lowercase().as_str() {
         "light" | "clair" => earnest_svg::SvgTheme::Light,
+        "editorial" | "corem" | "magazine" | "report" => earnest_svg::SvgTheme::Editorial,
         _ => earnest_svg::SvgTheme::Dark,
     };
 
     let kind_raw = args["kind"]
         .as_str()
         .unwrap_or_else(|| {
-            if args["nodes"].is_array() {
+            if args["events"].is_array() {
+                "timeline"
+            } else if args["cards"].is_array() {
+                "kpi_grid"
+            } else if args["layers"].is_array() {
+                "layers"
+            } else if args["nodes"].is_array() {
                 "diagram"
             } else if args["points"].is_array() {
                 "scatter"
@@ -2351,9 +2513,18 @@ fn parse_svg_spec(args: &Value) -> Result<earnest_svg::SvgSpec, String> {
         "diagram" | "diagramme" | "flow" | "flowchart" | "architecture" => {
             earnest_svg::SvgContent::Diagram(parse_diagram_spec(args)?)
         }
+        "timeline" | "frise" | "chronologie" => {
+            earnest_svg::SvgContent::Timeline(parse_timeline_spec(args)?)
+        }
+        "kpi_grid" | "kpi" | "cards" | "cartes" | "chiffres" => {
+            earnest_svg::SvgContent::KpiGrid(parse_kpi_grid_spec(args)?)
+        }
+        "layers" | "couches" | "stack" => {
+            earnest_svg::SvgContent::Layers(parse_layers_spec(args)?)
+        }
         other => {
             return Err(format!(
-                "kind '{}' non supporté (attendu: bar, line, pie, donut, gauge, scatter, diagram)",
+                "kind '{}' non supporté (attendu: bar, line, pie, donut, gauge, scatter, diagram, timeline, kpi_grid, layers)",
                 other
             ))
         }
@@ -2364,6 +2535,84 @@ fn parse_svg_spec(args: &Value) -> Result<earnest_svg::SvgSpec, String> {
         subtitle,
         theme,
         content,
+    })
+}
+
+fn parse_timeline_spec(args: &Value) -> Result<earnest_svg::TimelineSpec, String> {
+    let arr = args["events"]
+        .as_array()
+        .ok_or_else(|| "timeline : champ 'events' requis (tableau)".to_string())?;
+    let events = arr
+        .iter()
+        .map(|v| earnest_svg::TimelineEvent {
+            date: v["date"].as_str().unwrap_or("").to_string(),
+            title: v["title"].as_str().unwrap_or("Étape").to_string(),
+            body: v["body"].as_str().map(str::to_string),
+            tag: v["tag"].as_str().map(str::to_string),
+            accent: v["accent"].as_str().map(str::to_string),
+        })
+        .collect();
+    Ok(earnest_svg::TimelineSpec {
+        kicker: args["kicker"].as_str().map(str::to_string),
+        footer: args["footer"].as_str().map(str::to_string),
+        events,
+    })
+}
+
+fn parse_kpi_grid_spec(args: &Value) -> Result<earnest_svg::KpiGridSpec, String> {
+    let arr = args["cards"]
+        .as_array()
+        .ok_or_else(|| "kpi_grid : champ 'cards' requis (tableau)".to_string())?;
+    let cards = arr
+        .iter()
+        .map(|v| earnest_svg::KpiCard {
+            num: v["num"].as_str().map(str::to_string),
+            value: v["value"].as_str().map(str::to_string),
+            title: v["title"].as_str().unwrap_or("Indicateur").to_string(),
+            body: v["body"].as_str().map(str::to_string),
+            tag: v["tag"].as_str().map(str::to_string),
+            accent: v["accent"].as_str().map(str::to_string),
+        })
+        .collect();
+    Ok(earnest_svg::KpiGridSpec {
+        kicker: args["kicker"].as_str().map(str::to_string),
+        footer: args["footer"].as_str().map(str::to_string),
+        columns: args["columns"].as_u64().unwrap_or(2) as usize,
+        cards,
+    })
+}
+
+fn parse_layers_spec(args: &Value) -> Result<earnest_svg::LayersSpec, String> {
+    let arr = args["layers"]
+        .as_array()
+        .ok_or_else(|| "layers : champ 'layers' requis (tableau)".to_string())?;
+    let layers = arr
+        .iter()
+        .map(|v| {
+            let items = v["items"]
+                .as_array()
+                .map(|ia| {
+                    ia.iter()
+                        .map(|iv| earnest_svg::LayerItem {
+                            title: iv["title"].as_str().unwrap_or("Bloc").to_string(),
+                            body: iv["body"].as_str().map(str::to_string),
+                            tag: iv["tag"].as_str().map(str::to_string),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            earnest_svg::LayerBand {
+                name: v["name"].as_str().unwrap_or("Couche").to_string(),
+                badge: v["badge"].as_str().map(str::to_string),
+                accent: v["accent"].as_str().map(str::to_string),
+                items,
+            }
+        })
+        .collect();
+    Ok(earnest_svg::LayersSpec {
+        kicker: args["kicker"].as_str().map(str::to_string),
+        footer: args["footer"].as_str().map(str::to_string),
+        layers,
     })
 }
 

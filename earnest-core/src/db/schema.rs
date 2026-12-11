@@ -96,6 +96,7 @@ CREATE TABLE IF NOT EXISTS model_providers (
     api_key TEXT,
     is_enabled INTEGER DEFAULT 1,
     priority INTEGER DEFAULT 0,
+    role TEXT DEFAULT 'worker',
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );

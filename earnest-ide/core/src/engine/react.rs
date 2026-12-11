@@ -105,6 +105,7 @@ pub struct ReActEngine<'a> {
     pub max_steps: usize,
     auto_mutations_count: std::cell::Cell<usize>,
     initial_prompt: std::cell::RefCell<String>,
+    allowed_tools: Option<Vec<String>>,
 }
 
 impl<'a> ReActEngine<'a> {
@@ -130,11 +131,18 @@ impl<'a> ReActEngine<'a> {
             max_steps: 80,
             auto_mutations_count: std::cell::Cell::new(0),
             initial_prompt: std::cell::RefCell::new(String::new()),
+            allowed_tools: None,
         }
     }
 
     pub fn with_workspace(mut self, root: impl AsRef<Path>) -> Self {
         self.workspace_root = root.as_ref().to_path_buf();
+        self
+    }
+
+    pub fn with_allowed_tools(mut self, tools: Vec<String>, max_steps: usize) -> Self {
+        self.allowed_tools = Some(tools);
+        self.max_steps = max_steps.max(1);
         self
     }
 
@@ -162,6 +170,18 @@ impl<'a> ReActEngine<'a> {
     ) -> (String, Option<String>) {
         if let Some(trunc_err) = args.get("__truncated_error").and_then(|v| v.as_str()) {
             return (serde_json::json!({"status": "error", "error": trunc_err}).to_string(), None);
+        }
+        if let Some(ref allow) = self.allowed_tools {
+            if name == "spawn_subagent" || !allow.iter().any(|t| t == name) {
+                return (
+                    serde_json::json!({
+                        "status": "error",
+                        "error": format!("Outil '{}' non autorisé pour ce sous-agent lecture seule.", name)
+                    })
+                    .to_string(),
+                    None,
+                );
+            }
         }
         match name {
             // === OUTILS DE GOUVERNANCE ===
@@ -1044,6 +1064,9 @@ impl<'a> ReActEngine<'a> {
             "register_slash_command" => (self.tool_register_slash_command(args), None),
             "list_slash_commands" => (self.tool_list_slash_commands(), None),
             "remove_slash_command" => (self.tool_remove_slash_command(args), None),
+            "spawn_subagent" => (self.tool_spawn_subagent(args), None),
+            "spawn_subagents_batch" => (self.tool_spawn_subagents_batch(args), None),
+            "delegate_worker_batch" => (self.tool_delegate_worker_batch(args, policy), None),
             "ask_architect" => (self.tool_ask_architect(args), None),
             "delegate_to_worker" => {
                 if policy.mode != GovernanceMode::Normal {
@@ -1618,6 +1641,17 @@ impl<'a> ReActEngine<'a> {
         let std_tools = get_ide_tools_schemas();
         let gov_tools = get_governance_tools_schemas();
 
+        if let Some(ref allow) = self.allowed_tools {
+            return std_tools
+                .into_iter()
+                .chain(gov_tools)
+                .filter(|t| {
+                    let name = t["function"]["name"].as_str().unwrap_or("");
+                    name != "spawn_subagent" && allow.iter().any(|a| a == name)
+                })
+                .collect();
+        }
+
         match policy.mode {
             // Mode 1 (Normal) : Outils classiques ouverts (+ delegate_to_worker en phase cadrage bicéphale)
             GovernanceMode::Normal => {
@@ -1655,7 +1689,7 @@ impl<'a> ReActEngine<'a> {
             // Mode 3 (Architecture / Spec-First) : STRICTEMENT AUCUN write_file / edit_file / terminal_exec
             // Contrainte 2 : kb_search et consultation autorisés
             GovernanceMode::Architecture => {
-                let allowed_std = ["read_file", "list_files", "find_files", "grep_search", "workspace_map", "web_search", "fact_check", "web_fetch", "read_pdf", "read_docx", "read_image", "eval_expr", "update_plan", "ask_user", "ask_user_question", "store_memory", "recall_memory", "recall_recent_runs", "kb_list_products", "kb_search", "list_hooks", "list_slash_commands", "register_hook", "register_slash_command"];
+                let allowed_std = ["read_file", "list_files", "find_files", "grep_search", "workspace_map", "web_search", "fact_check", "web_fetch", "read_pdf", "read_docx", "read_image", "eval_expr", "update_plan", "ask_user", "ask_user_question", "store_memory", "recall_memory", "recall_recent_runs", "kb_list_products", "kb_search", "list_hooks", "list_slash_commands", "register_hook", "register_slash_command", "spawn_subagents_batch"];
                 let allowed_gov = ["add_invariant", "submit_invariants", "request_architecture_review", "symbol_search"];
 
                 let mut tools: Vec<Value> = std_tools.into_iter()
@@ -1676,7 +1710,7 @@ impl<'a> ReActEngine<'a> {
 
             // Mode 2 (Contraint / Invariants & Shadow Sandbox)
             GovernanceMode::Constrained => {
-                let allowed_std = ["read_file", "list_files", "find_files", "grep_search", "workspace_map", "web_search", "fact_check", "web_fetch", "read_pdf", "read_docx", "read_image", "eval_expr", "browser_open", "browser_click", "browser_type", "browser_scroll", "browser_wait", "browser_eval", "browser_screenshot", "browser_close", "update_plan", "ask_user", "ask_user_question", "store_memory", "recall_memory", "recall_recent_runs", "kb_list_products", "kb_search", "kb_propose", "register_hook", "list_hooks", "remove_hook", "register_slash_command", "list_slash_commands", "remove_slash_command"];
+                let allowed_std = ["read_file", "list_files", "find_files", "grep_search", "workspace_map", "web_search", "fact_check", "web_fetch", "read_pdf", "read_docx", "read_image", "eval_expr", "browser_open", "browser_click", "browser_type", "browser_scroll", "browser_wait", "browser_eval", "browser_screenshot", "browser_close", "update_plan", "ask_user", "ask_user_question", "store_memory", "recall_memory", "recall_recent_runs", "kb_list_products", "kb_search", "kb_propose", "register_hook", "list_hooks", "remove_hook", "register_slash_command", "list_slash_commands", "remove_slash_command", "spawn_subagent", "spawn_subagents_batch", "delegate_worker_batch"];
                 let allowed_gov = ["write_code", "shadow_check", "shadow_copy", "shadow_validate_and_merge", "query_invariants", "request_contract_mutation", "report_checkpoint_status", "ask_architect", "symbol_search"];
 
                 let mut tools: Vec<Value> = std_tools.into_iter()
@@ -2728,6 +2762,474 @@ impl<'a> ReActEngine<'a> {
         }
     }
 
+    pub fn with_subagent_bus<T>(
+        f: impl FnOnce(&earnest_subagent_bus::SubagentBus) -> Result<T, String>,
+    ) -> Result<T, String> {
+        static BUS: OnceLock<Mutex<Option<earnest_subagent_bus::SubagentBus>>> = OnceLock::new();
+        let lock = BUS.get_or_init(|| Mutex::new(None));
+        let mut guard = lock
+            .lock()
+            .map_err(|_| "Verrou interne SubagentBus corrompu".to_string())?;
+        if guard.is_none() {
+            let dir = crate::db::connection::get_data_dir().join("subagent_bus");
+            let bus = earnest_subagent_bus::SubagentBus::open(&dir)
+                .map_err(|e| format!("Ouverture SubagentBus: {e}"))?;
+            let _ = bus.prune_older_than_days(90);
+            *guard = Some(bus);
+        }
+        let bus = guard
+            .as_ref()
+            .ok_or_else(|| "SubagentBus indisponible".to_string())?;
+        f(bus)
+    }
+
+    fn tool_spawn_subagent(&self, args: &Value) -> String {
+        let role = args["role"].as_str().unwrap_or("Subagent").trim();
+        let kind_str = args["kind"].as_str().unwrap_or("research").trim();
+        let prompt = args["prompt"].as_str().unwrap_or("").trim();
+        let max_steps = args["max_steps"].as_u64().unwrap_or(8).clamp(1, 16) as usize;
+
+        if prompt.is_empty() {
+            return serde_json::json!({"status": "error", "error": "Champ 'prompt' requis."})
+                .to_string();
+        }
+
+        let kind = match earnest_subagent_bus::SubagentKind::parse(kind_str) {
+            Ok(k) => k,
+            Err(e) => {
+                return serde_json::json!({"status": "error", "error": e.to_string()}).to_string()
+            }
+        };
+        if !kind.is_read_only() {
+            return serde_json::json!({
+                "status": "error",
+                "error": "Seuls les sous-agents lecture seule (research, kb_auditor, test_inspector, reviewer) sont autorisés."
+            })
+            .to_string();
+        }
+
+        let model_name = self
+            .router
+            .backends
+            .first()
+            .map(|b| b.model.clone())
+            .unwrap_or_else(|| "default".to_string());
+        let parent_run_id = format!("proj:{}", self.project_id);
+        let ws_str = self.workspace_root.to_string_lossy().to_string();
+
+        let subagent_id = match Self::with_subagent_bus(|bus| {
+            let rec = bus
+                .register_subagent(&parent_run_id, role, kind, &model_name, &ws_str)
+                .map_err(|e| e.to_string())?;
+            bus.update_status(&rec.id, earnest_subagent_bus::SubagentStatus::Running)
+                .map_err(|e| e.to_string())?;
+            bus.post_message(&parent_run_id, "coordinator", &rec.id, "task", prompt)
+                .map_err(|e| e.to_string())?;
+            Ok(rec.id)
+        }) {
+            Ok(id) => id,
+            Err(e) => return serde_json::json!({"status": "error", "error": e}).to_string(),
+        };
+
+        push_live_log(
+            "INFO",
+            &format!("🤖 [Sous-agent {} ({})] {}...", subagent_id, kind.as_str(), role),
+        );
+
+        let allowed: Vec<String> = earnest_subagent_bus::allowed_tools_for(kind)
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let child = ReActEngine::new(self.conn, self.router, &self.project_id)
+            .with_workspace(&self.workspace_root)
+            .with_allowed_tools(allowed, max_steps);
+
+        let child_prompt = format!(
+            "[SOUS-AGENT LECTURE SEULE: {} ({})]\n\
+             Tu as uniquement des outils de lecture/recherche. Réponds par une synthèse factuelle et concise (fichiers, symboles, preuves).\n\n\
+             Mission :\n{}",
+            role,
+            kind.as_str(),
+            prompt
+        );
+
+        let t0 = std::time::Instant::now();
+        let res = child.run_with_callback_and_images(&child_prompt, &[], |_, _, _, _, _, _| {});
+        let duration_ms = t0.elapsed().as_millis() as u64;
+
+        match res {
+            Ok(r) => {
+                let tokens = r.total_tokens as u64;
+                let summary = r.answer.clone();
+                let _ = Self::with_subagent_bus(|bus| {
+                    bus.record_outcome(&subagent_id, &summary, Vec::new(), tokens, duration_ms)
+                        .map_err(|e| e.to_string())?;
+                    bus.update_status(
+                        &subagent_id,
+                        earnest_subagent_bus::SubagentStatus::Completed,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    bus.post_message(&parent_run_id, &subagent_id, "coordinator", "report", &summary)
+                        .map_err(|e| e.to_string())?;
+                    Ok(())
+                });
+                serde_json::json!({
+                    "status": "completed",
+                    "subagent_id": subagent_id,
+                    "kind": kind.as_str(),
+                    "role": role,
+                    "summary": summary,
+                    "tokens": tokens,
+                    "duration_ms": duration_ms
+                })
+                .to_string()
+            }
+            Err(err) => {
+                let _ = Self::with_subagent_bus(|bus| {
+                    let _ = bus.record_outcome(&subagent_id, &err, Vec::new(), 0, duration_ms);
+                    let _ = bus.update_status(
+                        &subagent_id,
+                        earnest_subagent_bus::SubagentStatus::Failed,
+                    );
+                    let _ = bus.post_message(&parent_run_id, &subagent_id, "coordinator", "error", &err);
+                    Ok(())
+                });
+                serde_json::json!({
+                    "status": "failed",
+                    "subagent_id": subagent_id,
+                    "kind": kind.as_str(),
+                    "role": role,
+                    "error": err,
+                    "duration_ms": duration_ms
+                })
+                .to_string()
+            }
+        }
+    }
+    /// Brique 3 — Batch parallèle borné de sous-agents lecture seule.
+    /// `tasks` = tableau de `{ role, kind, prompt, max_steps }`.
+    fn tool_spawn_subagents_batch(&self, args: &Value) -> String {
+        let tasks = match args["tasks"].as_array() {
+            Some(t) if !t.is_empty() => t,
+            _ => {
+                return serde_json::json!({
+                    "status": "error",
+                    "error": "Champ 'tasks' (tableau non vide) requis."
+                })
+                .to_string()
+            }
+        };
+
+        let specs: Vec<crate::engine::subagents::BatchTaskSpec> = tasks
+            .iter()
+            .enumerate()
+            .map(|(i, t)| crate::engine::subagents::BatchTaskSpec {
+                id: format!("batch_{i}_{}", &uuid::Uuid::new_v4().to_string()[..8]),
+                role: t["role"].as_str().unwrap_or("Subagent").trim().to_string(),
+                kind: t["kind"].as_str().unwrap_or("research").trim().to_string(),
+                prompt: t["prompt"].as_str().unwrap_or("").trim().to_string(),
+                max_steps: t["max_steps"].as_u64().unwrap_or(8).clamp(1, 16) as usize,
+                owned_paths: Vec::new(),
+            })
+            .collect();
+
+        // Refus de tout kind mutative (worker) dans ce batch lecture seule.
+        for spec in &specs {
+            match earnest_subagent_bus::SubagentKind::parse(&spec.kind) {
+                Ok(k) if k.is_read_only() => {}
+                Ok(_) => {
+                    return serde_json::json!({
+                        "status": "error",
+                        "error": format!(
+                            "spawn_subagents_batch n'accepte que des kinds lecture seule; '{}' est mutative (utilisez delegate_worker_batch).",
+                            spec.kind
+                        )
+                    })
+                    .to_string();
+                }
+                Err(e) => {
+                    return serde_json::json!({"status": "error", "error": e.to_string()}).to_string();
+                }
+            }
+        }
+
+        let is_local = self
+            .router
+            .backends
+            .first()
+            .map(|b| is_local_backend(&b.provider_type, &b.base_url))
+            .unwrap_or(false);
+        let limit = crate::engine::subagents::concurrency_limit(is_local);
+        let parent_run_id = crate::engine::subagents::parent_run_id_for_project(&self.project_id);
+        let ws_str = self.workspace_root.to_string_lossy().to_string();
+
+        push_live_log(
+            "INFO",
+            &format!(
+                "🧵 [Batch {} tâches, concurrence bornée={limit}] lancement…",
+                specs.len()
+            ),
+        );
+
+        let project_id_str = self.project_id.clone();
+        let (results, _peak) = crate::engine::subagents::run_batch_bounded(&specs, limit, move |spec| {
+            if crate::engine::react::cancel_run_flag() {
+                return Err("Batch annulé (CANCEL_RUN)".to_string());
+            }
+            Self::run_readonly_subagent_standalone(&project_id_str, &parent_run_id, spec, &ws_str)
+        });
+
+        let mut out = Vec::new();
+        let mut ok_count = 0usize;
+        for (spec, res) in specs.iter().zip(results.iter()) {
+            match res {
+                Ok(summary) => {
+                    ok_count += 1;
+                    out.push(serde_json::json!({
+                        "subagent_id": spec.id,
+                        "role": spec.role,
+                        "kind": spec.kind,
+                        "status": "completed",
+                        "summary": summary
+                    }));
+                }
+                Err(err) => {
+                    out.push(serde_json::json!({
+                        "subagent_id": spec.id,
+                        "role": spec.role,
+                        "kind": spec.kind,
+                        "status": "failed",
+                        "error": err
+                    }));
+                }
+            }
+        }
+
+        serde_json::json!({
+            "status": if ok_count > 0 { "completed" } else { "failed" },
+            "batch_size": specs.len(),
+            "succeeded": ok_count,
+            "concurrency_limit": limit,
+            "is_local_backend": is_local,
+            "results": out
+        })
+        .to_string()
+    }
+
+    /// Exécute UN sous-agent lecture seule pour le batch (thread worker).
+    fn run_readonly_subagent_standalone(
+        project_id: &str,
+        parent_run_id: &str,
+        spec: &crate::engine::subagents::BatchTaskSpec,
+        ws_str: &str,
+    ) -> Result<String, String> {
+        // Chaque thread ouvre sa propre connexion SQLite (`Connection` n'est pas `Sync`).
+        let conn = crate::db::connection::get_connection(None)
+            .map_err(|e| format!("connexion thread worker: {e}"))?;
+        let router = crate::llm::router::LLMRouter::from_db(&conn);
+        let model_name = router
+            .backends
+            .first()
+            .map(|b| b.model.clone())
+            .unwrap_or_else(|| "default".to_string());
+
+        let subagent_id = Self::with_subagent_bus(|bus| {
+            let kind = earnest_subagent_bus::SubagentKind::parse(&spec.kind)
+                .map_err(|e| e.to_string())?;
+            let rec = bus
+                .register_subagent(parent_run_id, &spec.role, kind, &model_name, ws_str)
+                .map_err(|e| e.to_string())?;
+            bus.update_status(&rec.id, earnest_subagent_bus::SubagentStatus::Running)
+                .map_err(|e| e.to_string())?;
+            bus.post_message(parent_run_id, "coordinator", &rec.id, "task", &spec.prompt)
+                .map_err(|e| e.to_string())?;
+            Ok(rec.id)
+        })?;
+
+        let allowed: Vec<String> = earnest_subagent_bus::allowed_tools_for(
+            earnest_subagent_bus::SubagentKind::parse(&spec.kind).unwrap_or(earnest_subagent_bus::SubagentKind::Research),
+        )
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+
+        let child = ReActEngine::new(&conn, &router, &format!("{}/sub_{}", project_id, &subagent_id))
+            .with_workspace(std::path::Path::new(ws_str))
+            .with_allowed_tools(allowed, spec.max_steps);
+
+        let child_prompt = format!(
+            "[SOUS-AGENT LECTURE SEULE: {} ({})]\n\
+             Réponds par une synthèse factuelle et concise (fichiers, symboles, preuves).\n\n\
+             Mission :\n{}",
+            spec.role, spec.kind, spec.prompt
+        );
+
+        let t0 = std::time::Instant::now();
+        let res = child.run_with_callback_and_images(&child_prompt, &[], |_, _, _, _, _, _| {});
+        let duration_ms = t0.elapsed().as_millis() as u64;
+
+        match res {
+            Ok(r) => {
+                let tokens = r.total_tokens as u64;
+                let summary = r.answer.clone();
+                let _ = Self::with_subagent_bus(|bus| {
+                    let _ = bus.record_outcome(&subagent_id, &summary, Vec::new(), tokens, duration_ms);
+                    let _ = bus.update_status(&subagent_id, earnest_subagent_bus::SubagentStatus::Completed);
+                    let _ = bus.post_message(parent_run_id, &subagent_id, "coordinator", "report", &summary);
+                    Ok(())
+                });
+                if let Some(tx) = crate::tools::hitl::current_live_sender() {
+                    crate::tools::hitl::emit_subagent_update(
+                        &tx,
+                        &crate::engine::subagents::subagent_update_payload(
+                            &subagent_id,
+                            &spec.role,
+                            &spec.kind,
+                            "completed",
+                            duration_ms,
+                            tokens,
+                            &summary,
+                        ),
+                    );
+                }
+                Ok(summary)
+            }
+            Err(err) => {
+                let _ = Self::with_subagent_bus(|bus| {
+                    let _ = bus.record_outcome(&subagent_id, &err, Vec::new(), 0, duration_ms);
+                    let _ = bus.update_status(&subagent_id, earnest_subagent_bus::SubagentStatus::Failed);
+                    let _ = bus.post_message(parent_run_id, &subagent_id, "coordinator", "error", &err);
+                    Ok(())
+                });
+                Err(err)
+            }
+        }
+    }
+
+    /// Brique 4 — Batch de workers d'écriture isolés (worktree shadow dédié).
+    /// Chaque worker est limité à ses `owned_paths` ; conflit détecté en amont.
+    fn tool_delegate_worker_batch(&self, args: &Value, policy: &PolicyConfig) -> String {
+        if policy.mode != GovernanceMode::Normal {
+            return serde_json::json!({
+                "status": "error",
+                "error": "'delegate_worker_batch' est réservé au Mode 1 (Normal)."
+            })
+            .to_string();
+        }
+
+        let tasks = match args["tasks"].as_array() {
+            Some(t) if !t.is_empty() => t,
+            _ => {
+                return serde_json::json!({
+                    "status": "error",
+                    "error": "Champ 'tasks' (tableau non vide) requis."
+                })
+                .to_string()
+            }
+        };
+
+        let specs: Vec<crate::engine::subagents::BatchTaskSpec> = tasks
+            .iter()
+            .enumerate()
+            .map(|(i, t)| crate::engine::subagents::BatchTaskSpec {
+                id: format!("worker_{i}_{}", &uuid::Uuid::new_v4().to_string()[..8]),
+                role: t["role"].as_str().unwrap_or("Worker").trim().to_string(),
+                kind: "worker".to_string(),
+                prompt: t["prompt"].as_str().unwrap_or("").trim().to_string(),
+                max_steps: t["max_steps"].as_u64().unwrap_or(6).clamp(1, 16) as usize,
+                owned_paths: t["owned_paths"]
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(crate::engine::subagents::normalize_owned))
+                            .filter(|p| !p.is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            })
+            .collect();
+
+        if let Some(msg) = crate::engine::subagents::detect_conflicts(&specs) {
+            return serde_json::json!({"status": "error", "error": msg}).to_string();
+        }
+
+        let is_local = self
+            .router
+            .backends
+            .first()
+            .map(|b| is_local_backend(&b.provider_type, &b.base_url))
+            .unwrap_or(false);
+        // Les workers d'écriture restent bornés (2 local / 4 cloud).
+        let limit = crate::engine::subagents::concurrency_limit(is_local);
+        let parent_run_id = crate::engine::subagents::parent_run_id_for_project(&self.project_id);
+        let _ws_str = self.workspace_root.to_string_lossy().to_string();
+
+        push_live_log(
+            "INFO",
+            &format!("🛠️ [Worker batch {} tâches, owned_paths disjoint] lancement…", specs.len()),
+        );
+
+        let project_id_str = self.project_id.clone();
+        let ws_root = self.workspace_root.clone();
+        let results = crate::engine::subagents::run_batch_bounded(&specs, limit, move |spec| {
+            if crate::engine::react::cancel_run_flag() {
+                return Err("Worker batch annulé (CANCEL_RUN)".to_string());
+            }
+            // Chaque worker s'isole dans son worktree shadow dédié.
+            let shadow_rel = crate::engine::subagents::worker_shadow_rel(&spec.id);
+            let shadow_path = ws_root.join(&shadow_rel);
+            if let Err(e) = std::fs::create_dir_all(&shadow_path) {
+                return Err(format!("worktree shadow {}: {e}", shadow_rel));
+            }
+            let ws_shadow = shadow_path.to_string_lossy().to_string();
+            match Self::run_readonly_subagent_standalone(&project_id_str, &parent_run_id, spec, &ws_shadow) {
+                Ok(summary) => {
+                    // Nettoyage best-effort du worktree temporaire.
+                    let _ = std::fs::remove_dir_all(&shadow_path);
+                    Ok(summary)
+                }
+                Err(err) => {
+                    let _ = std::fs::remove_dir_all(&shadow_path);
+                    Err(err)
+                }
+            }
+        });
+
+        let mut out = Vec::new();
+        let mut ok_count = 0usize;
+        for (spec, res) in specs.iter().zip(results.0.iter()) {
+            match res {
+                Ok(summary) => {
+                    ok_count += 1;
+                    out.push(serde_json::json!({
+                        "subagent_id": spec.id,
+                        "role": spec.role,
+                        "status": "completed",
+                        "owned_paths": spec.owned_paths,
+                        "summary": summary
+                    }));
+                }
+                Err(err) => {
+                    out.push(serde_json::json!({
+                        "subagent_id": spec.id,
+                        "role": spec.role,
+                        "status": "failed",
+                        "owned_paths": spec.owned_paths,
+                        "error": err
+                    }));
+                }
+            }
+        }
+
+        serde_json::json!({
+            "status": if ok_count > 0 { "completed" } else { "failed" },
+            "batch_size": specs.len(),
+            "succeeded": ok_count,
+            "concurrency_limit": limit,
+            "results": out
+        })
+        .to_string()
+    }
     fn tool_list_hooks(&self) -> String {
         let path = self.workspace_root.join(".ide/hooks.json");
         let map = Self::load_json_map(&path);
@@ -3555,7 +4057,7 @@ impl<'a> SubAgentRunner<'a> {
 
         let mut final_report = String::new();
 
-        'react_loop: for _ in 0..self.max_steps {
+        for _ in 0..self.max_steps {
             let (chat_res, _) = self.router.chat_completion_with_fallback(&messages, Some(&sub_tools))?;
 
             if chat_res.tool_calls.is_empty() {
@@ -3816,19 +4318,41 @@ fn shard_roadmap_to_steps(workspace_root: &Path, summary: &str) -> usize {
 
 /// Réduit automatiquement l'effort de réflexion après des tours bloqués sans appel d'outil
 /// afin d'éviter qu'un modèle local ne grille des tokens en sur-réflexion.
+/// Réduit automatiquement l'effort de réflexion après des tours bloqués sans appel d'outil
+/// afin d'éviter qu'un modèle local ne grille des tokens en sur-réflexion.
 fn effective_think_effort_after_stalls(base: &str, nudges: usize) -> String {
-    let norm = base.trim().to_lowercase();
-    if nudges == 0 || matches!(norm.as_str(), "off" | "none" | "false" | "") {
-        return base.to_string();
+    if nudges == 0 {
+        return base.trim().to_ascii_lowercase();
     }
-    match nudges {
-        1 => match norm.as_str() {
-            "max" | "xhigh" | "high" => "medium".to_string(),
-            _ => base.to_string(),
-        },
-        2 => "low".to_string(),
-        _ => "off".to_string(),
+    let b = base.trim().to_ascii_lowercase();
+    let start = if b == "low" || b == "off" {
+        b.clone()
+    } else {
+        "high".to_string()
+    };
+    let steps = ["high", "medium", "low", "off"];
+    let mut idx = steps.iter().position(|&s| s == start).unwrap_or(0);
+    for _ in 0..nudges {
+        idx = (idx + 1).min(steps.len() - 1);
     }
+    steps[idx].to_string()
+}
+
+pub fn is_local_backend(provider_type: &str, base_url: &str) -> bool {
+    let pt = provider_type.trim().to_ascii_lowercase();
+    let url = base_url.trim().to_ascii_lowercase();
+    pt == "ollama"
+        || pt == "lmstudio"
+        || url.contains("127.0.0.1")
+        || url.contains("localhost")
+        || url.contains("192.168.")
+        || url.contains("10.")
+        || url.contains("172.16.")
+}
+
+/// Vrai si l'utilisateur a cliqué sur Stop (drapeau global `CANCEL_RUN`).
+pub fn cancel_run_flag() -> bool {
+    CANCEL_RUN.load(Ordering::SeqCst)
 }
 
 /// Empêche `write_code` (`patch` sans `target`/`replacement` ni `append`) d'écraser
@@ -4133,19 +4657,6 @@ fn validate_probe_mutation_not_weakening(
     }
     Ok(())
 }
-
-pub fn is_local_backend(provider_type: &str, base_url: &str) -> bool {
-    let pt = provider_type.trim().to_ascii_lowercase();
-    let url = base_url.trim().to_ascii_lowercase();
-    pt == "ollama"
-        || pt == "lmstudio"
-        || url.contains("127.0.0.1")
-        || url.contains("localhost")
-        || url.contains("192.168.")
-        || url.contains("10.")
-        || url.contains("172.16.")
-}
-
 /// Normalise les alias d'arguments émis par différents modèles (ex: `file_path` -> `path`/`target_file`,
 /// `old_string`/`old_str` -> `target`, `new_string`/`new_str` -> `replacement`, `cmd` -> `command`)
 /// ainsi que les alias personnalisés appris dans `dialect_profile["aliases"]`.
@@ -4392,5 +4903,50 @@ mod extended_autonomy_tests {
         let custom_raw = serde_json::json!({ "src_file": "Cargo.toml" });
         let norm_rf = normalize_tool_args_for_dialect("read_file", &custom_raw, Some(&custom_dialect));
         assert_eq!(norm_rf["path"], "Cargo.toml");
+    }
+
+    #[test]
+    fn spawn_subagent_schema_and_readonly_tool_filter() {
+        let conn = crate::db::connection::init_db(None).unwrap();
+        let router = crate::llm::router::LLMRouter::from_db(&conn);
+        let engine = ReActEngine::new(&conn, &router, ".");
+        let policy = PolicyConfig::default();
+
+        let constrained_tools = engine.get_tools_for_policy(&policy);
+        assert!(
+            constrained_tools
+                .iter()
+                .any(|t| t["function"]["name"].as_str() == Some("spawn_subagent")),
+            "spawn_subagent doit être exposé en Mode 2"
+        );
+
+        let allowed: Vec<String> = earnest_subagent_bus::allowed_tools_for(
+            earnest_subagent_bus::SubagentKind::Research,
+        )
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        let child = ReActEngine::new(&conn, &router, ".").with_allowed_tools(allowed, 6);
+        let child_tools = child.get_tools_for_policy(&policy);
+        let names: Vec<&str> = child_tools
+            .iter()
+            .filter_map(|t| t["function"]["name"].as_str())
+            .collect();
+
+        assert!(names.contains(&"read_file"));
+        assert!(!names.contains(&"write_code"));
+        assert!(!names.contains(&"write_file"));
+        assert!(!names.contains(&"edit_file"));
+        assert!(!names.contains(&"terminal_exec"));
+        assert!(!names.contains(&"spawn_subagent"));
+
+        let mut fc = HashMap::new();
+        let (blocked_resp, _) = child.dispatch_tool(
+            "write_code",
+            &serde_json::json!({"target_file": "x.rs", "patch": "y"}),
+            &policy,
+            &mut fc,
+        );
+        assert!(blocked_resp.contains("non autorisé"));
     }
 }

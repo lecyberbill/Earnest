@@ -17,9 +17,15 @@ build/
 # Governance & Shadow Worktrees
 .ide/shadow_worktree/
 **/.ide/shadow_worktree/
+.ide/shadow_target/
+**/.ide/shadow_target/
 *.wal
 **/.ide/*.wal
 *.lock.tmp
+
+# Artefacts de travail locaux (non versionnables)
+arborescence_projet.txt
+.ide/audit.log
 
 # Local testing and scratch environments
 projects_test/

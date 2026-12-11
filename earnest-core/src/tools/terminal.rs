@@ -237,6 +237,15 @@ pub fn is_forbidden(command: &str) -> bool {
 }
 
 pub fn execute_terminal(command: &str, timeout_secs: u64) -> Result<Value, String> {
+    execute_terminal_with_tasks(command, timeout_secs, None, None)
+}
+
+pub fn execute_terminal_with_tasks(
+    command: &str,
+    timeout_secs: u64,
+    wait_ms: Option<u64>,
+    task_mgr: Option<&crate::tools::tasks::TaskManager>,
+) -> Result<Value, String> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
 
     match inspect_command_in_workspace(command, Some(&cwd)) {
@@ -309,6 +318,15 @@ pub fn execute_terminal(command: &str, timeout_secs: u64) -> Result<Value, Strin
             }
         }
         Verdict::Allowed { .. } => {}
+    }
+
+    if let Some(mgr) = task_mgr {
+        return mgr.run_command_with_handoff(
+            command,
+            timeout_secs,
+            wait_ms.unwrap_or(10_000),
+            Some(&cwd),
+        );
     }
 
     #[cfg(target_os = "windows")]

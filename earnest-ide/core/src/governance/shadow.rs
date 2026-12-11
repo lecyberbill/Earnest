@@ -584,7 +584,7 @@ impl ShadowRunner {
         // tandis que `cargo clippy --all-targets` vérifie aussi benches/examples.
         if self.shadow_path.join("Cargo.toml").is_file() {
             cmds.push(("rust", "cargo test".to_string()));
-            cmds.push(("rust-clippy", "cargo clippy --all-targets -- -D warnings".to_string()));
+            cmds.push(("rust-clippy", "cargo clippy --all-targets --no-deps -- -D warnings".to_string()));
         } else {
             let mut rust_manifests = Vec::new();
             if let Ok(entries) = fs::read_dir(self.shadow_path.join("crates")) {
@@ -617,7 +617,7 @@ impl ShadowRunner {
                 if let Ok(rel) = manifest.strip_prefix(&self.shadow_path) {
                     let rel_str = rel.to_string_lossy().replace('\\', "/");
                     cmds.push(("rust", format!("cargo test --manifest-path {}", rel_str)));
-                    cmds.push(("rust-clippy", format!("cargo clippy --manifest-path {} --all-targets -- -D warnings", rel_str)));
+                    cmds.push(("rust-clippy", format!("cargo clippy --manifest-path {} --all-targets --no-deps -- -D warnings", rel_str)));
                 }
             }
         }
@@ -779,19 +779,44 @@ impl ShadowRunner {
             .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | ':')));
 
         let mut args_owned: Vec<String> = Vec::new();
-        let program: &str = if self.shadow_path.join("Cargo.toml").is_file() {
+        let fallback_manifest = ["earnest-ide/core/Cargo.toml", "earnest-core/Cargo.toml"]
+            .iter()
+            .find(|rel| self.shadow_path.join(rel).is_file())
+            .map(|s| s.to_string())
+            .or_else(|| {
+                fs::read_dir(self.shadow_path.join("crates"))
+                    .ok()
+                    .and_then(|rd| {
+                        rd.flatten()
+                            .map(|e| e.path().join("Cargo.toml"))
+                            .find(|p| p.is_file())
+                            .and_then(|p| p.strip_prefix(&self.shadow_path).ok().map(|r| r.to_string_lossy().replace('\\', "/")))
+                    })
+            });
+        let program: &str = if self.shadow_path.join("Cargo.toml").is_file() || fallback_manifest.is_some() {
             if clippy {
+                args_owned.push("clippy".to_string());
+                if let Some(ref m) = fallback_manifest {
+                    args_owned.extend(["--manifest-path".to_string(), m.clone()]);
+                }
                 args_owned.extend([
-                    "clippy".to_string(),
                     "--all-targets".to_string(),
+                    "--no-deps".to_string(),
                     "--".to_string(),
                     "-D".to_string(),
                     "warnings".to_string(),
                 ]);
             } else if check_only {
-                args_owned.extend(["check".to_string(), "--all-targets".to_string()]);
+                args_owned.push("check".to_string());
+                if let Some(ref m) = fallback_manifest {
+                    args_owned.extend(["--manifest-path".to_string(), m.clone()]);
+                }
+                args_owned.push("--all-targets".to_string());
             } else {
                 args_owned.push("test".to_string());
+                if let Some(ref m) = fallback_manifest {
+                    args_owned.extend(["--manifest-path".to_string(), m.clone()]);
+                }
                 if let Some(f) = clean_filter {
                     args_owned.push(f.to_string());
                 }

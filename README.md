@@ -181,7 +181,7 @@ Add EARNEST to your MCP client configuration (`claude_desktop_config.json` or `m
 
 ```text
 Earnest/
-├── crates/                     # 27 modular Rust crates (earnest-pdf, earnest-svg, earnest-office, symbol-index, js-syntax-check, json-repair, atomic-patch, kv-wal-engine, agent-scheduler, chromatix-vault, tool-guard, shell-guard, log-sanitizer, loop-detector, context-trimmer, token-compactor, retry-budget, circuit-guard, tool-output-cache, stream-cleaner, react-resilience, dotenv-shield, glob-ignore, expr-eval, cron-pulse, lockfree-ring, web-reader)
+├── crates/                     # 30 modular Rust crates (earnest-pdf, earnest-svg, earnest-office, earnest-browser, earnest-db, earnest-subagent-bus, symbol-index, js-syntax-check, json-repair, atomic-patch, kv-wal-engine, agent-scheduler, chromatix-vault, tool-guard, shell-guard, log-sanitizer, loop-detector, context-trimmer, token-compactor, retry-budget, circuit-guard, tool-output-cache, stream-cleaner, react-resilience, dotenv-shield, glob-ignore, expr-eval, cron-pulse, lockfree-ring, web-reader)
 ├── docs/                       # Architecture specs, technical reports & Qwen 3.8 benchmarks
 ├── earnest-bcpe/               # Experience Knowledge Base (RAG, CLI & MCP server)
 ├── earnest-core/               # Rust Native Engine: ReAct loop, DAG pipelines, SSE streaming & HTTP server
@@ -212,12 +212,12 @@ Earnest/
 - **30 Native Agent Tools**:
   - **Code & Surgical Navigation**: `read_file`, `read_symbol` (line-bounded snippet via `symbol-index`), `symbol_search`, `workspace_map`, `list_dir`, `grep_search`, `check_js_syntax`, `edit_file` (with automatic **post-edit syntax/compiler check** for `.js`/`.html`/`.json`/`.py`/`.rs` and pre-edit **file snapshot**).
   - **Git & Test Verification**: `git_status`, `git_diff`, `git_rollback`, `restore_snapshot` (works on untracked files too), and `verify_tests` (structured `passed` verdict + **`diff_integrity_guard`** against test weakening/`#[ignore]`/`.skip`).
-  - **Zero-Python Document & Vector Generation**: `create_pdf` (PDF 1.4 A4, WinAnsi, exact `xref`, clickable `/URI` links, `include_toc`, JPEG `/DCTDecode`), `create_svg` (7 modes: `bar`, `line`, `pie`, `donut`, `gauge`, `scatter`, `diagram` with Bézier routing), `create_docx`, `create_xlsx`, `create_pptx`, `create_artifact`.
+  - **Zero-Python Document & Vector Generation**: `create_pdf` (PDF 1.4 A4, WinAnsi, exact `xref`, clickable `/URI` links, `include_toc`, JPEG `/DCTDecode`), `create_svg` (10 modes: `bar`, `line`, `pie`, `donut`, `gauge`, `scatter`, `diagram` with Bézier routing, plus the fully auto-adaptive infographics `timeline`, `kpi_grid` and `layers`), `create_docx`, `create_xlsx`, `create_pptx`, `create_artifact`.
   - **Web, Memory, Terminal & Email**: `web_search`, `web_fetch`, `terminal_exec`, `store_memory` / `recall_memory` (including automatic episodic fix-memory on error-to-pass transitions), `list_skills` / `read_skill`, `send_email` (SMTP + `chromatix-vault`), BCPE bridge (`kb_list_products`, `kb_search`, `kb_propose`), and dynamic MCP client.
 - **Native Artifact Previews (`ui/`)**: Centered dark-mode SVG vector preview and inline native PDF `<iframe>` viewer powered by `/api/artifacts/raw`.
 
-### 2. Modular Rust Crates (`crates/` — 27 Crates)
-- **Native Document & Vector Generation**: `earnest-pdf` (zero-dep, `#![forbid(unsafe_code)]`), `earnest-svg` (zero-dep, `#![forbid(unsafe_code)]`), `earnest-office` (`.docx`/`.xlsx`/`.pptx` OpenXML).
+### 2. Modular Rust Crates (`crates/` — 30 Crates)
+- **Native Document & Vector Generation**: `earnest-pdf` (zero-dep, `#![forbid(unsafe_code)]`), `earnest-svg` (zero-dep, `#![forbid(unsafe_code)]` — see [Auto-Adaptive SVG Layout](#5-earnest-svg-auto-adaptive-layout-engine) below), `earnest-office` (`.docx`/`.xlsx`/`.pptx` OpenXML).
 - **Code Analysis & Patching**: `symbol-index` (zero-dep multi-language indexer), `js-syntax-check`, `atomic-patch`, `glob-ignore`.
 - **LLM Resilience & Context Engineering**: `json-repair`, `stream-cleaner`, `context-trimmer`, `token-compactor`, `loop-detector`, `retry-budget`, `circuit-guard`, `react-resilience`, `tool-output-cache`.
 - **Security & Secret Hygiene**: `tool-guard`, `shell-guard`, `log-sanitizer`, `dotenv-shield`, `chromatix-vault`.
@@ -232,6 +232,28 @@ Earnest/
 ### 4. Earnest BCPE (`earnest-bcpe/`) & Workflow Engine (`earnest-wf-engine/`)
 - **BCPE Experience KB (MCP + SQLite `kb.db`)**: 11 MCP tools (`kb_list_products`, `kb_create_product`, `kb_search`, `kb_get`, `kb_check`, `kb_report_incident`, `kb_propose`, `kb_record_outcome`, `kb_confirm`, `kb_attach_repro`, `kb_retract`) with optimistic versioning, review queue, and `kb_stats`.
 - **Deterministic WFL Engine (`earnest-wf-engine/`)**: Grammar validation (`wfl_get_grammar`, `wfl_validate`), draft/seal lifecycle (`wfl_save_draft`, `wfl_seal`), execution & inspection (`wfl_run`, `wfl_inspect_run`, `wfl_list_runs`), cron scheduling (`wfl_set_cron`), and folder/state management (`wfl_set_folder`, `wfl_set_enabled`).
+
+### 5. `earnest-svg` Auto-Adaptive Layout Engine
+
+`earnest-svg` renders diagrams from a **purely semantic** spec (`LayersSpec`, `LayerBand`, `LayerItem`, `ChartSpec`, `TimelineSpec`, `KpiGridSpec`, `DiagramSpec`, …). The caller — typically a small local LLM — supplies **only text, badges and descriptions**. It never computes coordinates, column counts, card widths or heights: every geometric decision is taken internally by deterministic Rust, in pure `std` with **zero external dependency** and `#![forbid(unsafe_code)]`.
+
+| Internal mechanism (`src/layout.rs` + `src/infographic.rs`) | Behaviour |
+|---|---|
+| `estimate_text_width(text, font_size, bold)` | Conservative sans-serif metric (0.54 regular / 0.60 bold ratio + 2 px safety margin) so text is **never** underestimated. |
+| `wrap_text(text, max_width, …)` | Word-boundary wrapping; a single over-long word is kept whole rather than truncated. |
+| **Band flex-wrap** | Target canvas 1200 px with `MIN_CARD_W = 260` — calibrated on the longest workspace crate name (`earnest-subagent-bus`, ~206 px bold, leaves 18 px slack). A band exceeding the per-row capacity is split into **balanced sub-rows** (e.g. 11 items → 3+3+3+2, 6 items → 3+3). |
+| **Title / badge anti-collision** | Compares `title_width + badge_width + gap` against the card's usable width; when space is insufficient the badge drops onto its own line beneath the title instead of being superimposed. |
+| **Bottom-up height computation** | Each card measures its real height (title lines + badge + wrapped body), each row aligns on its tallest card, then band heights and the final `<svg>` `viewBox` are derived. |
+
+**Geometry probe (`tests/layers_geometry.rs`)**: a dense 30-crate matrix — bands of 6, 5, 4, 4 and 11 items supplied with semantics only — is rendered then parsed back to assert mathematically that **(a)** no text overflows its card bounds, **(b)** no badge overlaps a title, **(c)** no card overlaps another card or escapes its band.
+
+```bash
+cd crates/earnest-svg
+cargo test --all-targets     # 10 tests, geometry probe included
+cargo clippy --all-targets -- -D warnings
+```
+
+Reference output: [`docs/earnest_crates_layers.svg`](docs/earnest_crates_layers.svg) — `viewBox="0 0 1200 1738"`, 102 rects, 105 text nodes, 30 crates, generated by [`crates/earnest-svg/examples/crates_layers.rs`](crates/earnest-svg/examples/crates_layers.rs).
 
 ---
 

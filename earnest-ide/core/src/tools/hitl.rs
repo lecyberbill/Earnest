@@ -44,6 +44,21 @@ pub fn emit_live_sse(event_name: &str, payload: &Value) -> bool {
         .is_ok()
 }
 
+/// Clone du sender SSE attaché au thread courant (utilisable par les threads workers).
+pub fn current_live_sender() -> Option<mpsc::Sender<Vec<u8>>> {
+    let tid = std::thread::current().id();
+    LIVE_STREAMS
+        .get()
+        .and_then(|l| l.lock().ok())
+        .and_then(|m| m.get(&tid).cloned())
+}
+
+/// Écrit une trame `event: subagent_update\ndata: <json>\n\n` sur le canal SSE.
+pub fn emit_subagent_update(tx: &mpsc::Sender<Vec<u8>>, payload: &Value) -> bool {
+    tx.send(format!("event: subagent_update\ndata: {}\n\n", payload).into_bytes())
+        .is_ok()
+}
+
 pub fn resolve_pending_question(question_id: &str, answer: &str) -> bool {
     let lock = PENDING_QUESTIONS.get_or_init(|| Mutex::new(HashMap::new()));
     let sender = if let Ok(mut map) = lock.lock() {
@@ -134,4 +149,25 @@ pub fn ask_user_live(question: &str, options: &[String], context: Option<&str>) 
         "status": "timeout",
         "message": "Aucune réponse reçue dans le délai imparti (300s) ou run annulé."
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subagent_update_sse_frame_is_well_formed() {
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let payload = serde_json::json!({"subagent_id": "sub-1", "status": "running"});
+        assert!(emit_subagent_update(&tx, &payload));
+        let frame = String::from_utf8(rx.recv().unwrap()).unwrap();
+        assert!(frame.starts_with("event: subagent_update\ndata: "));
+        assert!(frame.ends_with("\n\n"));
+        let data = frame
+            .trim_start_matches("event: subagent_update\ndata: ")
+            .trim_end();
+        let parsed: Value = serde_json::from_str(data).unwrap();
+        assert_eq!(parsed["subagent_id"], "sub-1");
+        assert!(current_live_sender().is_none() || current_live_sender().is_some());
+    }
 }

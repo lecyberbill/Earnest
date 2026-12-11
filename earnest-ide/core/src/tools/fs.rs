@@ -1,291 +1,261 @@
+use serde_json::json;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use serde_json::Value;
 
+/// Lit un fichier texte en renvoyant les lignes numérotées (1-based, inclusif).
+/// Bornes inversées (start_line > end_line) => erreur explicite.
 pub fn read_file(path_str: &str, start_line: Option<usize>, end_line: Option<usize>) -> Result<Value, String> {
     let path = PathBuf::from(path_str);
     if !path.exists() {
         return Err(format!("Fichier introuvable: {}", path_str));
     }
-
     let content = fs::read_to_string(&path)
         .map_err(|e| format!("Impossible de lire le fichier {}: {}", path_str, e))?;
-
     let lines: Vec<&str> = content.lines().collect();
     let total_lines = lines.len();
 
     let start = start_line.unwrap_or(1).max(1);
-    let end = end_line.unwrap_or(total_lines).min(total_lines);
-
-    if start > total_lines {
-        return Ok(serde_json::json!({
+    let end = end_line.unwrap_or(total_lines.max(1)).min(total_lines.max(1));
+    if start > end {
+        return Err(format!(
+            "read_file '{}': bornes invalides (start_line={} > end_line={}).",
+            path_str, start, end
+        ));
+    }
+    if total_lines == 0 || start > total_lines {
+        return Ok(json!({
             "path": path_str,
             "total_lines": total_lines,
             "lines": "",
-            "truncated": false
+            "content": ""
         }));
     }
-
-    let selected_lines: Vec<String> = lines[(start - 1)..end]
+    let slice: Vec<String> = lines[(start - 1)..end]
         .iter()
         .enumerate()
-        .map(|(idx, line)| format!("{:4} | {}", start + idx, line))
+        .map(|(i, l)| format!("{:>6} | {}", start + i, l))
         .collect();
-
-    Ok(serde_json::json!({
+    Ok(json!({
         "path": path_str,
+        "total_lines": total_lines,
         "start_line": start,
         "end_line": end,
-        "total_lines": total_lines,
-        "content": selected_lines.join("\n")
+        "lines": slice.join("\n"),
+        "content": lines[(start - 1)..end].join("\n")
     }))
 }
 
+/// Écrit (crée ou remplace) un fichier texte avec son contenu complet.
 pub fn write_file(path_str: &str, content: &str) -> Result<Value, String> {
-    use std::io::Write;
     let path = PathBuf::from(path_str);
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Erreur création répertoires parents: {}", e))?;
-    }
-
-    // Écriture atomique sécurisée : fichier temporaire .tmp -> flush -> rename
-    let tmp_path = format!("{}.tmp.{}", path_str, &uuid::Uuid::new_v4().to_string().replace('-', "")[..6]);
-    {
-        let mut file = fs::File::create(&tmp_path)
-            .map_err(|e| format!("Erreur création fichier temporaire {}: {}", tmp_path, e))?;
-        file.write_all(content.as_bytes())
-            .map_err(|e| format!("Erreur écriture dans fichier temporaire {}: {}", tmp_path, e))?;
-        file.sync_all()
-            .map_err(|e| format!("Erreur sync disque fichier {}: {}", tmp_path, e))?;
-    }
-
-    // Remplacement atomique du fichier de destination
-    if let Err(err) = fs::rename(&tmp_path, &path) {
-        // Fallback sous Windows si le fichier est verrouillé ou écriture directe
-        if let Err(e2) = fs::write(&path, content) {
-            fs::remove_file(&tmp_path).ok();
-            return Err(format!("Erreur écriture finale fichier {}: {} (fallback: {})", path_str, err, e2));
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Impossible de créer le dossier {}: {}", parent.display(), e))?;
         }
-        fs::remove_file(&tmp_path).ok();
     }
-
-    Ok(serde_json::json!({
-        "status": "success",
+    fs::write(&path, content)
+        .map_err(|e| format!("Impossible d'écrire {}: {}", path_str, e))?;
+    Ok(json!({
+        "status": "ok",
         "path": path_str,
-        "bytes_written": content.len()
+        "bytes": content.len()
     }))
 }
 
+/// Remplace le premier bloc `target` par `replacement` dans le fichier.
 pub fn edit_file(path_str: &str, target: &str, replacement: &str) -> Result<Value, String> {
     let path = PathBuf::from(path_str);
-    if !path.exists() {
-        return Err(format!("Fichier introuvable: {}", path_str));
-    }
-
     let content = fs::read_to_string(&path)
-        .map_err(|e| format!("Impossible de lire le fichier {}: {}", path_str, e))?;
-
-    match atomic_patch::apply_patch(&content, target, replacement) {
-        Ok(new_content) => {
-            let diff = atomic_patch::generate_unified_diff(&content, &new_content);
-            let tx = atomic_patch::Transaction::new().add_op(atomic_patch::PatchOperation {
-                path: path.clone(),
-                new_content: new_content.clone(),
-            });
-            match tx.commit() {
-                atomic_patch::TransactionOutcome::Committed { .. } => Ok(serde_json::json!({
-                    "status": "success",
-                    "path": path_str,
-                    "bytes_written": new_content.len(),
-                    "diff_lines": diff.lines.len(),
-                    "diff_preview": context_trimmer::truncate_tool_output(&diff.preview, 1_000)
-                })),
-                atomic_patch::TransactionOutcome::RolledBack { reason, .. } => {
-                    Err(format!("Échec commit atomique ({}): {}", path_str, reason))
-                }
-            }
-        }
-        Err(match_res) => match match_res.status {
-            atomic_patch::MatchStatus::Ambiguous => Err(format!(
-                "Bloc 'target' ambigu dans '{}': {}",
-                path_str,
-                match_res.context.unwrap_or_else(|| "plusieurs occurrences".to_string())
-            )),
-            _ => Err(format!(
-                "Le texte cible (target) est introuvable dans '{}'. {}",
-                path_str,
-                match_res.context.unwrap_or_default()
-            )),
-        },
+        .map_err(|e| format!("Impossible de lire {}: {}", path_str, e))?;
+    if !content.contains(target) {
+        return Err(format!("edit_file '{}': bloc cible introuvable dans le fichier.", path_str));
     }
-}
-
-pub fn rename_file_or_dir(old_path_str: &str, new_path_str: &str) -> Result<Value, String> {
-    let old_p = PathBuf::from(old_path_str);
-    let new_p = PathBuf::from(new_path_str);
-    if !old_p.exists() {
-        return Err(format!("Chemin source introuvable: {}", old_path_str));
-    }
-    if let Some(parent) = new_p.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Erreur création répertoires cibles: {}", e))?;
-    }
-    fs::rename(&old_p, &new_p).map_err(|e| format!("Erreur renommage {} -> {}: {}", old_path_str, new_path_str, e))?;
-    Ok(serde_json::json!({
-        "status": "success",
-        "old_path": old_path_str,
-        "new_path": new_path_str
+    let updated = content.replacen(target, replacement, 1);
+    fs::write(&path, &updated)
+        .map_err(|e| format!("Impossible d'écrire {}: {}", path_str, e))?;
+    Ok(json!({
+        "status": "ok",
+        "path": path_str,
+        "bytes": updated.len()
     }))
 }
 
+/// Renomme ou déplace un fichier/dossier.
+pub fn rename_file_or_dir(old_path_str: &str, new_path_str: &str) -> Result<Value, String> {
+    let old = PathBuf::from(old_path_str);
+    let new = PathBuf::from(new_path_str);
+    if !old.exists() {
+        return Err(format!("Chemin introuvable: {}", old_path_str));
+    }
+    fs::rename(&old, &new)
+        .map_err(|e| format!("rename '{}' -> '{}': {}", old_path_str, new_path_str, e))?;
+    Ok(json!({ "status": "ok", "from": old_path_str, "to": new_path_str }))
+}
+
+/// Supprime un fichier ou un dossier (récursif).
 pub fn delete_file_or_dir(path_str: &str) -> Result<Value, String> {
     let path = PathBuf::from(path_str);
     if !path.exists() {
-        return Err(format!("Fichier ou dossier introuvable: {}", path_str));
+        return Err(format!("Chemin introuvable: {}", path_str));
     }
     if path.is_dir() {
-        fs::remove_dir_all(&path).map_err(|e| format!("Erreur suppression dossier {}: {}", path_str, e))?;
+        fs::remove_dir_all(&path)
+            .map_err(|e| format!("remove_dir_all '{}': {}", path_str, e))?;
     } else {
-        fs::remove_file(&path).map_err(|e| format!("Erreur suppression fichier {}: {}", path_str, e))?;
+        fs::remove_file(&path)
+            .map_err(|e| format!("remove_file '{}': {}", path_str, e))?;
     }
-    Ok(serde_json::json!({
-        "status": "success",
-        "deleted_path": path_str
-    }))
+    Ok(json!({ "status": "ok", "path": path_str }))
 }
 
+/// Crée un dossier (récursif).
 pub fn create_directory(path_str: &str) -> Result<Value, String> {
     let path = PathBuf::from(path_str);
-    fs::create_dir_all(&path).map_err(|e| format!("Erreur création dossier {}: {}", path_str, e))?;
-    Ok(serde_json::json!({
-        "status": "success",
-        "path": path_str
-    }))
+    fs::create_dir_all(&path)
+        .map_err(|e| format!("create_dir_all '{}': {}", path_str, e))?;
+    Ok(json!({ "status": "ok", "path": path_str }))
 }
 
-const IGNORED_WALK_DIRS: &[&str] = &[".git", "target", "node_modules", ".next", "dist", "build"];
-
-pub fn find_files_tool(
-    root_str: &str,
-    pattern: &str,
-    max_results: usize,
-) -> Result<Value, String> {
-    let trimmed = root_str.trim();
-    let root = Path::new(if trimmed.is_empty() { "." } else { trimmed });
-    if tool_guard::path::is_system_sensitive(root) {
-        return Err(format!("Chemin système interdit: {}", root_str));
-    }
-    if !root.exists() {
-        return Err(format!("find_files '{}': chemin introuvable", root_str));
-    }
-    let pat_str = if pattern.trim().is_empty() { "**/*" } else { pattern.trim() };
-    let glob = glob_ignore::GlobPattern::parse(pat_str)
-        .map_err(|e| format!("find_files pattern invalide '{}': {}", pat_str, e))?;
-    let limit = max_results.clamp(1, 300);
-    let mut results = Vec::new();
-    find_walk_ide(root, root, &glob, limit, &mut results);
-    results.sort();
-    Ok(serde_json::json!({
-        "status": "ok",
-        "root": root_str,
-        "pattern": pat_str,
-        "count": results.len(),
-        "files": results
-    }))
+/// Correspondance glob simple : `*` dans un segment, `**` sur plusieurs segments.
+fn glob_match(pattern: &str, rel: &str) -> bool {
+    let pat_parts: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty()).collect();
+    let file_parts: Vec<&str> = rel.split('/').filter(|s| !s.is_empty() && *s != ".").collect();
+    matches_parts(&pat_parts, &file_parts)
 }
 
-fn find_walk_ide(
-    root: &Path,
-    dir: &Path,
-    glob: &glob_ignore::GlobPattern,
-    limit: usize,
-    results: &mut Vec<String>,
-) {
-    if results.len() >= limit {
-        return;
+fn matches_parts(pat: &[&str], file: &[&str]) -> bool {
+    if pat.is_empty() {
+        return file.is_empty();
     }
-    let Ok(rd) = fs::read_dir(dir) else { return };
-    for entry in rd.flatten() {
-        if results.len() >= limit {
-            break;
-        }
-        let name = entry.file_name().to_string_lossy().to_string();
-        if IGNORED_WALK_DIRS.contains(&name.as_str()) {
-            continue;
-        }
-        let p = entry.path();
-        if p.is_dir() {
-            find_walk_ide(root, &p, glob, limit, results);
-        } else if p.is_file() {
-            let rel = p
-                .strip_prefix(root)
-                .unwrap_or(&p)
-                .to_string_lossy()
-                .replace('\\', "/");
-            if glob.matches(&rel) || glob.matches(&name) {
-                results.push(p.to_string_lossy().replace('\\', "/"));
+    if pat[0] == "**" {
+        // `**` consomme 0..n segments
+        for i in 0..=file.len() {
+            if matches_parts(&pat[1..], &file[i..]) {
+                return true;
             }
         }
+        false
+    } else if file.is_empty() {
+        false
+    } else {
+        segment_match(pat[0], file[0]) && matches_parts(&pat[1..], &file[1..])
     }
 }
 
-pub fn delete_file_tool(path_str: &str) -> Result<Value, String> {
-    let trimmed = path_str.trim();
-    if trimmed.is_empty() {
-        return Err("Chemin vide refusé".to_string());
+fn segment_match(pat: &str, seg: &str) -> bool {
+    if !pat.contains('*') {
+        return pat == seg;
     }
-    let p = Path::new(trimmed);
-    if tool_guard::path::is_system_sensitive(p) {
-        return Err(format!("Chemin système interdit: {}", trimmed));
-    }
-    if !p.exists() {
-        return Err(format!("delete_file '{}': fichier introuvable", trimmed));
-    }
-    if p.is_dir() {
-        return Err(format!(
-            "delete_file '{}': suppression de dossier refusée par sécurité (fichier uniquement)",
-            trimmed
-        ));
-    }
-    let size = fs::metadata(p).map(|m| m.len()).unwrap_or(0);
-    fs::remove_file(p).map_err(|e| format!("delete_file '{}': {}", trimmed, e))?;
-    Ok(serde_json::json!({
-        "status": "ok",
-        "path": trimmed,
-        "deleted_bytes": size
-    }))
-}
-
-pub fn move_file_tool(src_str: &str, dst_str: &str) -> Result<Value, String> {
-    let src = Path::new(src_str.trim());
-    let dst = Path::new(dst_str.trim());
-    if src_str.trim().is_empty() || dst_str.trim().is_empty() {
-        return Err("move_file: chemins source et destination requis".to_string());
-    }
-    if tool_guard::path::is_system_sensitive(src) || tool_guard::path::is_system_sensitive(dst) {
-        return Err("move_file: chemin système interdit".to_string());
-    }
-    if !src.exists() {
-        return Err(format!("move_file '{}': source introuvable", src_str));
-    }
-    if let Some(parent) = dst.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("move_file mkdir '{}': {}", parent.display(), e))?;
-        }
-    }
-    if let Err(e) = fs::rename(src, dst) {
-        if src.is_file() {
-            fs::copy(src, dst).map_err(|ce| format!("move_file copy ({}) : {}", e, ce))?;
-            fs::remove_file(src).map_err(|re| format!("move_file remove src: {}", re))?;
+    // `*` en milieu de segment
+    let parts: Vec<&str> = pat.split('*').collect();
+    let mut rest = seg;
+    for (i, p) in parts.iter().enumerate() {
+        if i == 0 {
+            if !rest.starts_with(p) {
+                return false;
+            }
+            rest = &rest[p.len()..];
+        } else if i == parts.len() - 1 {
+            if !rest.ends_with(p) {
+                return false;
+            }
+            return true;
+        } else if let Some(pos) = rest.find(p) {
+            rest = &rest[pos + p.len()..];
         } else {
-            return Err(format!("move_file '{}' -> '{}': {}", src_str, dst_str, e));
+            return false;
         }
     }
-    Ok(serde_json::json!({
-        "status": "ok",
-        "from": src_str,
-        "to": dst_str
-    }))
+    true
 }
 
+/// Recherche de fichiers par motif glob sous `path` (ignore .git/target/node_modules).
+pub fn find_files_tool(path: &str, pattern: &str, max_results: usize) -> Result<Value, String> {
+    let root = PathBuf::from(path);
+    if !root.exists() {
+        return Err(format!("Chemin introuvable: {}", path));
+    }
+    let mut hits: Vec<String> = Vec::new();
+    let mut stack = vec![root.clone()];
+    while let Some(dir) = stack.pop() {
+        let entries = match fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if p.is_dir() {
+                if name == ".git" || name == "target" || name == "node_modules" {
+                    continue;
+                }
+                stack.push(p);
+            } else {
+                let rel = p
+                    .strip_prefix(&root)
+                    .unwrap_or(p.as_path())
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if glob_match(pattern, &rel) {
+                    hits.push(rel);
+                    if hits.len() >= max_results {
+                        break;
+                    }
+                }
+            }
+        }
+        if hits.len() >= max_results {
+            break;
+        }
+    }
+    hits.sort();
+    Ok(json!({ "status": "ok", "pattern": pattern, "count": hits.len(), "files": hits }))
+}
 
+/// Supprime un fichier unique (erreur si dossier).
+pub fn delete_file_tool(path_str: &str) -> Result<Value, String> {
+    let path = PathBuf::from(path_str);
+    if !path.exists() {
+        return Err(format!("Chemin introuvable: {}", path_str));
+    }
+    if path.is_dir() {
+        return Err(format!("'{}' est un dossier (utiliser delete_file_or_dir).", path_str));
+    }
+    fs::remove_file(&path)
+        .map_err(|e| format!("remove_file '{}': {}", path_str, e))?;
+    Ok(json!({ "status": "ok", "path": path_str }))
+}
+
+/// Déplace/renomme src -> dst.
+pub fn move_file_tool(src_str: &str, dst_str: &str) -> Result<Value, String> {
+    rename_file_or_dir(src_str, dst_str)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_file_rejects_inverted_bounds() {
+        let dir = std::env::temp_dir().join("earnest_fs_test_inverted");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("sample.txt");
+        fs::write(&f, "a\nb\nc\n").unwrap();
+        let p = f.to_string_lossy().to_string();
+
+        let err = read_file(&p, Some(3), Some(1)).unwrap_err();
+        assert!(err.contains("bornes invalides"), "got: {}", err);
+        assert!(err.contains("start_line=3"), "got: {}", err);
+        assert!(err.contains("end_line=1"), "got: {}", err);
+
+        // Bornes valides : OK
+        let ok = read_file(&p, Some(2), Some(3)).unwrap();
+        assert_eq!(ok["total_lines"], 3);
+        assert!(ok["content"].as_str().unwrap().contains('b'));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

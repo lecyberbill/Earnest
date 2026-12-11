@@ -34,13 +34,23 @@ impl LLMRouter {
         let mut backends = Vec::new();
         if let Ok(mut stmt) = conn.prepare("SELECT id, name, provider_type, base_url, model, api_key, is_enabled FROM model_providers ORDER BY priority ASC, created_at ASC") {
             if let Ok(rows) = stmt.query_map([], |row| {
+                let p_id: String = row.get(0)?;
+                let raw_key: Option<String> = row.get(5)?;
+                let api_key = if raw_key.as_deref() == Some("__vault__") {
+                    let vaults_dir = chromatix_vault::resolve_vaults_dir();
+                    chromatix_vault::TenantVault::from_env(&vaults_dir)
+                        .ok()
+                        .and_then(|v| v.get("default", &format!("model_key:{}", p_id)).ok().flatten())
+                } else {
+                    raw_key
+                };
                 Ok(BackendConfig {
-                    id: row.get(0)?,
+                    id: p_id,
                     name: row.get(1)?,
                     provider_type: row.get(2)?,
                     base_url: row.get(3)?,
                     model: row.get(4)?,
-                    api_key: row.get(5)?,
+                    api_key,
                     is_enabled: row.get::<_, i64>(6)? != 0,
                 })
             }) {

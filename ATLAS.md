@@ -59,8 +59,8 @@
 - **Streaming & Résilience** : Streaming SSE complet (Ollama + OpenAI/DeepSeek) avec `CANCEL_LLM`, sélecteur dynamique d'effort (`#chat-effort-select`), bouton Stop (`#btn-agent-stop`), `empty_tool_nudges` consécutif (réinitialisé à chaque appel d'outil), pré-chargement tour 0 (`!has_history`), exécution parallèle read-only (`std::thread::scope`), détection `[ANTI-LOOP]`, `/recall` et `recall_recent_runs`.
 
 ### F. Suite Complète des Crates, Outils & Garde-fous Harness (2026-11-26 → 2026-11-30)
-- **27 crates modulaires (`crates/`)** :
-  - *Génération native sans Python* : `earnest-pdf` (PDF 1.4 A4, `WinAnsiEncoding`, `xref` exact, liens `/URI`, TOC, JPEG `/DCTDecode`, `#![forbid(unsafe_code)]`, 0 dep), `earnest-svg` (7 modes : `bar`, `line`, `pie`, `donut`, `gauge`, `scatter`, `diagram` avec courbes de Bézier, 0 dep), `earnest-office` (`.docx`, `.xlsx`, `.pptx`).
+- **30 crates modulaires (`crates/`)** :
+  - *Génération native sans Python* : `earnest-pdf` (PDF 1.4 A4, `WinAnsiEncoding`, `xref` exact, liens `/URI`, TOC, JPEG `/DCTDecode`, `#![forbid(unsafe_code)]`, 0 dep), `earnest-svg` (10 modes : `bar`, `line`, `pie`, `donut`, `gauge`, `scatter`, `diagram` avec courbes de Bézier, plus les infographies auto-adaptatives `timeline`, `kpi_grid`, `layers`, 0 dep), `earnest-office` (`.docx`, `.xlsx`, `.pptx`), `earnest-browser`, `earnest-db`, `earnest-subagent-bus`.
   - *Code, Patch & Résilience* : `symbol-index`, `js-syntax-check`, `atomic-patch`, `glob-ignore`, `json-repair`, `stream-cleaner`, `context-trimmer`, `token-compactor`, `loop-detector`, `retry-budget`, `circuit-guard`, `react-resilience`, `tool-output-cache`.
   - *Sécurité & Infra* : `tool-guard`, `shell-guard`, `log-sanitizer`, `dotenv-shield`, `chromatix-vault`, `kv-wal-engine`, `lockfree-ring`, `agent-scheduler`, `cron-pulse`, `expr-eval`, `web-reader`.
 - **30 outils natifs & Harness `earnest-core`** :

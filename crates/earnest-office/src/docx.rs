@@ -164,13 +164,13 @@ fn append_docx_image(
         rel_id = rel_id,
     ));
 
-    if let Some(cap) = &img.caption {
-        if !cap.trim().is_empty() {
-            body.push_str(&format!(
-                r#"<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:after="160"/></w:pPr><w:r><w:rPr><w:i/><w:sz w:val="18"/><w:color w:val="64748B"/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r></w:p>"#,
-                escape_xml(cap)
-            ));
-        }
+    if let Some(cap) = &img.caption
+        && !cap.trim().is_empty()
+    {
+        body.push_str(&format!(
+            r#"<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:after="160"/></w:pPr><w:r><w:rPr><w:i/><w:sz w:val="18"/><w:color w:val="64748B"/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r></w:p>"#,
+            escape_xml(cap)
+        ));
     }
     Ok(())
 }
@@ -257,25 +257,25 @@ pub fn create_docx(path: &Path, spec: &DocxSpec) -> Result<u64, String> {
         r#"<w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr><w:r><w:t xml:space="preserve">{}</w:t></w:r></w:p>"#,
         escape_xml(&spec.title)
     ));
-    if let Some(sub) = &spec.subtitle {
-        if !sub.trim().is_empty() {
-            body.push_str(&format!(
-                r#"<w:p><w:pPr><w:pStyle w:val="Subtitle"/></w:pPr><w:r><w:t xml:space="preserve">{}</w:t></w:r></w:p>"#,
-                escape_xml(sub)
-            ));
-        }
+    if let Some(sub) = &spec.subtitle
+        && !sub.trim().is_empty()
+    {
+        body.push_str(&format!(
+            r#"<w:p><w:pPr><w:pStyle w:val="Subtitle"/></w:pPr><w:r><w:t xml:space="preserve">{}</w:t></w:r></w:p>"#,
+            escape_xml(sub)
+        ));
     }
 
     for sec in &spec.sections {
-        if let Some(h) = &sec.heading {
-            if !h.trim().is_empty() {
-                let style = if sec.level <= 1 { "Heading1" } else { "Heading2" };
-                body.push_str(&format!(
-                    r#"<w:p><w:pPr><w:pStyle w:val="{}"/></w:pPr><w:r><w:t xml:space="preserve">{}</w:t></w:r></w:p>"#,
-                    style,
-                    escape_xml(h)
-                ));
-            }
+        if let Some(h) = &sec.heading
+            && !h.trim().is_empty()
+        {
+            let style = if sec.level <= 1 { "Heading1" } else { "Heading2" };
+            body.push_str(&format!(
+                r#"<w:p><w:pPr><w:pStyle w:val="{}"/></w:pPr><w:r><w:t xml:space="preserve">{}</w:t></w:r></w:p>"#,
+                style,
+                escape_xml(h)
+            ));
         }
         for p in &sec.paragraphs {
             body.push_str(&format!(

@@ -140,7 +140,7 @@ fn handle_request(mut req: tiny_http::Request) {
         if path == "/api/model_providers" {
             let conn = get_connection(None).unwrap();
             let mut list = Vec::new();
-            if let Ok(mut stmt) = conn.prepare("SELECT id, name, provider_type, base_url, model, (api_key IS NOT NULL AND api_key != '') as has_key, is_enabled, priority, updated_at FROM model_providers ORDER BY priority ASC, created_at ASC") {
+            if let Ok(mut stmt) = conn.prepare("SELECT id, name, provider_type, base_url, model, (api_key IS NOT NULL AND api_key != '') as has_key, is_enabled, priority, updated_at, COALESCE(role, 'worker') FROM model_providers ORDER BY priority ASC, created_at ASC") {
                 if let Ok(rows) = stmt.query_map([], |row| {
                     Ok(serde_json::json!({
                         "id": row.get::<_, String>(0)?,
@@ -151,7 +151,8 @@ fn handle_request(mut req: tiny_http::Request) {
                         "has_key": row.get::<_, i32>(5)? == 1,
                         "is_enabled": row.get::<_, i32>(6)? == 1,
                         "priority": row.get::<_, i32>(7)?,
-                        "updated_at": row.get::<_, Option<String>>(8)?.unwrap_or_default()
+                        "updated_at": row.get::<_, Option<String>>(8)?.unwrap_or_default(),
+                        "role": row.get::<_, Option<String>>(9)?.unwrap_or_else(|| "worker".to_string())
                     }))
                 }) {
                     for r in rows.flatten() {
@@ -974,17 +975,43 @@ fn handle_request(mut req: tiny_http::Request) {
             let p_id = body["id"].as_str().map(|s| s.to_string()).unwrap_or_else(|| format!("provider_{}", &uuid::Uuid::new_v4().to_string().replace('-', "")[..8]));
             let name = body["name"].as_str().unwrap_or("Nouveau Modèle");
             let provider_type = body["provider_type"].as_str().unwrap_or("openai");
-            let base_url = body["base_url"].as_str().unwrap_or("http://127.0.0.1:1234").trim_end_matches('/');
+            let base_url = crate::llm::client::normalize_base_url(
+                body["base_url"].as_str().unwrap_or("http://127.0.0.1:1234"),
+            );
             let model = body["model"].as_str().unwrap_or("default");
             let raw_key = body["api_key"].as_str();
             let is_enabled = if body["is_enabled"].as_bool().unwrap_or(true) { 1 } else { 0 };
+            let role = match body["role"].as_str().unwrap_or("worker").trim().to_lowercase().as_str() {
+                "architect" => "architect",
+                "critic" => "critic",
+                _ => "worker",
+            };
 
             conn.execute(
-                "INSERT INTO model_providers (id, name, provider_type, base_url, model, api_key, is_enabled, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP) ON CONFLICT(id) DO UPDATE SET name=excluded.name, provider_type=excluded.provider_type, base_url=excluded.base_url, model=excluded.model, api_key=COALESCE(excluded.api_key, model_providers.api_key), is_enabled=excluded.is_enabled, updated_at=CURRENT_TIMESTAMP",
-                rusqlite::params![p_id, name, provider_type, base_url, model, raw_key, is_enabled],
+                "INSERT INTO model_providers (id, name, provider_type, base_url, model, api_key, is_enabled, role, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP) ON CONFLICT(id) DO UPDATE SET name=excluded.name, provider_type=excluded.provider_type, base_url=excluded.base_url, model=excluded.model, api_key=COALESCE(excluded.api_key, model_providers.api_key), is_enabled=excluded.is_enabled, role=excluded.role, updated_at=CURRENT_TIMESTAMP",
+                rusqlite::params![p_id, name, provider_type, base_url, model, raw_key, is_enabled, role],
             ).ok();
 
             let resp = Response::from_string(serde_json::json!({"status": "saved", "id": p_id}).to_string())
+                .with_header(json_header)
+                .with_header(cors_header);
+            req.respond(resp).ok();
+            return;
+        }
+
+        if path == "/api/model_providers/role" {
+            let conn = get_connection(None).unwrap();
+            let p_id = body["id"].as_str().unwrap_or("");
+            let role = match body["role"].as_str().unwrap_or("worker").trim().to_lowercase().as_str() {
+                "architect" => "architect",
+                "critic" => "critic",
+                _ => "worker",
+            };
+            conn.execute(
+                "UPDATE model_providers SET role = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                rusqlite::params![role, p_id],
+            ).ok();
+            let resp = Response::from_string(serde_json::json!({"status": "updated", "id": p_id, "role": role}).to_string())
                 .with_header(json_header)
                 .with_header(cors_header);
             req.respond(resp).ok();
@@ -1011,6 +1038,70 @@ fn handle_request(mut req: tiny_http::Request) {
             let p_id = body["id"].as_str().unwrap_or("");
             conn.execute("DELETE FROM model_providers WHERE id = ?", [p_id]).ok();
             let resp = Response::from_string(serde_json::json!({"status": "deleted", "id": p_id}).to_string())
+                .with_header(json_header)
+                .with_header(cors_header);
+            req.respond(resp).ok();
+            return;
+        }
+
+        if path == "/api/model_providers/test" {
+            let conn = get_connection(None).unwrap();
+            let p_id = body["id"].as_str().unwrap_or("").trim();
+            let (provider_type, base_url, model, api_key) = if !p_id.is_empty()
+                && body["base_url"].as_str().map(|s| s.trim().is_empty()).unwrap_or(true)
+            {
+                conn.query_row(
+                    "SELECT provider_type, base_url, model, api_key FROM model_providers WHERE id = ?",
+                    [p_id],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, Option<String>>(3)?,
+                        ))
+                    },
+                )
+                .unwrap_or_else(|_| {
+                    (
+                        body["provider_type"].as_str().unwrap_or("openai").to_string(),
+                        body["base_url"].as_str().unwrap_or("http://127.0.0.1:1234").to_string(),
+                        body["model"].as_str().unwrap_or("default").to_string(),
+                        body["api_key"].as_str().map(|s| s.to_string()),
+                    )
+                })
+            } else {
+                (
+                    body["provider_type"].as_str().unwrap_or("openai").to_string(),
+                    body["base_url"].as_str().unwrap_or("http://127.0.0.1:1234").to_string(),
+                    body["model"].as_str().unwrap_or("default").to_string(),
+                    body["api_key"].as_str().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+                )
+            };
+
+            let client = crate::llm::client::LLMClient::new(
+                &provider_type,
+                &base_url,
+                &model,
+                api_key,
+            );
+            let body_json = match client.ping() {
+                Ok(latency_ms) => {
+                    serde_json::json!({
+                        "ok": true,
+                        "latency_ms": latency_ms,
+                        "error": serde_json::Value::Null,
+                        "models": [],
+                    })
+                }
+                Err(err) => serde_json::json!({
+                    "ok": false,
+                    "latency_ms": serde_json::Value::Null,
+                    "error": err,
+                    "models": [],
+                }),
+            };
+            let resp = Response::from_string(body_json.to_string())
                 .with_header(json_header)
                 .with_header(cors_header);
             req.respond(resp).ok();
@@ -1441,7 +1532,7 @@ fn handle_request(mut req: tiny_http::Request) {
                     .and_then(|m| m.first())
                     .and_then(|f| f["content"].as_str())
                     .unwrap_or("Nouvelle conversation");
-                let preview = if title.len() > 40 { &title[..40] } else { title };
+                let preview: String = title.chars().take(40).collect();
                 conn.execute(
                     "INSERT INTO chat_sessions (id, title, project_id) VALUES (?, ?, ?)",
                     rusqlite::params![session_id, preview, proj_id],
@@ -1616,6 +1707,20 @@ fn handle_request(mut req: tiny_http::Request) {
             let project_id = body["project_id"].as_str().unwrap_or("default_workspace").to_string();
             let think_effort = body["think_effort"].as_str().unwrap_or("off").to_string();
             let backend_choice = body["backend"].as_str().unwrap_or("auto").to_string();
+            let preferred_provider_id = body["provider_id"]
+                .as_str()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty() && s != "auto")
+                .or_else(|| {
+                    if backend_choice != "auto" && backend_choice != "multiagent" {
+                        Some(backend_choice.clone())
+                    } else {
+                        None
+                    }
+                });
+            let max_context_chars = body["max_context_chars"]
+                .as_u64()
+                .map(|v| (v as usize).clamp(8_000, 4_000_000));
             let output_dir = body["output_dir"].as_str().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
             let paranoid_mode = body["paranoid_mode"].as_bool().unwrap_or(false);
             let goal_mode = body["goal_mode"].as_bool().unwrap_or(false);
@@ -1657,6 +1762,8 @@ fn handle_request(mut req: tiny_http::Request) {
                 engine.output_dir = output_dir;
                 engine.paranoid_mode = paranoid_mode;
                 engine.goal_mode = goal_mode;
+                engine.preferred_provider_id = preferred_provider_id;
+                engine.max_context_chars = max_context_chars;
 
                 let _approval_guard = crate::tools::terminal::attach_live_approval_stream(tx.clone());
                 let tx_trace = tx.clone();

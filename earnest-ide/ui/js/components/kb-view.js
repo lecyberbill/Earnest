@@ -485,9 +485,12 @@ export class KbView {
 
     async loadEntries() {
         try {
-            await this.loadProducts();
             const opts = typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? { signal: AbortSignal.timeout(8000) } : {};
-            const res = await fetch('/api/ide/kb/entries', opts);
+            const [, res] = await Promise.all([
+                this.loadProducts(),
+                fetch('/api/ide/kb/entries', opts)
+            ]);
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
             const data = await res.json();
             this.entries = data.entries || [];
             const badge = this.container.querySelector('#kb-count-badge');

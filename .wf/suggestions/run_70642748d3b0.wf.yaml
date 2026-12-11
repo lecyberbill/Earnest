@@ -1,0 +1,9 @@
+# Brouillon WFL généré automatiquement depuis le run run_70642748d3b0
+# Motif détecté: eval_expr (x4) — à relire et sceller avant activation
+version: "1"
+name: "draft-run_70642748d3b0"
+enabled: false
+steps:
+  - id: step_1
+    tool: "eval_expr"
+    args_sample: "{\"expression\":\"1 / 0\"}"

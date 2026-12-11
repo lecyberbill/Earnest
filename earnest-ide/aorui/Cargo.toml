@@ -1,0 +1,14 @@
+[package]
+name = "earnest-ide-aorui"
+version = "0.1.0"
+edition = "2021"
+description = "Frontend GPU natif AORUI pour Earnest IDE (sans WebView2/Tauri, noyau earnest-ide-core intact)"
+
+[dependencies]
+earnest-ide-core = { path = "../core" }
+ui-core = { path = "../../../UIr/crates/ui-core" }
+ui-layout = { path = "../../../UIr/crates/ui-layout" }
+ui-runner = { path = "../../../UIr/crates/ui-runner" }
+ui-widgets = { path = "../../../UIr/crates/ui-widgets" }
+serde_json = "1"
+reqwest = { version = "0.12", features = ["blocking", "json"] }

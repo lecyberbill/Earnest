@@ -132,7 +132,7 @@ pub fn check(seg: &Segment, norm: &Normalized) -> Option<Interaction> {
         return hit(
             norm,
             "pagineur interactif : il attend `q` pour rendre la main",
-            "desactiver le pager (`git --no-pager ...`, `GIT_PAGER=cat PAGER=cat ...`) ou limiter la sortie (`head -n 200`)",
+            "desactiver le pager (`git --no-pager ...`, `GIT_PAGER=cat PAGER=cat ...`) ou limiter la sortie (`Select-Object -First 100` sous PowerShell / `head -n 200`)",
         );
     }
     if MONITORS.contains(&cmd) {

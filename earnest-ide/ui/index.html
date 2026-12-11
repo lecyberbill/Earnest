@@ -1479,14 +1479,14 @@
         </div>
 
         <!-- 2-Column Body: Left = Project Cards List, Right = Inspector OR New Project Form -->
-        <div style="display: grid; grid-template-columns: 1fr 1.25fr; gap: 1rem; padding: 0.85rem 1rem; align-items: start; height: min(64vh, 560px);">
+        <div style="display: grid; grid-template-columns: 1fr 1.25fr; gap: 1rem; padding: 0.85rem 1rem; align-items: stretch; height: min(64vh, 560px); min-height: 0;">
             <!-- Left Column: Projects List -->
-            <div style="display: flex; flex-direction: column; gap: 0.4rem; height: 100%; overflow: hidden;">
-                <div class="palette-list" id="project-list" style="padding: 0; flex: 1; overflow-y: auto; padding-right: 4px;"></div>
+            <div style="display: flex; flex-direction: column; gap: 0.4rem; height: 100%; min-height: 0; overflow: hidden;">
+                <div class="palette-list" id="project-list" style="padding: 0; flex: 1; max-height: none; min-height: 0; overflow-y: auto; padding-right: 4px;"></div>
             </div>
 
             <!-- Right Column: Selected Project Inspector + New Project Form -->
-            <div style="height: 100%; overflow-y: auto; padding-right: 4px; display: flex; flex-direction: column; gap: 0.65rem;">
+            <div style="height: 100%; min-height: 0; overflow-y: auto; padding-right: 4px; display: flex; flex-direction: column; gap: 0.65rem;">
                 <div id="project-inspector"
                     style="padding: 0.85rem; border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--bg-surface, #121316); display: flex; flex-direction: column; gap: 0.65rem; font-size: 0.76rem;">
                     <div style="color: var(--text-muted); font-size: 0.75rem;">Sélectionne un projet à gauche pour inspecter son état, ses runs et ses actions rapides.</div>

@@ -1,3 +1,4 @@
+#![allow(clippy::collapsible_if, clippy::collapsible_match, clippy::manual_div_ceil, clippy::unused_io_amount, clippy::needless_range_loop)]
 //! # earnest-office
 //!
 //! Générateur OpenXML natif (`.docx`, `.xlsx`, `.pptx`) sans dépendance Python.

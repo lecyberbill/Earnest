@@ -102,6 +102,10 @@ pub fn migrate_db(conn: &Connection) {
             );
         }
     }
+    let _ = conn.execute(
+        "ALTER TABLE model_providers ADD COLUMN role TEXT DEFAULT 'worker'",
+        [],
+    );
 }
 
 pub fn get_connection(path_opt: Option<&Path>) -> Result<Connection> {

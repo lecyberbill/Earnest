@@ -11,6 +11,7 @@ pub struct BackendConfig {
     pub model: String,
     pub api_key: Option<String>,
     pub is_enabled: bool,
+    pub role: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -32,7 +33,7 @@ pub struct LLMRouter {
 impl LLMRouter {
     pub fn from_db(conn: &Connection) -> Self {
         let mut backends = Vec::new();
-        if let Ok(mut stmt) = conn.prepare("SELECT id, name, provider_type, base_url, model, api_key, is_enabled FROM model_providers ORDER BY priority ASC, created_at ASC") {
+        if let Ok(mut stmt) = conn.prepare("SELECT id, name, provider_type, base_url, model, api_key, is_enabled, COALESCE(role, 'worker') FROM model_providers ORDER BY priority ASC, created_at ASC") {
             if let Ok(rows) = stmt.query_map([], |row| {
                 Ok(BackendConfig {
                     id: row.get(0)?,
@@ -42,6 +43,7 @@ impl LLMRouter {
                     model: row.get(4)?,
                     api_key: row.get(5)?,
                     is_enabled: row.get::<_, i64>(6)? != 0,
+                    role: row.get::<_, Option<String>>(7)?.unwrap_or_else(|| "worker".to_string()),
                 })
             }) {
                 for r in rows.flatten() {
@@ -66,6 +68,7 @@ impl LLMRouter {
                 model: "qwen3.8:27b".to_string(),
                 api_key: None,
                 is_enabled: true,
+                role: "worker".to_string(),
             });
             backends.push(BackendConfig {
                 id: "lmstudio".to_string(),
@@ -75,6 +78,7 @@ impl LLMRouter {
                 model: "local-model".to_string(),
                 api_key: None,
                 is_enabled: true,
+                role: "worker".to_string(),
             });
         }
 
@@ -152,15 +156,44 @@ impl LLMRouter {
         60_000
     }
 
+    pub fn provider_id_for_role(&self, role: &str) -> Option<&str> {
+        let needle = role.trim().to_lowercase();
+        self.backends
+            .iter()
+            .find(|b| b.is_enabled && b.role.trim().eq_ignore_ascii_case(&needle))
+            .map(|b| b.id.as_str())
+    }
+
     pub fn chat_completion_with_fallback(
         &self,
         messages: &[ChatMessage],
         tools: Option<&[serde_json::Value]>,
         think_effort: &str,
     ) -> Result<(ChatResponse, String), String> {
-        let mut last_err = String::from("Aucun moteur configuré");
+        self.chat_completion_with_fallback_for(messages, tools, think_effort, None)
+    }
 
+    pub fn chat_completion_with_fallback_for(
+        &self,
+        messages: &[ChatMessage],
+        tools: Option<&[serde_json::Value]>,
+        think_effort: &str,
+        preferred_provider_id: Option<&str>,
+    ) -> Result<(ChatResponse, String), String> {
+        let mut last_err = String::from("Aucun moteur configuré");
+        let mut ordered: Vec<&BackendConfig> = Vec::with_capacity(self.backends.len());
+        if let Some(pref) = preferred_provider_id.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(b) = self.backends.iter().find(|b| b.id == pref || b.name == pref || b.model == pref) {
+                ordered.push(b);
+            }
+        }
         for b in &self.backends {
+            if !ordered.iter().any(|o| o.id == b.id) {
+                ordered.push(b);
+            }
+        }
+
+        for b in ordered {
             if crate::llm::client::is_cancelled() {
                 return Err("Run annulé par l'utilisateur.".to_string());
             }

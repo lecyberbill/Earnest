@@ -1,0 +1,220 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 1738" width="1200" height="1738" font-family="Segoe UI, system-ui, -apple-system, sans-serif">
+  <title>Earnest — 30 crates en couches</title>
+  <rect x="0" y="0" width="1200" height="1738" fill="#FFFFFF"/>
+  <rect x="0" y="0" width="1200" height="6" fill="#0B3455"/>
+  <text x="64.0" y="44.0" font-size="12" font-weight="700" letter-spacing="1.4" fill="#6C7C8D">EARNEST · ARCHITECTURE EN COUCHES</text>
+  <text x="64.0" y="82.0" font-size="32" font-weight="700" fill="#0F1E2B">Earnest — 30 crates en couches</text>
+  <text x="64.0" y="110.0" font-size="16" fill="#6C7C8D">Rendu auto-adaptatif : flex-wrap, anti-collision titre/badge, hauteurs bottom-up</text>
+  <line x1="64.0" y1="132.0" x2="1136.0" y2="132.0" stroke="#D9E2EA" stroke-width="1"/>
+  <rect x="64.0" y="160.0" width="1072.0" height="238.0" rx="10" fill="#F5F8FB" stroke="#D9E2EA" stroke-width="1"/>
+  <text x="82.0" y="184.0" font-size="13" font-weight="700" letter-spacing="1.2" fill="#0B3455">FONDATIONS</text>
+  <rect x="1089.1" y="168.0" width="30.9" height="22" rx="11" fill="#E6EEF6"/>
+  <text x="1104.5" y="183.0" font-size="11.5" font-weight="700" text-anchor="middle" fill="#0B3455">6</text>
+  <rect x="82.0" y="204.0" width="336.0" height="81.0" rx="7" fill="#FFFFFF" stroke="#D9E2EA" stroke-width="1"/>
+  <rect x="82.0" y="204.0" width="4" height="81.0" rx="2" fill="#0B3455"/>
+  <text x="100.0" y="237.0" font-size="17" font-weight="700" fill="#0F1E2B">earnest-subagent-bus</text>
+  <rect x="340.6" y="224.0" width="59.4" height="22" rx="11" fill="#E6EEF6"/>
+  <text x="348.6" y="239.0" font-size="11.5" font-weight="700" fill="#0B3455">stable</text>
+  <text x="100.0" y="264.0" font-size="13.5" fill="#6C7C8D">Bus de messages inter-agents persistant.</text>
+  <rect x="432.0" y="204.0" width="336.0" height="81.0" rx="7" fill="#FFFFFF" stroke="#D9E2EA" stroke-width="1"/>
+  <rect x="432.0" y="204.0" width="4" height="81.0" rx="2" fill="#0B3455"/>
+  <text x="450.0" y="237.0" font-size="17" font-weight="700" fill="#0F1E2B">kv-wal-engine</text>
+  <rect x="690.6" y="224.0" width="59.4" height="22" rx="11" fill="#E6EEF6"/>
+  <text x="698.6" y="239.0" font-size="11.5" font-weight="700" fill="#0B3455">stable</text>
+  <text x="450.0" y="264.0" font-size="13.5" fill="#6C7C8D">Journal WAL persistant et rejouable.</text>
+  <rect x="782.0" y="204.0" width="336.0" height="81.0" rx="7" fill="#FFFFFF" stroke="#D9E2EA" stroke-width="1"/>
+  <rect x="782.0" y="204.0" width="4" height="81.0" rx="2" fill="#0B3455"/>
+  <text x="800.0" y="237.0" font-size="17" font-weight="700" fill="#0F1E2B">lockfree-ring</text>
+  <rect x="1040.6" y="224.0" width="59.4" height="22" rx="11" fill="#E6EEF6"/>
+  <text x="1048.6" y="239.0" font-size="11.5" font-weight="700" fill="#0B3455">stable</text>
+  <text x="800.0" y="264.0" font-size="13.5" fill="#6C7C8D">File circulaire sans verrou.</text>
+  <rect x="82.0" y="297.0" width="336.0" height="81.0" rx="7" fill="#FFFFFF" stroke="#D9E2EA" stroke-width="1"/>
+  <rect x="82.0" y="297.0" width="4" height="81.0" rx="2" fill="#0B3455"/>
+  <text x="100.0" y="330.0" font-size="17" font-weight="700" fill="#0F1E2B">symbol-index</text>
+  <rect x="340.6" y="317.0" width="59.4" height="22" rx="11" fill="#E6EEF6"/>
+  <text x="348.6" y="332.0" font-size="11.5" font-weight="700" fill="#0B3455">stable</text>
+  <text x="100.0" y="357.0" font-size="13.5" fill="#6C7C8D">Index de symboles du workspace.</text>
+  <rect x="432.0" y="297.0" width="336.0" height="81.0" rx="7" fill="#FFFFFF" stroke="#D9E2EA" stroke-width="1"/>
+  <rect x="432.0" y="297.0" width="4" height="81.0" rx="2" fill="#0B3455"/>
+  <text x="450.0" y="330.0" font-size="17" font-weight="700" fill="#0F1E2B">json-repair</text>
+  <rect x="690.6" y="317.0" width="59.4" height="22" rx="11" fill="#E6EEF6"/>
+  <text x="698.6" y="332.0" font-size="11.5" font-weight="700" fill="#0B3455">stable</text>
+  <text x="450.0" y="357.0" font-size="13.5" fill="#6C7C8D">Réparation tolérante de JSON tronqué.</text>
+  <rect x="782.0" y="297.0" width="336.0" height="81.0" rx="7" fill="#FFFFFF" stroke="#D9E2EA" stroke-width="1"/>
+  <rect x="782.0" y="297.0" width="4" height="81.0" rx="2" fill="#0B3455"/>
+  <text x="800.0" y="330.0" font-size="17" font-weight="700" fill="#0F1E2B">expr-eval</text>
+  <rect x="1040.6" y="317.0" width="59.4" height="22" rx="11" fill="#E6EEF6"/>
+  <text x="1048.6" y="332.0" font-size="11.5" font-weight="700" fill="#0B3455">stable</text>
+  <text x="800.0" y="357.0" font-size="13.5" fill="#6C7C8D">Évaluateur d&apos;expressions déterministe.</text>
+  <line x1="600.0" y1="400.0" x2="600.0" y2="415.0" stroke="#0B3455" stroke-width="2"/>
+  <polygon points="600.0,422.0 595.0,414.0 605.0,414.0" fill="#0B3455"/>
+  <rect x="64.0" y="426.0" width="1072.0" height="238.0" rx="10" fill="#F5F8FB" stroke="#D9E2EA" stroke-width="1"/>
+  <text x="82.0" y="450.0" font-size="13" font-weight="700" letter-spacing="1.2" fill="#0E7C7B">PRIMITIVES</text>
+  <rect x="1089.1" y="434.0" width="30.9" height="22" rx="11" fill="#E3F1F0"/>
+  <text x="1104.5" y="449.0" font-size="11.5" font-weight="700" text-anchor="middle" fill="#0E7C7B">5</text>
+  <rect x="82.0" y="470.0" width="336.0" height="81.0" rx="7" fill="#FFFFFF" stroke="#D9E2EA" stroke-width="1"/>
+  <rect x="82.0" y="470.0" width="4" height="81.0" rx="2" fill="#0E7C7B"/>
+  <text x="100.0" y="503.0" font-size="17" font-weight="700" fill="#0F1E2B">atomic-patch</text>
+  <rect x="340.6" y="490.0" width="59.4" height="22" rx="11" fill="#E3F1F0"/>
+  <text x="348.6" y="505.0" font-size="11.5" font-weight="700" fill="#0E7C7B">stable</text>
+  <text x="100.0" y="530.0" font-size="13.5" fill="#6C7C8D">Application atomique de patchs.</text>
+  <rect x="432.0" y="470.0" width="336.0" height="81.0" rx="7" fill="#FFFFFF" stroke="#D9E2EA" stroke-width="1"/>
+  <rect x="432.0" y="470.0" width="4" height="81.0" rx="2" fill="#0E7C7B"/>
+  <text x="450.0" y="503.0" font-size="17" font-weight="700" fill="#0F1E2B">glob-ignore</text>
+  <rect x="690.6" y="490.0" width="59.4" height="22" rx="11" fill="#E3F1F0"/>
+  <text x="698.6" y="505.0" font-size="11.5" font-weight="700" fill="#0E7C7B">stable</text>
+  <text x="450.0" y="530.0" font-size="13.5" fill="#6C7C8D">Filtrage compatible gitignore.</text>
+  <rect x="782.0" y="470.0" width="336.0" height="81.0" rx="7" fill="#FFFFFF" stroke="#D9E2EA" stroke-width="1"/>
+  <rect x="782.0" y="470.0" width="4" height="81.0" rx="2" fill="#0E7C7B"/>
+  <text x="800.0" y="503.0" font-size="17" font-weight="700" fill="#0F1E2B">shell-guard</text>
+  <rect x="1040.6" y="490.0" width="59.4" height="22" rx="11" fill="#E3F1F0"/>
+  <text x="1048.6" y="505.0" font-size="11.5" font-weight="700" fill="#0E7C7B">stable</text>
+  <text x="800.0" y="530.0" font-size="13.5" fill="#6C7C8D">Garde-fou d&apos;exécution shell.</text>
+  <rect x="82.0" y="563.0" width="336.0" height="81.0" rx="7" fill="#FFFFFF" stroke="#D9E2EA" stroke-width="1"/>
+  <rect x="82.0" y="563.0" width="4" height="81.0" rx="2" fill="#0E7C7B"/>
+  <text x="100.0" y="596.0" font-size="17" font-weight="700" fill="#0F1E2B">tool-guard</text>
+  <rect x="340.6" y="583.0" width="59.4" height="22" rx="11" fill="#E3F1F0"/>
+  <text x="348.6" y="598.0" font-size="11.5" font-weight="700" fill="#0E7C7B">stable</text>
+  <text x="100.0" y="623.0" font-size="13.5" fill="#6C7C8D">Validation des appels d&apos;outils.</text>
+  <rect x="432.0" y="563.0" width="336.0" height="81.0" rx="7" fill="#FFFFFF" stroke="#D9E2EA" stroke-width="1"/>
+  <rect x="432.0" y="563.0" width="4" height="81.0" rx="2" fill="#0E7C7B"/>
+  <text x="450.0" y="596.0" font-size="17" font-weight="700" fill="#0F1E2B">retry-budget</text>
+  <rect x="690.6" y="583.0" width="59.4" height="22" rx="11" fill="#E3F1F0"/>
+  <text x="698.6" y="598.0" font-size="11.5" font-weight="700" fill="#0E7C7B">stable</text>
+  <text x="450.0" y="623.0" font-size="13.5" fill="#6C7C8D">Budget borné de tentatives.</text>
+  <line x1="600.0" y1="666.0" x2="600.0" y2="681.0" stroke="#0E7C7B" stroke-width="2"/>
+  <polygon points="600.0,688.0 595.0,680.0 605.0,680.0" fill="#0E7C7B"/>
+  <rect x="64.0" y="692.0" width="1072.0" height="238.0" rx="10" fill="#F5F8FB" stroke="#D9E2EA" stroke-width="1"/>
+  <text x="82.0" y="716.0" font-size="13" font-weight="700" letter-spacing="1.2" fill="#A9631A">MOTEURS</text>
+  <rect x="1089.1" y="700.0" width="30.9" height="22" rx="11" fill="#FBF0E1"/>
+  <text x="1104.5" y="715.0" font-size="11.5" font-weight="700" text-anchor="middle" fill="#A9631A">4</text>
+  <rect x="82.0" y="736.0" width="336.0" height="81.0" rx="7" fill="#FFFFFF" stroke="#D9E2EA" stroke-width="1"/>
+  <rect x="82.0" y="736.0" width="4" height="81.0" rx="2" fill="#A9631A"/>
+  <text x="100.0" y="769.0" font-size="17" font-weight="700" fill="#0F1E2B">context-trimmer</text>
+  <rect x="340.6" y="756.0" width="59.4" height="22" rx="11" fill="#FBF0E1"/>
+  <text x="348.6" y="771.0" font-size="11.5" font-weight="700" fill="#A9631A">stable</text>
+  <text x="100.0" y="796.0" font-size="13.5" fill="#6C7C8D">Compression déterministe du contexte.</text>
+  <rect x="432.0" y="736.0" width="336.0" height="81.0" rx="7" fill="#FFFFFF" stroke="#D9E2EA" stroke-width="1"/>
+  <rect x="432.0" y="736.0" width="4" height="81.0" rx="2" fill="#A9631A"/>
+  <text x="450.0" y="769.0" font-size="17" font-weight="700" fill="#0F1E2B">token-compactor</text>
+  <rect x="690.6" y="756.0" width="59.4" height="22" rx="11" fill="#FBF0E1"/>
+  <text x="698.6" y="771.0" font-size="11.5" font-weight="700" fill="#A9631A">stable</text>
+  <text x="450.0" y="796.0" font-size="13.5" fill="#6C7C8D">Compactage des tokens répétés.</text>
+  <rect x="82.0" y="829.0" width="336.0" height="81.0" rx="7" fill="#FFFFFF" stroke="#D9E2EA" stroke-width="1"/>
+  <rect x="82.0" y="829.0" width="4" height="81.0" rx="2" fill="#A9631A"/>
+  <text x="100.0" y="862.0" font-size="17" font-weight="700" fill="#0F1E2B">stream-cleaner</text>
+  <rect x="340.6" y="849.0" width="59.4" height="22" rx="11" fill="#FBF0E1"/>
+  <text x="348.6" y="864.0" font-size="11.5" font-weight="700" fill="#A9631A">stable</text>
+  <text x="100.0" y="889.0" font-size="13.5" fill="#6C7C8D">Nettoyage des flux LLM.</text>
+  <rect x="432.0" y="829.0" width="336.0" height="81.0" rx="7" fill="#FFFFFF" stroke="#D9E2EA" stroke-width="1"/>
+  <rect x="432.0" y="829.0" width="4" height="81.0" rx="2" fill="#A9631A"/>
+  <text x="450.0" y="862.0" font-size="17" font-weight="700" fill="#0F1E2B">loop-detector</text>
+  <rect x="690.6" y="849.0" width="59.4" height="22" rx="11" fill="#FBF0E1"/>
+  <text x="698.6" y="864.0" font-size="11.5" font-weight="700" fill="#A9631A">stable</text>
+  <text x="450.0" y="889.0" font-size="13.5" fill="#6C7C8D">Détection des boucles d&apos;agent.</text>
+  <line x1="600.0" y1="932.0" x2="600.0" y2="947.0" stroke="#A9631A" stroke-width="2"/>
+  <polygon points="600.0,954.0 595.0,946.0 605.0,946.0" fill="#A9631A"/>
+  <rect x="64.0" y="958.0" width="1072.0" height="238.0" rx="10" fill="#F5F8FB" stroke="#D9E2EA" stroke-width="1"/>
+  <text x="82.0" y="982.0" font-size="13" font-weight="700" letter-spacing="1.2" fill="#A32323">SERVICES</text>
+  <rect x="1089.1" y="966.0" width="30.9" height="22" rx="11" fill="#FAEBEB"/>
+  <text x="1104.5" y="981.0" font-size="11.5" font-weight="700" text-anchor="middle" fill="#A32323">4</text>
+  <rect x="82.0" y="1002.0" width="336.0" height="81.0" rx="7" fill="#FFFFFF" stroke="#D9E2EA" stroke-width="1"/>
+  <rect x="82.0" y="1002.0" width="4" height="81.0" rx="2" fill="#A32323"/>
+  <text x="100.0" y="1035.0" font-size="17" font-weight="700" fill="#0F1E2B">earnest-db</text>
+  <rect x="340.6" y="1022.0" width="59.4" height="22" rx="11" fill="#FAEBEB"/>
+  <text x="348.6" y="1037.0" font-size="11.5" font-weight="700" fill="#A32323">stable</text>
+  <text x="100.0" y="1062.0" font-size="13.5" fill="#6C7C8D">Base de données et migrations.</text>
+  <rect x="432.0" y="1002.0" width="336.0" height="81.0" rx="7" fill="#FFFFFF" stroke="#D9E2EA" stroke-width="1"/>
+  <rect x="432.0" y="1002.0" width="4" height="81.0" rx="2" fill="#A32323"/>
+  <text x="450.0" y="1035.0" font-size="17" font-weight="700" fill="#0F1E2B">earnest-browser</text>
+  <rect x="690.6" y="1022.0" width="59.4" height="22" rx="11" fill="#FAEBEB"/>
+  <text x="698.6" y="1037.0" font-size="11.5" font-weight="700" fill="#A32323">stable</text>
+  <text x="450.0" y="1062.0" font-size="13.5" fill="#6C7C8D">Navigateur headless piloté.</text>
+  <rect x="82.0" y="1095.0" width="336.0" height="81.0" rx="7" fill="#FFFFFF" stroke="#D9E2EA" stroke-width="1"/>
+  <rect x="82.0" y="1095.0" width="4" height="81.0" rx="2" fill="#A32323"/>
+  <text x="100.0" y="1128.0" font-size="17" font-weight="700" fill="#0F1E2B">web-reader</text>
+  <rect x="340.6" y="1115.0" width="59.4" height="22" rx="11" fill="#FAEBEB"/>
+  <text x="348.6" y="1130.0" font-size="11.5" font-weight="700" fill="#A32323">stable</text>
+  <text x="100.0" y="1155.0" font-size="13.5" fill="#6C7C8D">Extraction de contenu web.</text>
+  <rect x="432.0" y="1095.0" width="336.0" height="81.0" rx="7" fill="#FFFFFF" stroke="#D9E2EA" stroke-width="1"/>
+  <rect x="432.0" y="1095.0" width="4" height="81.0" rx="2" fill="#A32323"/>
+  <text x="450.0" y="1128.0" font-size="17" font-weight="700" fill="#0F1E2B">earnest-pdf</text>
+  <rect x="690.6" y="1115.0" width="59.4" height="22" rx="11" fill="#FAEBEB"/>
+  <text x="698.6" y="1130.0" font-size="11.5" font-weight="700" fill="#A32323">stable</text>
+  <text x="450.0" y="1155.0" font-size="13.5" fill="#6C7C8D">Génération de documents PDF.</text>
+  <line x1="600.0" y1="1198.0" x2="600.0" y2="1213.0" stroke="#A32323" stroke-width="2"/>
+  <polygon points="600.0,1220.0 595.0,1212.0 605.0,1212.0" fill="#A32323"/>
+  <rect x="64.0" y="1224.0" width="1072.0" height="424.0" rx="10" fill="#F5F8FB" stroke="#D9E2EA" stroke-width="1"/>
+  <text x="82.0" y="1248.0" font-size="13" font-weight="700" letter-spacing="1.2" fill="#B8902A">APPLICATIONS</text>
+  <rect x="1082.2" y="1232.0" width="37.8" height="22" rx="11" fill="#F8F1DC"/>
+  <text x="1101.1" y="1247.0" font-size="11.5" font-weight="700" text-anchor="middle" fill="#B8902A">11</text>
+  <rect x="82.0" y="1268.0" width="336.0" height="81.0" rx="7" fill="#FFFFFF" stroke="#D9E2EA" stroke-width="1"/>
+  <rect x="82.0" y="1268.0" width="4" height="81.0" rx="2" fill="#B8902A"/>
+  <text x="100.0" y="1301.0" font-size="17" font-weight="700" fill="#0F1E2B">app-chat</text>
+  <rect x="354.4" y="1288.0" width="45.6" height="22" rx="11" fill="#F8F1DC"/>
+  <text x="362.4" y="1303.0" font-size="11.5" font-weight="700" fill="#B8902A">beta</text>
+  <text x="100.0" y="1328.0" font-size="13.5" fill="#6C7C8D">Conversation.</text>
+  <rect x="432.0" y="1268.0" width="336.0" height="81.0" rx="7" fill="#FFFFFF" stroke="#D9E2EA" stroke-width="1"/>
+  <rect x="432.0" y="1268.0" width="4" height="81.0" rx="2" fill="#B8902A"/>
+  <text x="450.0" y="1301.0" font-size="17" font-weight="700" fill="#0F1E2B">app-docs</text>
+  <rect x="704.4" y="1288.0" width="45.6" height="22" rx="11" fill="#F8F1DC"/>
+  <text x="712.4" y="1303.0" font-size="11.5" font-weight="700" fill="#B8902A">beta</text>
+  <text x="450.0" y="1328.0" font-size="13.5" fill="#6C7C8D">Documentation.</text>
+  <rect x="782.0" y="1268.0" width="336.0" height="81.0" rx="7" fill="#FFFFFF" stroke="#D9E2EA" stroke-width="1"/>
+  <rect x="782.0" y="1268.0" width="4" height="81.0" rx="2" fill="#B8902A"/>
+  <text x="800.0" y="1301.0" font-size="17" font-weight="700" fill="#0F1E2B">app-rates</text>
+  <rect x="1054.4" y="1288.0" width="45.6" height="22" rx="11" fill="#F8F1DC"/>
+  <text x="1062.4" y="1303.0" font-size="11.5" font-weight="700" fill="#B8902A">beta</text>
+  <text x="800.0" y="1328.0" font-size="13.5" fill="#6C7C8D">Taux et devises.</text>
+  <rect x="82.0" y="1361.0" width="336.0" height="81.0" rx="7" fill="#FFFFFF" stroke="#D9E2EA" stroke-width="1"/>
+  <rect x="82.0" y="1361.0" width="4" height="81.0" rx="2" fill="#B8902A"/>
+  <text x="100.0" y="1394.0" font-size="17" font-weight="700" fill="#0F1E2B">app-crm</text>
+  <rect x="354.4" y="1381.0" width="45.6" height="22" rx="11" fill="#F8F1DC"/>
+  <text x="362.4" y="1396.0" font-size="11.5" font-weight="700" fill="#B8902A">beta</text>
+  <text x="100.0" y="1421.0" font-size="13.5" fill="#6C7C8D">Relation client.</text>
+  <rect x="432.0" y="1361.0" width="336.0" height="81.0" rx="7" fill="#FFFFFF" stroke="#D9E2EA" stroke-width="1"/>
+  <rect x="432.0" y="1361.0" width="4" height="81.0" rx="2" fill="#B8902A"/>
+  <text x="450.0" y="1394.0" font-size="17" font-weight="700" fill="#0F1E2B">app-erp</text>
+  <rect x="704.4" y="1381.0" width="45.6" height="22" rx="11" fill="#F8F1DC"/>
+  <text x="712.4" y="1396.0" font-size="11.5" font-weight="700" fill="#B8902A">beta</text>
+  <text x="450.0" y="1421.0" font-size="13.5" fill="#6C7C8D">Gestion d&apos;entreprise.</text>
+  <rect x="782.0" y="1361.0" width="336.0" height="81.0" rx="7" fill="#FFFFFF" stroke="#D9E2EA" stroke-width="1"/>
+  <rect x="782.0" y="1361.0" width="4" height="81.0" rx="2" fill="#B8902A"/>
+  <text x="800.0" y="1394.0" font-size="17" font-weight="700" fill="#0F1E2B">app-bi</text>
+  <rect x="1054.4" y="1381.0" width="45.6" height="22" rx="11" fill="#F8F1DC"/>
+  <text x="1062.4" y="1396.0" font-size="11.5" font-weight="700" fill="#B8902A">beta</text>
+  <text x="800.0" y="1421.0" font-size="13.5" fill="#6C7C8D">Tableaux de bord.</text>
+  <rect x="82.0" y="1454.0" width="336.0" height="81.0" rx="7" fill="#FFFFFF" stroke="#D9E2EA" stroke-width="1"/>
+  <rect x="82.0" y="1454.0" width="4" height="81.0" rx="2" fill="#B8902A"/>
+  <text x="100.0" y="1487.0" font-size="17" font-weight="700" fill="#0F1E2B">app-mobile</text>
+  <rect x="354.4" y="1474.0" width="45.6" height="22" rx="11" fill="#F8F1DC"/>
+  <text x="362.4" y="1489.0" font-size="11.5" font-weight="700" fill="#B8902A">beta</text>
+  <text x="100.0" y="1514.0" font-size="13.5" fill="#6C7C8D">Client mobile.</text>
+  <rect x="432.0" y="1454.0" width="336.0" height="81.0" rx="7" fill="#FFFFFF" stroke="#D9E2EA" stroke-width="1"/>
+  <rect x="432.0" y="1454.0" width="4" height="81.0" rx="2" fill="#B8902A"/>
+  <text x="450.0" y="1487.0" font-size="17" font-weight="700" fill="#0F1E2B">app-api</text>
+  <rect x="704.4" y="1474.0" width="45.6" height="22" rx="11" fill="#F8F1DC"/>
+  <text x="712.4" y="1489.0" font-size="11.5" font-weight="700" fill="#B8902A">beta</text>
+  <text x="450.0" y="1514.0" font-size="13.5" fill="#6C7C8D">API publique.</text>
+  <rect x="782.0" y="1454.0" width="336.0" height="81.0" rx="7" fill="#FFFFFF" stroke="#D9E2EA" stroke-width="1"/>
+  <rect x="782.0" y="1454.0" width="4" height="81.0" rx="2" fill="#B8902A"/>
+  <text x="800.0" y="1487.0" font-size="17" font-weight="700" fill="#0F1E2B">app-web</text>
+  <rect x="1054.4" y="1474.0" width="45.6" height="22" rx="11" fill="#F8F1DC"/>
+  <text x="1062.4" y="1489.0" font-size="11.5" font-weight="700" fill="#B8902A">beta</text>
+  <text x="800.0" y="1514.0" font-size="13.5" fill="#6C7C8D">Portail web.</text>
+  <rect x="82.0" y="1547.0" width="336.0" height="81.0" rx="7" fill="#FFFFFF" stroke="#D9E2EA" stroke-width="1"/>
+  <rect x="82.0" y="1547.0" width="4" height="81.0" rx="2" fill="#B8902A"/>
+  <text x="100.0" y="1580.0" font-size="17" font-weight="700" fill="#0F1E2B">app-admin</text>
+  <rect x="354.4" y="1567.0" width="45.6" height="22" rx="11" fill="#F8F1DC"/>
+  <text x="362.4" y="1582.0" font-size="11.5" font-weight="700" fill="#B8902A">beta</text>
+  <text x="100.0" y="1607.0" font-size="13.5" fill="#6C7C8D">Console d&apos;administration.</text>
+  <rect x="432.0" y="1547.0" width="336.0" height="81.0" rx="7" fill="#FFFFFF" stroke="#D9E2EA" stroke-width="1"/>
+  <rect x="432.0" y="1547.0" width="4" height="81.0" rx="2" fill="#B8902A"/>
+  <text x="450.0" y="1580.0" font-size="17" font-weight="700" fill="#0F1E2B">app-billing</text>
+  <rect x="704.4" y="1567.0" width="45.6" height="22" rx="11" fill="#F8F1DC"/>
+  <text x="712.4" y="1582.0" font-size="11.5" font-weight="700" fill="#B8902A">beta</text>
+  <text x="450.0" y="1607.0" font-size="13.5" fill="#6C7C8D">Facturation.</text>
+  <line x1="64.0" y1="1696.0" x2="1136.0" y2="1696.0" stroke="#D9E2EA" stroke-width="1"/>
+  <text x="64.0" y="1720.0" font-size="11.5" fill="#6C7C8D">Source : workspace Hernest — 30 crates</text>
+  <text x="1136.0" y="1720.0" font-size="11.5" text-anchor="end" fill="#6C7C8D">Earnest SVG</text>
+</svg>

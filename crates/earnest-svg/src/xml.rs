@@ -8,6 +8,7 @@ pub enum SvgTheme {
     #[default]
     Dark,
     Light,
+    Editorial,
 }
 
 pub(crate) struct Palette {
@@ -39,6 +40,16 @@ pub(crate) fn palette(theme: SvgTheme) -> Palette {
             grid: "#e2e8f0",
             series: [
                 "#0284c7", "#059669", "#7c3aed", "#d97706", "#db2777", "#e11d48",
+            ],
+        },
+        SvgTheme::Editorial => Palette {
+            bg: "#FFFFFF",
+            card: "#F5F8FB",
+            text: "#0F1E2B",
+            muted: "#6C7C8D",
+            grid: "#D9E2EA",
+            series: [
+                "#0B3455", "#0E7C7B", "#A9631A", "#A32323", "#B8902A", "#39485A",
             ],
         },
     }

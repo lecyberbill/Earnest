@@ -542,13 +542,14 @@ fn handle_request(mut req: tiny_http::Request) {
 
         if path == "/api/ide/runs/recent" {
             let project = query.get("project").map(|s| s.as_str()).unwrap_or("");
-            let limit = query.get("limit").and_then(|s| s.parse::<i64>().ok()).unwrap_or(5).clamp(1, 20);
+            let limit = query.get("limit").and_then(|s| s.parse::<i64>().ok()).unwrap_or(5).clamp(1, 50);
+            let offset = query.get("offset").and_then(|s| s.parse::<i64>().ok()).unwrap_or(0).max(0);
             let conn = get_connection(None).unwrap();
             let mut items = Vec::new();
             let sql = if project.is_empty() {
-                "SELECT id, project_id, prompt, final_answer, status, total_tokens, duration_ms, created_at FROM runs ORDER BY rowid DESC LIMIT ?1"
+                "SELECT id, project_id, prompt, final_answer, status, total_tokens, duration_ms, created_at FROM runs ORDER BY rowid DESC LIMIT ?1 OFFSET ?2"
             } else {
-                "SELECT id, project_id, prompt, final_answer, status, total_tokens, duration_ms, created_at FROM runs WHERE project_id = ?1 ORDER BY rowid DESC LIMIT ?2"
+                "SELECT id, project_id, prompt, final_answer, status, total_tokens, duration_ms, created_at FROM runs WHERE project_id = ?1 ORDER BY rowid DESC LIMIT ?2 OFFSET ?3"
             };
             if let Ok(mut stmt) = conn.prepare(sql) {
                 let mapper = |row: &rusqlite::Row| {
@@ -564,9 +565,9 @@ fn handle_request(mut req: tiny_http::Request) {
                     }))
                 };
                 let rows = if project.is_empty() {
-                    stmt.query_map(rusqlite::params![limit], mapper)
+                    stmt.query_map(rusqlite::params![limit, offset], mapper)
                 } else {
-                    stmt.query_map(rusqlite::params![project, limit], mapper)
+                    stmt.query_map(rusqlite::params![project, limit, offset], mapper)
                 };
                 if let Ok(r_iter) = rows {
                     for r in r_iter.flatten() {
@@ -2340,13 +2341,14 @@ Garde l'indentation appropriée.";
         // --- GOUVERNANCE : CHANGEMENT DE MODE MANUEL ---
         if path == "/api/ide/runs/recent" {
             let project = query.get("project").map(|s| s.as_str()).unwrap_or("");
-            let limit = query.get("limit").and_then(|s| s.parse::<i64>().ok()).unwrap_or(5).clamp(1, 20);
+            let limit = query.get("limit").and_then(|s| s.parse::<i64>().ok()).unwrap_or(5).clamp(1, 50);
+            let offset = query.get("offset").and_then(|s| s.parse::<i64>().ok()).unwrap_or(0).max(0);
             let conn = get_connection(None).unwrap();
             let mut items = Vec::new();
             let sql = if project.is_empty() {
-                "SELECT id, project_id, prompt, final_answer, status, total_tokens, duration_ms, created_at FROM runs ORDER BY rowid DESC LIMIT ?1"
+                "SELECT id, project_id, prompt, final_answer, status, total_tokens, duration_ms, created_at FROM runs ORDER BY rowid DESC LIMIT ?1 OFFSET ?2"
             } else {
-                "SELECT id, project_id, prompt, final_answer, status, total_tokens, duration_ms, created_at FROM runs WHERE project_id = ?1 ORDER BY rowid DESC LIMIT ?2"
+                "SELECT id, project_id, prompt, final_answer, status, total_tokens, duration_ms, created_at FROM runs WHERE project_id = ?1 ORDER BY rowid DESC LIMIT ?2 OFFSET ?3"
             };
             if let Ok(mut stmt) = conn.prepare(sql) {
                 let mapper = |row: &rusqlite::Row| {
@@ -2362,9 +2364,9 @@ Garde l'indentation appropriée.";
                     }))
                 };
                 let rows = if project.is_empty() {
-                    stmt.query_map(rusqlite::params![limit], mapper)
+                    stmt.query_map(rusqlite::params![limit, offset], mapper)
                 } else {
-                    stmt.query_map(rusqlite::params![project, limit], mapper)
+                    stmt.query_map(rusqlite::params![project, limit, offset], mapper)
                 };
                 if let Ok(r_iter) = rows {
                     for r in r_iter.flatten() {
@@ -2856,7 +2858,7 @@ Garde l'indentation appropriée.";
                 return;
             }
             let entry_id = payload["entry_id"].as_i64().unwrap_or(0);
-            let product_id = payload["product_id"].as_str().unwrap_or("earnest").trim();
+            let _product_id = payload["product_id"].as_str().unwrap_or("earnest").trim();
             let kind = payload["kind"].as_str().unwrap_or("regle");
             let title = payload["title"].as_str().unwrap_or("").trim();
             let symptom = payload["symptom"].as_str().unwrap_or("").trim();

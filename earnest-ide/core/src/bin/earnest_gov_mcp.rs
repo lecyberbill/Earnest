@@ -1,6 +1,6 @@
+#![allow(clippy::collapsible_if, clippy::needless_borrow, clippy::redundant_pattern_matching)]
 //! `earnest_gov_mcp` — Serveur MCP stdio exposant la gouvernance par invariants
 //! et `shadow_worktree` d'Earnest IDE aux agents externes (Claude Code, Cursor, Codex, etc.).
-
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 

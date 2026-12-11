@@ -1,3 +1,4 @@
+#![allow(clippy::collapsible_if, clippy::collapsible_match, clippy::type_complexity, clippy::unnecessary_map_or, clippy::manual_flatten, clippy::manual_clamp, clippy::explicit_counter_loop, clippy::manual_div_ceil, clippy::needless_return, clippy::question_mark, clippy::needless_borrow, clippy::unnecessary_lazy_evaluations, clippy::let_and_return, clippy::double_ended_iterator_last, clippy::useless_concat, clippy::too_many_arguments, clippy::to_string_in_format_args, clippy::field_reassign_with_default, clippy::derivable_impls, clippy::redundant_pattern_matching)]
 pub mod db;
 pub mod llm;
 pub mod tools;

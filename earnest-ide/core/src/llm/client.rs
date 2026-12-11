@@ -47,7 +47,11 @@ fn is_ollama_oom_error(status: u16, body: &str) -> bool {
 }
 
 fn next_smaller_num_ctx(cur: u64) -> Option<u64> {
-    if cur > 32768 {
+    if cur > 131072 {
+        Some(131072)
+    } else if cur > 65536 {
+        Some(65536)
+    } else if cur > 32768 {
         Some(32768)
     } else if cur > 16384 {
         Some(16384)
@@ -213,7 +217,7 @@ impl LLMClient {
             .and_then(|v| v.parse::<u64>().ok())
             .filter(|&v| v >= 2048);
         let mut num_ctx = env_num_ctx
-            .unwrap_or_else(|| cached_ollama_num_ctx(&self.base_url, &self.model).unwrap_or(65536));
+            .unwrap_or_else(|| cached_ollama_num_ctx(&self.base_url, &self.model).unwrap_or(131072));
         let num_predict: i64 = std::env::var("EARNEST_OLLAMA_NUM_PREDICT")
             .ok()
             .and_then(|v| v.parse::<i64>().ok())

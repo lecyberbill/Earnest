@@ -143,7 +143,7 @@ impl TenantVault {
         let tag: [u8; TAG_LEN] = mac.finalize().into_bytes().into();
         packet.extend_from_slice(&tag);
 
-        let total_pixels = (packet.len() + 2) / 3;
+        let total_pixels = packet.len().div_ceil(3);
         let side = (total_pixels as f64).sqrt().ceil() as usize;
         let mut rgb = vec![0u8; side * side * 3];
         rgb[..packet.len()].copy_from_slice(&packet);

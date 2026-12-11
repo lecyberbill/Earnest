@@ -1,10 +1,15 @@
+#![allow(
+    clippy::type_complexity,
+    clippy::collapsible_if,
+    clippy::collapsible_match
+)]
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 use zip::ZipArchive;
 
 fn decode_xml_entities(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
+    let mut out = String::new();
     let mut rest = input;
     while let Some(amp) = rest.find('&') {
         out.push_str(&rest[..amp]);
@@ -60,27 +65,30 @@ pub fn read_docx(path: &Path) -> Result<String, String> {
     let mut i = 0;
     let bytes = xml.as_bytes();
     while i < bytes.len() {
-        if bytes[i] == b'<' {
-            if let Some(end_rel) = xml[i..].find('>') {
-                let tag = &xml[i + 1..i + end_rel];
-                let tag_name = tag.split_whitespace().next().unwrap_or("");
-                match tag_name {
-                    "/w:p" | "/w:tr" | "w:br" | "w:cr" => {
-                        if !out.ends_with('\n') {
-                            out.push('\n');
-                        }
+        let end_rel = if bytes[i] == b'<' {
+            xml[i..].find('>')
+        } else {
+            None
+        };
+        if let Some(end_rel) = end_rel {
+            let tag = &xml[i + 1..i + end_rel];
+            let tag_name = tag.split_whitespace().next().unwrap_or("");
+            match tag_name {
+                "/w:p" | "/w:tr" | "w:br" | "w:cr" => {
+                    if !out.ends_with('\n') {
+                        out.push('\n');
                     }
-                    "/w:tc" => {
-                        if !out.ends_with('\t') && !out.ends_with('\n') {
-                            out.push('\t');
-                        }
-                    }
-                    "w:tab" => out.push('\t'),
-                    _ => {}
                 }
-                i += end_rel + 1;
-                continue;
+                "/w:tc" => {
+                    if !out.ends_with('\t') && !out.ends_with('\n') {
+                        out.push('\t');
+                    }
+                }
+                "w:tab" => out.push('\t'),
+                _ => {}
             }
+            i += end_rel + 1;
+            continue;
         }
         if let Some(next_lt) = xml[i..].find('<') {
             let chunk = &xml[i..i + next_lt];

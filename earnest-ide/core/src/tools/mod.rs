@@ -6,6 +6,7 @@ pub mod git;
 pub mod diagnostics;
 pub mod docs_read;
 pub mod hitl;
+pub mod tasks;
 
 use serde_json::Value;
 
@@ -436,6 +437,80 @@ pub fn get_ide_tools_schemas() -> Vec<Value> {
                         "name": { "type": "string", "description": "Nom de la commande à supprimer (avec ou sans '/')" }
                     },
                     "required": ["name"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "spawn_subagent",
+                "description": "Délègue une sous-tâche d'exploration, d'audit BCPE, d'inspection de tests ou de revue en lecture seule à un sous-agent dédié, avec persistance dans le bus `earnest-subagent-bus`.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "role": { "type": "string", "description": "Rôle du sous-agent (ex: 'Codebase Researcher', 'KB Auditor')" },
+                        "kind": { "type": "string", "description": "Type lecture seule : 'research', 'kb_auditor', 'test_inspector' ou 'reviewer'" },
+                        "prompt": { "type": "string", "description": "Mission claire et autonome à accomplir en lecture seule" },
+                        "max_steps": { "type": "integer", "description": "Budget maximal d'étapes (1 à 16, défaut: 8)" }
+                    },
+                    "required": ["role", "kind", "prompt"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "spawn_subagents_batch",
+                "description": "Délègue plusieurs sous-tâches LECTURE SEULE en parallèle borné (max 2 en local, 4 en cloud), avec annulation propre sur Stop.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "tasks": {
+                            "type": "array",
+                            "description": "Liste des tâches lecture seule à exécuter en parallèle",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "role": { "type": "string", "description": "Rôle du sous-agent" },
+                                    "kind": { "type": "string", "description": "'research', 'kb_auditor', 'test_inspector' ou 'reviewer'" },
+                                    "prompt": { "type": "string", "description": "Mission autonome en lecture seule" },
+                                    "max_steps": { "type": "integer", "description": "Budget d'étapes (1-16, défaut 8)" }
+                                },
+                                "required": ["role", "kind", "prompt"]
+                            }
+                        }
+                    },
+                    "required": ["tasks"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "delegate_worker_batch",
+                "description": "Mode 2 uniquement : exécute plusieurs workers d'écriture ISOLÉS chacun dans son worktree Git shadow dédié, limités à leurs owned_paths, vérifie, puis fusionne séquentiellement les diffs valides.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "tasks": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "role": { "type": "string" },
+                                    "prompt": { "type": "string", "description": "Mission d'écriture autonome" },
+                                    "owned_paths": {
+                                        "type": "array",
+                                        "items": { "type": "string" },
+                                        "description": "Chemins relatifs EXCLUSIFS que ce worker a le droit de modifier (au moins 1)"
+                                    },
+                                    "max_steps": { "type": "integer", "description": "Budget d'étapes (1-24, défaut 12)" }
+                                },
+                                "required": ["role", "prompt", "owned_paths"]
+                            }
+                        }
+                    },
+                    "required": ["tasks"]
                 }
             }
         }),

@@ -51,14 +51,16 @@ export class SettingsView extends HTMLElement {
                                 <input type="text" id="new-mod-model" placeholder="ex: llama-3.3-70b, local-model" />
                             </div>
                         </div>
-                        <div style="display: flex; gap: 0.75rem; align-items: flex-end;">
-                            <div style="flex: 1;">
+                        <div style="display: flex; gap: 0.75rem; align-items: flex-end; flex-wrap: wrap;">
+                            <div style="flex: 1; min-width: 220px;">
                                 <label data-i18n="settings.lbl_api_key" style="font-size: 0.72rem; color: var(--text-muted); display: block; margin-bottom: 0.2rem;">Clé API (optionnel, chiffrée DPAPI)</label>
                                 <input type="password" id="new-mod-key" placeholder="sk-... (laisser vide pour ne pas modifier)" />
                             </div>
+                            <button class="btn-secondary" id="btn-test-new-model" type="button" style="padding: 0.4rem 0.9rem; border-color: rgba(56, 189, 248, 0.45); color: var(--accent-cyan);">Tester la connexion</button>
                             <button class="btn-primary" id="btn-save-new-model" data-i18n="settings.save_btn" style="padding: 0.4rem 1rem;">Enregistrer</button>
                             <button class="btn-secondary" id="btn-cancel-new-model" data-i18n="settings.cancel_btn" style="padding: 0.4rem 0.8rem;">Annuler</button>
                         </div>
+                        <div id="test-model-status" style="display: none; margin-top: 0.65rem; font-size: 0.78rem; font-family: var(--font-mono); padding: 0.45rem 0.7rem; border-radius: var(--radius-sm); background: rgba(15, 23, 42, 0.8); border: 1px solid var(--border-subtle);"></div>
                     </div>
 
                     <!-- Grille des Tuiles de Modèles -->
@@ -185,6 +187,7 @@ export class SettingsView extends HTMLElement {
             btn.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="animation: spin 1s linear infinite;"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg> ${t('settings.probing_btn')}`;
             try {
                 await this.loadModelProviders();
+                window.dispatchEvent(new CustomEvent('earnest:models_updated'));
                 window.dispatchEvent(new CustomEvent('earnest:run_completed'));
             } finally {
                 btn.disabled = false;
@@ -204,7 +207,10 @@ export class SettingsView extends HTMLElement {
         });
         this.querySelector('#btn-cancel-new-model').addEventListener('click', () => {
             this.querySelector('#add-model-panel').style.display = 'none';
+            const st = this.querySelector('#test-model-status');
+            if (st) st.style.display = 'none';
         });
+        this.querySelector('#btn-test-new-model').addEventListener('click', () => this.testFormModelProvider());
         this.querySelector('#btn-save-new-model').addEventListener('click', () => this.saveNewModelProvider());
         const defaultDirEl = this.querySelector('#setting-default-output-dir');
         if (defaultDirEl) {
@@ -281,13 +287,24 @@ export class SettingsView extends HTMLElement {
                         <div style="font-size: 0.72rem; color: var(--text-muted); font-family: var(--font-mono); word-break: break-all; opacity: 0.85;">
                             ${p.base_url}
                         </div>
+                        <div style="margin-top: 0.55rem; display: flex; align-items: center; gap: 0.5rem;">
+                            <span style="font-size: 0.72rem; color: var(--text-muted);">Rôle :</span>
+                            <select class="sel-role-mod" style="flex: 1; background: rgba(15, 23, 42, 0.85); border: 1px solid var(--border-subtle); color: var(--accent-cyan); border-radius: var(--radius-sm); padding: 0.2rem 0.45rem; font-size: 0.74rem; font-family: var(--font-mono); cursor: pointer;">
+                                <option value="worker" ${(p.role || 'worker') === 'worker' ? 'selected' : ''}>⚙️ Worker (Exécuteur)</option>
+                                <option value="architect" ${p.role === 'architect' ? 'selected' : ''}>🧠 Architecte</option>
+                                <option value="critic" ${p.role === 'critic' ? 'selected' : ''}>🔍 Critique</option>
+                            </select>
+                        </div>
                     </div>
 
                     <div style="display: flex; justify-content: space-between; align-items: center; border-top: 1px solid var(--border-subtle); padding-top: 0.75rem;">
                         <span style="font-size: 0.72rem; display: flex; align-items: center; color: ${statusColor};">
                             ${statusDot} ${statusText}
                         </span>
-                        <div style="display: flex; gap: 0.5rem; align-items: center;">
+                        <div style="display: flex; gap: 0.4rem; align-items: center;">
+                            <button class="btn-test-mod" style="background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.4); color: var(--accent-cyan); padding: 0.25rem 0.55rem; border-radius: var(--radius-sm); font-size: 0.72rem; cursor: pointer;" title="Tester la connexion au modèle">
+                                Tester
+                            </button>
                             <button class="btn-edit-mod" style="background: rgba(99, 102, 241, 0.15); border: 1px solid rgba(99, 102, 241, 0.4); color: var(--accent-indigo); padding: 0.25rem 0.6rem; border-radius: var(--radius-sm); font-size: 0.75rem; cursor: pointer; display: inline-flex; align-items: center; gap: 0.25rem;">
                                 <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>
                                 ${t('settings.edit_btn')}
@@ -302,6 +319,8 @@ export class SettingsView extends HTMLElement {
                     </div>
                 `;
 
+                card.querySelector('.sel-role-mod').addEventListener('change', (e) => this.updateModelRole(p.id, e.target.value));
+                card.querySelector('.btn-test-mod').addEventListener('click', (e) => this.testSavedModelProvider(p, e.currentTarget));
                 card.querySelector('.btn-edit-mod').addEventListener('click', () => this.editModelProvider(p));
                 card.querySelector('.btn-toggle-mod').addEventListener('click', () => this.toggleModelProvider(p.id, p.is_enabled ? 0 : 1));
                 card.querySelector('.btn-del-mod').addEventListener('click', () => this.deleteModelProvider(p.id, p.name));
@@ -354,12 +373,110 @@ export class SettingsView extends HTMLElement {
                 this.querySelector('#new-mod-key').value = '';
                 this.querySelector('#add-model-panel').style.display = 'none';
                 await this.loadModelProviders();
+                window.dispatchEvent(new CustomEvent('earnest:models_updated'));
                 window.dispatchEvent(new CustomEvent('earnest:run_completed'));
             } else {
                 alert(`Erreur: ${data.error}`);
             }
         } catch (e) {
             alert(`Erreur réseau: ${e.message}`);
+        }
+    }
+
+    async testFormModelProvider() {
+        const statusEl = this.querySelector('#test-model-status');
+        const id = this.querySelector('#edit-mod-id').value.trim() || undefined;
+        const provider_type = this.querySelector('#new-mod-type').value;
+        const base_url = this.querySelector('#new-mod-url').value.trim();
+        const model = this.querySelector('#new-mod-model').value.trim() || 'default';
+        const api_key = this.querySelector('#new-mod-key').value.trim() || undefined;
+        if (!base_url) {
+            if (statusEl) {
+                statusEl.style.display = 'block';
+                statusEl.style.color = 'var(--accent-rose)';
+                statusEl.textContent = '✘ Renseignez d\'abord l\'URL Endpoint.';
+            }
+            return;
+        }
+        if (statusEl) {
+            statusEl.style.display = 'block';
+            statusEl.style.color = 'var(--accent-amber)';
+            statusEl.textContent = '⏳ Test de connexion en cours...';
+        }
+        try {
+            const res = await fetch('/api/model_providers/test', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id, provider_type, base_url, model, api_key })
+            });
+            const data = await res.json();
+            if (statusEl) {
+                if (data.ok) {
+                    statusEl.style.color = 'var(--accent-emerald)';
+                    statusEl.textContent = `✔ Connexion OK (${data.latency_ms ?? 0} ms)${Array.isArray(data.models) && data.models.length ? ` • Modèles détectés : ${data.models.slice(0, 4).join(', ')}` : ''}`;
+                } else {
+                    statusEl.style.color = 'var(--accent-rose)';
+                    statusEl.textContent = `✘ Échec : ${data.error || 'Injoignable'}`;
+                }
+            }
+        } catch (e) {
+            if (statusEl) {
+                statusEl.style.display = 'block';
+                statusEl.style.color = 'var(--accent-rose)';
+                statusEl.textContent = `✘ Erreur réseau : ${e.message}`;
+            }
+        }
+    }
+
+    async testSavedModelProvider(p, btn) {
+        if (!btn) return;
+        const origText = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = '...';
+        try {
+            const res = await fetch('/api/model_providers/test', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id: p.id })
+            });
+            const data = await res.json();
+            if (data.ok) {
+                btn.textContent = `✔ ${data.latency_ms ?? 0}ms`;
+                btn.style.color = 'var(--accent-emerald)';
+                btn.style.borderColor = 'rgba(16, 185, 129, 0.5)';
+            } else {
+                btn.textContent = '✘ Échec';
+                btn.style.color = 'var(--accent-rose)';
+                btn.style.borderColor = 'rgba(244, 63, 94, 0.5)';
+                btn.title = data.error || 'Injoignable';
+                alert(`Test "${p.name}" échoué :\n${data.error || 'Injoignable'}`);
+            }
+        } catch (e) {
+            btn.textContent = '✘ Err';
+            alert(`Erreur réseau : ${e.message}`);
+        } finally {
+            btn.disabled = false;
+            setTimeout(() => {
+                btn.textContent = origText;
+                btn.style.color = 'var(--accent-cyan)';
+                btn.style.borderColor = 'rgba(56, 189, 248, 0.4)';
+            }, 3500);
+        }
+    }
+
+    async updateModelRole(id, role) {
+        try {
+            const res = await fetch('/api/model_providers/role', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id, role })
+            });
+            const data = await res.json();
+            if (data.status === 'updated') {
+                window.dispatchEvent(new CustomEvent('earnest:models_updated'));
+            }
+        } catch (e) {
+            alert(`Erreur mise à jour rôle: ${e.message}`);
         }
     }
 
@@ -373,6 +490,7 @@ export class SettingsView extends HTMLElement {
             const data = await res.json();
             if (data.status === 'ok' || data.status === 'updated') {
                 await this.loadModelProviders();
+                window.dispatchEvent(new CustomEvent('earnest:models_updated'));
                 window.dispatchEvent(new CustomEvent('earnest:run_completed'));
             } else {
                 alert(`Erreur: ${data.error}`);
@@ -394,6 +512,7 @@ export class SettingsView extends HTMLElement {
             const data = await res.json();
             if (data.status === 'ok' || data.status === 'deleted') {
                 await this.loadModelProviders();
+                window.dispatchEvent(new CustomEvent('earnest:models_updated'));
                 window.dispatchEvent(new CustomEvent('earnest:run_completed'));
             } else {
                 alert(`Erreur: ${data.error}`);

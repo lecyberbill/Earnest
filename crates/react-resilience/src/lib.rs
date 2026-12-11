@@ -145,8 +145,12 @@ pub fn compact_by_tokens(messages: &mut Vec<CompactionMessage>, max_chars: usize
     if token_compactor::TokenEstimator::estimate_messages(&tc_msgs) <= token_budget {
         return;
     }
+    let pinned_user = messages
+        .iter()
+        .find(|m| m.role == "user" && !m.content.starts_with("[ROLLING WORKING MEMORY"))
+        .cloned();
     if let Ok(res) = token_compactor::Compactor::new(12).compact(tc_msgs, token_budget) {
-        *messages = res
+        let mut compacted: Vec<CompactionMessage> = res
             .messages
             .into_iter()
             .map(|m| {
@@ -163,6 +167,14 @@ pub fn compact_by_tokens(messages: &mut Vec<CompactionMessage>, max_chars: usize
                 }
             })
             .collect();
+        if let Some(ref pu) = pinned_user {
+            let has_pinned = compacted.iter().any(|m| m.role == "user" && m.content == pu.content);
+            if !has_pinned {
+                let insert_at = usize::from(compacted.first().is_some_and(|m| m.role == "system"));
+                compacted.insert(insert_at, pu.clone());
+            }
+        }
+        *messages = compacted;
     }
 }
 
@@ -202,6 +214,23 @@ pub fn looks_like_unfinished_thought(content: &str) -> bool {
         "now let",
         "i will ",
         "i'll ",
+        "i still need",
+        "still need",
+        "i need ",
+        "we need ",
+        "need to read",
+        "need to check",
+        "i should read",
+        "i should check",
+        "haven't read",
+        "have not read",
+        "next i need",
+        "j'ai besoin ",
+        "il me manque",
+        "il faut encore",
+        "il faut lire",
+        "il reste à lire",
+        "je dois encore",
         "next, i ",
         "je corrige",
         "j'ajoute",

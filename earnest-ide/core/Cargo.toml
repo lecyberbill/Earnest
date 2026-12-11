@@ -38,8 +38,21 @@ shell-guard = { path = "../../crates/shell-guard" }
 dotenv_shield = { path = "../../crates/dotenv-shield" }
 earnest-browser = { path = "../../crates/earnest-browser" }
 earnest-office = { path = "../../crates/earnest-office" }
+earnest-subagent-bus = { path = "../../crates/earnest-subagent-bus" }
+chromatix-vault = { path = "../../crates/chromatix-vault" }
 expr_eval = { path = "../../crates/expr-eval" }
 glob_ignore = { path = "../../crates/glob-ignore" }
 flate2 = "1.1"
+crossterm = "0.28"
+ratatui = "0.29"
+[[bin]]
+name = "earnest_gov_mcp"
+path = "src/bin/earnest_gov_mcp.rs"
+test = false
 
-
+[[bin]]
+name = "earnest"
+path = "src/bin/earnest_cli.rs"
+test = false
+[profile.test]
+debug = 1

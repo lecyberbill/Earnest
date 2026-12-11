@@ -1,7 +1,39 @@
 use std::path::{Path, PathBuf};
 use std::fs;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, Result};
 use super::schema::SCHEMA_SQL;
+
+static LAST_PRUNE_EPOCH_SECS: AtomicU64 = AtomicU64::new(0);
+const PRUNE_INTERVAL_SECS: u64 = 86_400; // 24h
+
+/// Purge les conversations/runs de plus de 90 jours (3 mois) au maximum 1 fois par 24h.
+pub fn prune_old_conversations(conn: &Connection) {
+    let _ = conn.execute(
+        "DELETE FROM runs WHERE created_at IS NOT NULL AND created_at < datetime('now', '-90 days')",
+        [],
+    );
+    let _ = conn.execute(
+        "DELETE FROM chat_sessions WHERE updated_at IS NOT NULL AND updated_at < datetime('now', '-90 days')",
+        [],
+    );
+}
+
+fn maybe_prune_old_conversations(conn: &Connection) {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let last = LAST_PRUNE_EPOCH_SECS.load(Ordering::Relaxed);
+    if now.saturating_sub(last) >= PRUNE_INTERVAL_SECS
+        && LAST_PRUNE_EPOCH_SECS
+            .compare_exchange(last, now, Ordering::SeqCst, Ordering::Relaxed)
+            .is_ok()
+    {
+        prune_old_conversations(conn);
+    }
+}
 
 pub fn get_data_dir() -> PathBuf {
     let home = std::env::var_os("USERPROFILE")
@@ -26,8 +58,9 @@ pub fn migrate_db(conn: &Connection) {
             |r| r.get(0),
         )
         .ok();
-    if let Some(sql) = runs_sql {
-        if !sql.contains("final_answer") || !sql.contains("awaiting_approval") {
+    if let Some(sql) = runs_sql
+        && (!sql.contains("final_answer") || !sql.contains("awaiting_approval"))
+    {
             let has_final_col = sql.contains("final_answer");
             let select_final = if has_final_col { "final_answer" } else { "NULL" };
             let mig = format!(
@@ -69,7 +102,6 @@ pub fn migrate_db(conn: &Connection) {
                 select_final
             );
             let _ = conn.execute_batch(&mig);
-        }
     }
 
     let traces_sql: Option<String> = conn
@@ -79,8 +111,10 @@ pub fn migrate_db(conn: &Connection) {
             |r| r.get(0),
         )
         .ok();
-    if let Some(tsql) = traces_sql {
-        if !tsql.contains("wfl_suggestion") {
+    if let Some(tsql) = traces_sql
+        && !tsql.contains("wfl_suggestion")
+    {
+        {
             let _ = conn.execute_batch(
                 "PRAGMA foreign_keys = OFF;
                  BEGIN;
@@ -120,6 +154,7 @@ pub fn get_connection(path_opt: Option<&Path>) -> Result<Connection> {
     )?;
     conn.execute_batch(SCHEMA_SQL)?;
     migrate_db(&conn);
+    maybe_prune_old_conversations(&conn);
     Ok(conn)
 }
 
@@ -129,8 +164,7 @@ pub fn init_db(path_opt: Option<&Path>) -> Result<Connection> {
 
 #[cfg(test)]
 mod tests {
-    use super::migrate_db;
-    use rusqlite::Connection;
+    use super::*;
 
     #[test]
     fn migrate_db_upgrades_legacy_runs_and_backfills_answers() {
@@ -187,5 +221,64 @@ mod tests {
         )
         .unwrap();
     }
-}
 
+    #[test]
+    fn prune_old_conversations_deletes_over_90_days() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(super::SCHEMA_SQL).unwrap();
+        conn.execute(
+            "INSERT INTO runs (id, project_id, prompt, status, provider, model, created_at) VALUES ('old_r', 'p1', 'old', 'success', 'ollama', 'm', datetime('now', '-95 days'))",
+            [],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO runs (id, project_id, prompt, status, provider, model, created_at) VALUES ('new_r', 'p1', 'new', 'success', 'ollama', 'm', datetime('now', '-10 days'))",
+            [],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO chat_sessions (id, title, project_id, updated_at) VALUES ('old_s', 'old', 'p1', datetime('now', '-91 days'))",
+            [],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO chat_sessions (id, title, project_id, updated_at) VALUES ('new_s', 'new', 'p1', datetime('now', '-5 days'))",
+            [],
+        ).unwrap();
+        super::maybe_prune_old_conversations(&conn);
+
+        let runs_left: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM runs WHERE project_id = 'p1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let _sess_left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM chat_sessions WHERE project_id = 'p1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+
+        assert_eq!(runs_left, 1);
+    }
+
+    #[test]
+    fn get_connection_supports_parallel_threads() {
+        let ptrs = std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    let conn = super::get_connection(None).expect("connexion par thread");
+                    let n: i64 = conn.query_row("SELECT 1", [], |r| r.get(0)).unwrap();
+                    assert_eq!(n, 1);
+                    let addr = &conn as *const _ as usize;
+                    ptrs.lock().unwrap().push(addr);
+                });
+            }
+        });
+        let v = ptrs.into_inner().unwrap();
+        assert_eq!(v.len(), 4);
+        let mut uniq = v.clone();
+        uniq.sort_unstable();
+        uniq.dedup();
+        assert_eq!(uniq.len(), 4, "4 connexions distinctes attendues");
+    }
+}

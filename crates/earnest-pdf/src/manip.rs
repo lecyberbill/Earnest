@@ -507,6 +507,62 @@ impl Graft {
         }
         out
     }
+
+    fn drain(&mut self, docs: &[Doc]) -> Result<(), String> {
+        while let Some((doc_idx, num)) = self.queue.pop() {
+            let obj = docs[doc_idx]
+                .objs
+                .get(&num)
+                .ok_or_else(|| format!("pdf: objet {num} 0 R absent du document {doc_idx}"))?;
+            let id = self.map[&(doc_idx, num)];
+            let rewritten = self.rewrite(doc_idx, &obj.dict);
+            let final_dict = if let Some(s) = &obj.stream {
+                ensure_stream_length(&rewritten, s.len())
+            } else {
+                rewritten
+            };
+            self.out.insert(
+                id,
+                Obj {
+                    dict: final_dict,
+                    stream: obj.stream.clone(),
+                },
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Retire l'entree `/Length ...` d'un dictionnaire stream et reinjecte `/Length {len}` en direct.
+fn ensure_stream_length(dict: &[u8], len: usize) -> Vec<u8> {
+    let mut cleaned = dict.to_vec();
+    if let Some(pos) = find_sub(&cleaned, b"/Length", 0) {
+        let mut end = skip_ws(&cleaned, pos + 7);
+        if let Some((_, _, after_ref)) = match_ref(&cleaned, end) {
+            end = after_ref;
+        } else if let Some((_, after_num)) = parse_uint(&cleaned, end) {
+            end = after_num;
+        }
+        let mut next = Vec::with_capacity(cleaned.len());
+        next.extend_from_slice(&cleaned[..pos]);
+        next.extend_from_slice(&cleaned[end..]);
+        cleaned = next;
+    }
+    let trimmed_end = cleaned
+        .iter()
+        .rposition(|b| !matches!(*b, b' ' | b'\t' | b'\r' | b'\n' | b'\x0c' | 0))
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let body = &cleaned[..trimmed_end];
+    if let Some(close_at) = body.windows(2).rposition(|w| w == b">>") {
+        let mut out = Vec::with_capacity(body.len() + 24);
+        out.extend_from_slice(&body[..close_at]);
+        let _ = write!(out, " /Length {len} ");
+        out.extend_from_slice(&body[close_at..]);
+        out
+    } else {
+        format!("<< /Length {len} >>").into_bytes()
+    }
 }
 
 fn serialize(out: &BTreeMap<u32, Obj>) -> Vec<u8> {
@@ -571,6 +627,7 @@ fn build(docs: &[Doc], selection: &[(usize, usize)], output: &Path) -> Result<us
             .ok_or_else(|| format!("pdf: page {} hors bornes", page_idx + 1))?;
         let page_id = graft.next_id;
         graft.next_id += 1;
+        graft.map.insert((*doc_idx, page.num), page_id);
         let src = docs[*doc_idx]
             .objs
             .get(&page.num)
@@ -591,25 +648,14 @@ fn build(docs: &[Doc], selection: &[(usize, usize)], output: &Path) -> Result<us
             dict.extend_from_slice(b" /Resources ");
             dict.extend_from_slice(res);
         }
-        let src_obj = docs[*doc_idx]
-            .objs
-            .get(&contents_ref)
-            .ok_or_else(|| format!("pdf: objet de contenu {contents_ref} introuvable"))?;
-        let content_id = graft.next_id;
-        graft.next_id += 1;
-        graft.out.insert(
-            content_id,
-            Obj {
-                dict: Vec::new(),
-                stream: src_obj.stream.clone(),
-            },
-        );
+        let content_id = graft.slot(*doc_idx, contents_ref);
         dict.extend_from_slice(b" /Contents ");
         dict.extend_from_slice(content_id.to_string().as_bytes());
         dict.extend_from_slice(b" 0 R >>");
         graft.out.insert(page_id, Obj { dict, stream: None });
         kids.push(page_id);
     }
+    graft.drain(docs)?;
     graft.out.insert(
         1,
         Obj {

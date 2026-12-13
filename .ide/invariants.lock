@@ -1,6 +1,6 @@
 {
   "target_file": ".ide/invariants.json",
   "algorithm": "sha256",
-  "hash": "1de3114fc8307111c05937891199b18d44356760626d96c70ddcc6533ec444a1",
-  "sealed_at": "2026-12-11T15:51:03.948036100+00:00"
+  "hash": "5c7c7a87005c0edfaafe01543e6da166b7240bd8d4b7a516eb9e14c21bb2a302",
+  "sealed_at": "2026-12-13T17:16:59.837543900+00:00"
 }

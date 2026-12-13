@@ -8,6 +8,7 @@ static CANCEL_RUN: AtomicBool = AtomicBool::new(false);
 static ESCALATE_ARCHITECT_NOW: AtomicBool = AtomicBool::new(false);
 static THINK_EFFORT: OnceLock<Mutex<String>> = OnceLock::new();
 static LIVE_LOGS: OnceLock<Mutex<(u64, VecDeque<LiveLogEntry>)>> = OnceLock::new();
+static RETRY_AUTHORIZED_PROBES: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
 
 #[derive(Clone, serde::Serialize)]
 pub struct LiveLogEntry {
@@ -105,6 +106,7 @@ pub struct ReActEngine<'a> {
     pub max_steps: usize,
     auto_mutations_count: std::cell::Cell<usize>,
     initial_prompt: std::cell::RefCell<String>,
+    active_shadow_path: std::cell::RefCell<Option<String>>,
     allowed_tools: Option<Vec<String>>,
 }
 
@@ -131,8 +133,18 @@ impl<'a> ReActEngine<'a> {
             max_steps: 80,
             auto_mutations_count: std::cell::Cell::new(0),
             initial_prompt: std::cell::RefCell::new(String::new()),
+            active_shadow_path: std::cell::RefCell::new(None),
             allowed_tools: None,
         }
+    }
+
+    /// Retourne le chemin relatif du shadow worktree isolé pour le run courant (`.ide/shadows/<run_id>`),
+    /// ou retombe sur `policy.shadow_env.path` hors d'un run.
+    fn effective_shadow_path(&self, policy: &crate::governance::policy::PolicyConfig) -> String {
+        self.active_shadow_path
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| policy.shadow_env.path.clone())
     }
 
     pub fn with_workspace(mut self, root: impl AsRef<Path>) -> Self {
@@ -252,7 +264,7 @@ impl<'a> ReActEngine<'a> {
                 }
 
                 let read_existing_file = |file_rel: &str| -> Result<String, String> {
-                    let shadow_candidate = self.workspace_root.join(&policy.shadow_env.path).join(file_rel);
+                    let shadow_candidate = self.workspace_root.join(self.effective_shadow_path(policy)).join(file_rel);
                     let abs_path = if shadow_candidate.is_file() {
                         shadow_candidate
                     } else {
@@ -379,8 +391,9 @@ impl<'a> ReActEngine<'a> {
                 };
 
                 // Exécution dans le shadow worktree (mono-fichier ou multi-fichiers atomique via `files`)
-                let runner = ShadowRunner::new(&self.workspace_root, &policy.shadow_env.path, policy.shadow_env.timeout_ms);
-                let shadow_root = self.workspace_root.join(&policy.shadow_env.path);
+                let shadow_rel = self.effective_shadow_path(policy);
+                let runner = ShadowRunner::new(&self.workspace_root, &shadow_rel, policy.shadow_env.timeout_ms);
+                let shadow_root = self.workspace_root.join(&shadow_rel);
                 let stage_into_shadow = || -> Result<Vec<String>, String> {
                     runner.prepare_shadow_worktree()?;
                     let mut staged = Vec::new();
@@ -491,6 +504,9 @@ impl<'a> ReActEngine<'a> {
                     for p in &target_contract.probes {
                         failure_counts.remove(&p.probe_id);
                     }
+                    let _ = runner.cleanup_shadow_worktree();
+                    let _ = std::fs::remove_file(self.workspace_root.join(".ide").join("active_shadow"));
+                    let _ = std::fs::remove_file(self.workspace_root.join(".ide").join("SESSION_HANDOFF.md"));
                     self.run_ide_hooks("post_write_code");
                     (serde_json::json!({
                         "status": "SUCCESS",
@@ -935,9 +951,42 @@ impl<'a> ReActEngine<'a> {
                 let filter = args["filter"].as_str();
                 let check_only = args["check_only"].as_bool().unwrap_or(false);
                 let clippy = args["clippy"].as_bool().unwrap_or(false);
-                let runner = ShadowRunner::new(&self.workspace_root, &policy.shadow_env.path, policy.shadow_env.timeout_ms);
-                match runner.run_shadow_check(filter, check_only, clippy) {
-                    Ok(res) => (res.to_string(), None),
+                let shadow_rel = self.effective_shadow_path(policy);
+                let runner = ShadowRunner::new(&self.workspace_root, &shadow_rel, policy.shadow_env.timeout_ms);
+                let manifest_path = args["manifest_path"].as_str();
+                match runner.run_shadow_check_with_manifest(filter, check_only, clippy, manifest_path) {
+                    Ok(res) => {
+                        let status = res["status"].as_str().unwrap_or("unknown");
+                        let cmd = res["command"].as_str().unwrap_or("");
+                        let code = res["exit_code"].as_i64().unwrap_or(-1);
+                        let stdout = res["stdout"].as_str().unwrap_or("");
+                        let stderr = res["stderr"].as_str().unwrap_or("");
+                        let staged = runner.list_shadow_staged_files();
+                        let summary_tail: String = format!("{}\n{}", stdout, stderr)
+                            .lines()
+                            .filter(|l| {
+                                l.contains("test result:")
+                                    || l.contains("FAILED")
+                                    || l.contains(" ... ok")
+                                    || l.contains("error[")
+                                    || l.contains("panicked at")
+                            })
+                            .take(18)
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        let handoff = format!(
+                            "# Session Handoff (auto)\n- Dernier shadow_check: `{status}` (exit `{code}`)\n- Commande: `{cmd}`\n- Fichiers stagés ({}): {}\n\n## Extrait brut\n```\n{}\n```\n",
+                            staged.len(),
+                            staged.join(", "),
+                            summary_tail
+                        );
+                        let handoff_path = self.workspace_root.join(".ide").join("SESSION_HANDOFF.md");
+                        if let Some(parent) = handoff_path.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        let _ = std::fs::write(&handoff_path, handoff);
+                        (res.to_string(), None)
+                    }
                     Err(e) => (serde_json::json!({"status": "error", "error": e}).to_string(), None),
                 }
             }
@@ -952,11 +1001,12 @@ impl<'a> ReActEngine<'a> {
                     Ok(r) => r,
                     Err(e) => return (serde_json::json!({"status": "error", "error": e}).to_string(), None),
                 };
-                let runner = ShadowRunner::new(&self.workspace_root, &policy.shadow_env.path, policy.shadow_env.timeout_ms);
+                let shadow_rel = self.effective_shadow_path(policy);
+                let runner = ShadowRunner::new(&self.workspace_root, &shadow_rel, policy.shadow_env.timeout_ms);
                 if let Err(e) = runner.prepare_shadow_worktree() {
                     return (serde_json::json!({"status": "error", "error": e}).to_string(), None);
                 }
-                let shadow_root = self.workspace_root.join(&policy.shadow_env.path);
+                let shadow_root = self.workspace_root.join(&shadow_rel);
                 let src_shadow = shadow_root.join(&from_rel);
                 let src_path = if src_shadow.is_file() { src_shadow } else { self.workspace_root.join(&from_rel) };
                 if !src_path.is_file() {
@@ -1006,12 +1056,16 @@ impl<'a> ReActEngine<'a> {
                     Ok(rel) => rel,
                     Err(e) => return (serde_json::json!({"status": "error", "error": e}).to_string(), None),
                 };
-                let runner = ShadowRunner::new(&self.workspace_root, &policy.shadow_env.path, policy.shadow_env.timeout_ms);
+                let shadow_rel = self.effective_shadow_path(policy);
+                let runner = ShadowRunner::new(&self.workspace_root, &shadow_rel, policy.shadow_env.timeout_ms);
                 let exec_result = runner.execute_contract_patches(target_contract, &[], &target_file);
                 if exec_result.success {
                     for p in &target_contract.probes {
                         failure_counts.remove(&p.probe_id);
                     }
+                    let _ = runner.cleanup_shadow_worktree();
+                    let _ = std::fs::remove_file(self.workspace_root.join(".ide").join("active_shadow"));
+                    let _ = std::fs::remove_file(self.workspace_root.join(".ide").join("SESSION_HANDOFF.md"));
                     self.run_ide_hooks("post_write_code");
                     (serde_json::json!({
                         "status": "SUCCESS",
@@ -1108,7 +1162,30 @@ impl<'a> ReActEngine<'a> {
                 };
                 let target = args["target"].as_str().unwrap_or("");
                 let replacement = args["replacement"].as_str().unwrap_or("");
-                match edit_file(resolved.to_str().unwrap_or(path), target, replacement) {
+                let result = if let Some(arr) = args["edits"].as_array() {
+                    let parsed: Vec<(String, String)> = arr
+                        .iter()
+                        .map(|item| {
+                            let t = item["target"]
+                                .as_str()
+                                .or_else(|| item["old_string"].as_str())
+                                .or_else(|| item["old_str"].as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            let r = item["replacement"]
+                                .as_str()
+                                .or_else(|| item["new_string"].as_str())
+                                .or_else(|| item["new_str"].as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            (t, r)
+                        })
+                        .collect();
+                    crate::tools::fs::edit_file_multi(resolved.to_str().unwrap_or(path), &parsed)
+                } else {
+                    edit_file(resolved.to_str().unwrap_or(path), target, replacement)
+                };
+                match result {
                     Ok(res) => (res.to_string(), None),
                     Err(e) => (serde_json::json!({"status": "error", "error": e}).to_string(), None),
                 }
@@ -1747,6 +1824,23 @@ impl<'a> ReActEngine<'a> {
         ESCALATE_ARCHITECT_NOW.store(true, Ordering::SeqCst);
     }
 
+    pub fn authorize_retry(probe_id: &str) {
+        let lock = RETRY_AUTHORIZED_PROBES.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
+        if let Ok(mut set) = lock.lock() {
+            let key = if probe_id.trim().is_empty() { "*" } else { probe_id.trim() };
+            set.insert(key.to_string());
+        }
+    }
+
+    fn drain_authorized_retries() -> Vec<String> {
+        let lock = RETRY_AUTHORIZED_PROBES.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
+        if let Ok(mut set) = lock.lock() {
+            set.drain().collect()
+        } else {
+            Vec::new()
+        }
+    }
+
     pub fn run_with_callback<F>(&self, prompt: &str, on_trace: F) -> Result<ReActResult, String>
     where
         F: FnMut(&str, usize, &str, Option<&str>, &str, &str),
@@ -1852,6 +1946,22 @@ impl<'a> ReActEngine<'a> {
         crate::llm::client::CANCEL_LLM.store(false, Ordering::SeqCst);
         let start = Instant::now();
         let run_id = format!("run_{}", &uuid::Uuid::new_v4().to_string().replace('-', "")[..12]);
+        let active_shadow_file = self.workspace_root.join(".ide").join("active_shadow");
+        let reused_shadow = std::fs::read_to_string(&active_shadow_file)
+            .ok()
+            .map(|s| s.trim().replace('\\', "/"))
+            .filter(|s| s.starts_with(".ide/shadows/") && !s.contains("..") && self.workspace_root.join(s).is_dir());
+        let shadow_rel = if let Some(existing_rel) = reused_shadow {
+            existing_rel
+        } else {
+            let fresh = format!(".ide/shadows/{}", run_id);
+            if let Some(parent) = active_shadow_file.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(&active_shadow_file, &fresh);
+            fresh
+        };
+        self.active_shadow_path.replace(Some(shadow_rel));
         push_live_log("INFO", &format!("🚀 Run {} démarré (projet={})", run_id, self.project_id));
         self.run_ide_hooks("pre_run");
         self.create_checkpoint(&run_id);
@@ -1904,6 +2014,7 @@ impl<'a> ReActEngine<'a> {
             GovernanceMode::Constrained => "MODE 2 (CONTRAINT PAR INVARIANTS) : Garde ta réflexion (thinking) très courte et factuelle ; passe directement aux appels d'outils. Suis étape par étape la `[FEUILLE DE ROUTE D'ARCHITECTURE VALIDÉE]` ci-dessous sans poser de question. Toute modification de code passe IMPÉRATIVEMENT par 'write_code' et est validée en sandbox isolée (shadow worktree) par les sondes scellées. Modifie UN seul fichier à la fois : utilise 'target'/'replacement' (sans 'patch') pour les éditions ciblées, ou 'stage_only: true' fichier par fichier puis 'shadow_check(check_only: true)' pour vérifier la compilation avant 'shadow_validate_and_merge'. Pendant une correction multi-fichiers, passe TOUJOURS 'stage_only: true' jusqu'à ce que 'shadow_check' soit vert. Les fichiers déjà présents sur le disque ou stagés dans le shadow worktree sont conservés. Dès que la fusion réussit et les sondes passent, fournis ta réponse finale sans appel inutile. Si tu coinces sur une erreur persistante, appelle `ask_architect` pour consulter le modèle Architecte, ou `request_contract_mutation` si un contrat est bloquant.".to_string(),
         };
 
+        let runtime_env_context = format!("\n\n[ENVIRONNEMENT RUNTIME DÉTECTÉ]\n{}\n", detect_runtime_environment());
         let workspace_map_context = match symbol_index::workspace_map(&self.workspace_root, 15, 5) {
             Ok(map) if !map.trim().is_empty() => {
                 let bounded: String = map.chars().take(2_000).collect();
@@ -1938,7 +2049,8 @@ impl<'a> ReActEngine<'a> {
                     ));
                 }
             }
-            let runner = ShadowRunner::new(&self.workspace_root, &policy.shadow_env.path, policy.shadow_env.timeout_ms);
+            let shadow_rel = self.effective_shadow_path(&policy);
+            let runner = ShadowRunner::new(&self.workspace_root, &shadow_rel, policy.shadow_env.timeout_ms);
             let staged = runner.list_shadow_staged_files();
             if !staged.is_empty() {
                 ctx.push_str(&format!(
@@ -1946,6 +2058,16 @@ impl<'a> ReActEngine<'a> {
                     staged.len(),
                     staged.iter().take(25).cloned().collect::<Vec<_>>().join(", ")
                 ));
+            }
+            let handoff_path = self.workspace_root.join(".ide").join("SESSION_HANDOFF.md");
+            if let Ok(h) = std::fs::read_to_string(&handoff_path) {
+                let compact = h.chars().take(1200).collect::<String>();
+                if !compact.trim().is_empty() {
+                    ctx.push_str(&format!(
+                        "\n\n[RELAIS SESSION PRÉCÉDENTE — NE RELIS PAS TOUT LE DÉPÔT]\n{}\n",
+                        compact
+                    ));
+                }
             }
             ctx
         } else {
@@ -2004,7 +2126,7 @@ impl<'a> ReActEngine<'a> {
             6. En cas d'ambiguïté fonctionnelle majeure dans la demande utilisateur (plusieurs interprétations contradictoires possibles), ne boucle pas dans ta réflexion pour deviner : appelle 'ask_user_question' avec une question courte et directe.{}{}{}{}\n",
             mode_desc,
             memory_context,
-            workspace_map_context,
+            format!("{}{}", runtime_env_context, workspace_map_context),
             shadow_context,
             earnest_md_context
         );
@@ -2087,6 +2209,13 @@ impl<'a> ReActEngine<'a> {
         let mut last_terminal_summary = String::new();
 
         'react_loop: for _ in 0..self.max_steps {
+            for probe in Self::drain_authorized_retries() {
+                if probe == "*" {
+                    failure_counts.clear();
+                } else {
+                    failure_counts.remove(&probe);
+                }
+            }
             if CANCEL_RUN.load(Ordering::SeqCst) {
                 final_answer = "⏹️ Run annulé par l'utilisateur.".to_string();
                 self.record_trace(&run_id, step_order, "answer", None, &final_answer);
@@ -4743,6 +4872,44 @@ pub fn set_mode1_delegation_state(conn: &rusqlite::Connection, state: &Mode1Dele
             rusqlite::params![json_str],
         );
     }
+}
+
+pub fn detect_runtime_environment() -> &'static str {
+    static CACHED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    CACHED.get_or_init(|| {
+        let os = std::env::consts::OS;
+        let arch = std::env::consts::ARCH;
+        #[cfg(target_os = "windows")]
+        {
+            let ps_ver = crate::hidden_command("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-Command", "$PSVersionTable.PSVersion.ToString()"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .unwrap_or_else(|| "inconnue".to_string());
+            let major = ps_ver.split('.').next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(5);
+            if major < 7 {
+                format!(
+                    "OS: {} ({}) • Shell terminal_exec: Windows PowerShell {} (pas de `&&`/`||` ni `cd /d`; utilise `;` et `$LASTEXITCODE` ainsi que des cmdlets PowerShell).",
+                    os, arch, ps_ver
+                )
+            } else {
+                format!("OS: {} ({}) • Shell terminal_exec: PowerShell {}", os, arch, ps_ver)
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let sh_ver = crate::hidden_command("sh")
+                .args(["-c", "echo ${SHELL:-/bin/sh}"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .unwrap_or_else(|| "sh".to_string());
+            format!("OS: {} ({}) • Shell terminal_exec: {}", os, arch, sh_ver)
+        }
+    })
 }
 
 pub fn read_dual_head_pair_json(conn: &rusqlite::Connection, workspace_root: &Path) -> Option<Value> {

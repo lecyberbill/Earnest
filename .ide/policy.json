@@ -1,6 +1,6 @@
 {
   "version": "1.0.0",
-  "mode": "normal",
+  "mode": "constrained",
   "invariants_file": ".ide/invariants.json",
   "lock_file": ".ide/invariants.lock",
   "audit_log": ".ide/audit.log",

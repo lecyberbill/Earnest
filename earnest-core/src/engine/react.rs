@@ -169,6 +169,7 @@ impl<'a> ReActEngine<'a> {
                     | "read_pdf"
                     | "read_docx"
                     | "read_xlsx"
+                    | "read_pptx"
                     | "read_image"
                     | "list_dir"
                     | "list_files"
@@ -196,10 +197,13 @@ impl<'a> ReActEngine<'a> {
                     | "create_docx"
                     | "create_xlsx"
                     | "create_pptx"
+                    | "zip_create"
+                    | "zip_extract"
                     | "create_pdf"
                     | "create_svg"
                     | "transcribe_media"
                     | "send_email"
+                    | "schedule_task"
             )
         {
             return serde_json::json!({
@@ -413,10 +417,27 @@ impl<'a> ReActEngine<'a> {
             }
             "edit_file" => {
                 let path = args["path"].as_str().or_else(|| args["file_path"].as_str()).unwrap_or("");
-                let target = args["target"].as_str().unwrap_or("");
-                let replacement = args["replacement"].as_str().unwrap_or("");
                 save_file_snapshot(path);
-                match crate::tools::fs::edit_file_tool(path, target, replacement) {
+                let result = if let Some(arr) = args["edits"].as_array() {
+                    let mut pairs = Vec::with_capacity(arr.len());
+                    let mut parse_err = None;
+                    for (idx, item) in arr.iter().enumerate() {
+                        let (Some(t), Some(r)) = (item["target"].as_str(), item["replacement"].as_str()) else {
+                            parse_err = Some(format!("edit[{}]: champs 'target' et 'replacement' (string) requis.", idx));
+                            break;
+                        };
+                        pairs.push((t.to_string(), r.to_string()));
+                    }
+                    match parse_err {
+                        Some(msg) => Err(msg),
+                        None => crate::tools::fs::edit_file_multi_tool(path, &pairs),
+                    }
+                } else {
+                    let target = args["target"].as_str().unwrap_or("");
+                    let replacement = args["replacement"].as_str().unwrap_or("");
+                    crate::tools::fs::edit_file_tool(path, target, replacement)
+                };
+                match result {
                     Ok(mut res) => {
                         if let Some(check) = post_edit_check(path) {
                             res["auto_check"] = check;
@@ -424,6 +445,115 @@ impl<'a> ReActEngine<'a> {
                         res.to_string()
                     }
                     Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                }
+            }
+            "write_file" => {
+                let path = args["path"].as_str().or_else(|| args["file_path"].as_str()).unwrap_or("");
+                let content = args["content"].as_str().unwrap_or("");
+                let append = args["append"].as_bool().unwrap_or(false);
+                if !append {
+                    save_file_snapshot(path);
+                }
+                match crate::tools::fs::write_file_tool(path, content, append) {
+                    Ok(mut res) => {
+                        if let Some(check) = post_edit_check(path) {
+                            res["auto_check"] = check;
+                        }
+                        res.to_string()
+                    }
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                }
+            }
+            "schedule_task" => {
+                let action = args["action"].as_str().unwrap_or("list").trim().to_ascii_lowercase();
+                match action.as_str() {
+                    "list" => {
+                        match self.conn.prepare(
+                            "SELECT id, name, prompt, cron_expr, project_id, is_active, last_run_at FROM scheduled_tasks ORDER BY rowid DESC"
+                        ) {
+                            Ok(mut stmt) => {
+                                let rows = stmt.query_map([], |row| {
+                                    Ok(serde_json::json!({
+                                        "id": row.get::<_, String>(0)?,
+                                        "name": row.get::<_, String>(1)?,
+                                        "prompt": row.get::<_, String>(2)?,
+                                        "cron_expr": row.get::<_, String>(3)?,
+                                        "project_id": row.get::<_, String>(4)?,
+                                        "is_active": row.get::<_, i32>(5)? != 0,
+                                        "last_run_at": row.get::<_, Option<String>>(6)?
+                                    }))
+                                });
+                                match rows {
+                                    Ok(iter) => {
+                                        let tasks: Vec<Value> = iter.flatten().collect();
+                                        serde_json::json!({"status": "ok", "count": tasks.len(), "tasks": tasks}).to_string()
+                                    }
+                                    Err(e) => serde_json::json!({"status": "error", "error": format!("Lecture scheduled_tasks: {}", e)}).to_string(),
+                                }
+                            }
+                            Err(e) => serde_json::json!({"status": "error", "error": format!("Préparation scheduled_tasks: {}", e)}).to_string(),
+                        }
+                    }
+                    "create" => {
+                        let name = args["name"].as_str().unwrap_or("").trim();
+                        let prompt = args["prompt"].as_str().unwrap_or("").trim();
+                        let cron_expr = args["cron_expr"].as_str().unwrap_or("").trim();
+                        let proj_id = args["project_id"].as_str().unwrap_or("default_workspace").trim();
+                        if name.is_empty() || prompt.is_empty() || cron_expr.is_empty() {
+                            serde_json::json!({"status": "error", "error": "Champs 'name', 'prompt' et 'cron_expr' obligatoires pour action='create'."}).to_string()
+                        } else {
+                            match cron_pulse::CronSchedule::parse(cron_expr) {
+                                Ok(sched) => {
+                                    let task_id = format!("task_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+                                    match self.conn.execute(
+                                        "INSERT INTO scheduled_tasks (id, name, prompt, cron_expr, project_id) VALUES (?1, ?2, ?3, ?4, ?5)",
+                                        rusqlite::params![task_id, name, prompt, cron_expr, proj_id],
+                                    ) {
+                                        Ok(_) => serde_json::json!({
+                                            "status": "ok",
+                                            "task_id": task_id,
+                                            "name": name,
+                                            "cron_expr": cron_expr,
+                                            "cron_desc": sched.describe_fr()
+                                        }).to_string(),
+                                        Err(e) => serde_json::json!({"status": "error", "error": format!("Insertion scheduled_tasks: {}", e)}).to_string(),
+                                    }
+                                }
+                                Err(e) => serde_json::json!({"status": "error", "error": format!("Expression cron invalide ('{}') : {}", cron_expr, e)}).to_string(),
+                            }
+                        }
+                    }
+                    "toggle" => {
+                        let id = args["task_id"].as_str().or_else(|| args["id"].as_str()).unwrap_or("").trim();
+                        let Some(is_active) = args["is_active"].as_bool() else {
+                            return serde_json::json!({"status": "error", "error": "Champ booléen 'is_active' obligatoire pour action='toggle'."}).to_string();
+                        };
+                        if id.is_empty() {
+                            serde_json::json!({"status": "error", "error": "Champ 'task_id' obligatoire pour action='toggle'."}).to_string()
+                        } else {
+                            match self.conn.execute(
+                                "UPDATE scheduled_tasks SET is_active = ?1 WHERE id = ?2",
+                                rusqlite::params![i32::from(is_active), id],
+                            ) {
+                                Ok(0) => serde_json::json!({"status": "error", "error": format!("Tâche introuvable : '{}'", id)}).to_string(),
+                                Ok(_) => serde_json::json!({"status": "ok", "task_id": id, "is_active": is_active}).to_string(),
+                                Err(e) => serde_json::json!({"status": "error", "error": format!("Mise à jour scheduled_tasks: {}", e)}).to_string(),
+                            }
+                        }
+                    }
+                    "delete" => {
+                        let id = args["task_id"].as_str().or_else(|| args["id"].as_str()).unwrap_or("").trim();
+                        if id.is_empty() {
+                            serde_json::json!({"status": "error", "error": "Champ 'task_id' obligatoire pour action='delete'."}).to_string()
+                        } else {
+                            match self.conn.execute("DELETE FROM scheduled_tasks WHERE id = ?1", rusqlite::params![id]) {
+                                Ok(0) => serde_json::json!({"status": "error", "error": format!("Tâche introuvable : '{}'", id)}).to_string(),
+                                Ok(_) => serde_json::json!({"status": "ok", "deleted": id}).to_string(),
+                                Err(e) => serde_json::json!({"status": "error", "error": format!("Suppression scheduled_tasks: {}", e)}).to_string(),
+                            }
+                        }
+                    }
+                    other => serde_json::json!({"status": "error", "error": format!("Action schedule_task inconnue '{}' (attendu: list, create, toggle, delete).", other)}).to_string(),
                 }
             }
             "read_symbol" => dispatch_read_symbol(args),
@@ -477,6 +607,49 @@ impl<'a> ReActEngine<'a> {
                 let max_rows = args["max_rows_per_sheet"].as_u64().unwrap_or(100) as usize;
                 match crate::tools::docs_read::read_xlsx_tool(path, max_rows) {
                     Ok(v) => v.to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                }
+            }
+            "read_pptx" => {
+                let path = args["path"].as_str().unwrap_or("");
+                let max_chars = args["max_chars"].as_u64().unwrap_or(12000) as usize;
+                match crate::tools::docs_read::read_pptx_tool(path, max_chars) {
+                    Ok(v) => v.to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                }
+            }
+            "zip_create" => {
+                let sources: Vec<String> = args["source_paths"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let output = args["output_zip"].as_str().unwrap_or("archive.zip");
+                match crate::tools::archive::zip_create(&sources, output) {
+                    Ok((bytes, entries)) => serde_json::json!({
+                        "status": "ok",
+                        "path": output,
+                        "bytes": bytes,
+                        "entries": entries
+                    })
+                    .to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                }
+            }
+            "zip_extract" => {
+                let zip_path = args["zip_path"].as_str().unwrap_or("");
+                let dest_dir = args["dest_dir"].as_str().unwrap_or("");
+                match crate::tools::archive::zip_extract(zip_path, dest_dir) {
+                    Ok((files, bytes)) => serde_json::json!({
+                        "status": "ok",
+                        "dest_dir": dest_dir,
+                        "files": files,
+                        "bytes": bytes
+                    })
+                    .to_string(),
                     Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
                 }
             }
@@ -1091,11 +1264,11 @@ Quand ta mission est entièrement accomplie et vérifiée sur disque, fournis di
                     if let Ok(mut c) = cache_mutex.lock() {
                         c.insert(fn_name, &args_key, tool_output.clone(), path_hint);
                     }
-                } else if matches!(fn_name.as_str(), "store_memory" | "create_artifact" | "create_pdf" | "create_svg" | "create_docx" | "create_xlsx" | "create_pptx" | "edit_file" | "git_rollback" | "restore_snapshot" | "verify_tests" | "sandbox_exec" | "terminal_exec" | "execute_terminal") {
+                } else if matches!(fn_name.as_str(), "store_memory" | "create_artifact" | "create_pdf" | "create_svg" | "create_docx" | "create_xlsx" | "create_pptx" | "zip_create" | "zip_extract" | "edit_file" | "write_file" | "schedule_task" | "git_rollback" | "restore_snapshot" | "verify_tests" | "sandbox_exec" | "terminal_exec" | "execute_terminal") {
                     loop_detector.reset_progress();
                     if !is_tool_error {
                         if let Some(p) = fn_args["path"].as_str().or_else(|| fn_args["file_path"].as_str()) {
-                            if matches!(fn_name.as_str(), "edit_file" | "create_artifact" | "create_pdf" | "create_svg" | "create_docx" | "create_xlsx" | "create_pptx") {
+                            if matches!(fn_name.as_str(), "edit_file" | "write_file" | "create_artifact" | "create_pdf" | "create_svg" | "create_docx" | "create_xlsx" | "create_pptx") {
                                 receipt.record_file(p);
                             }
                         }

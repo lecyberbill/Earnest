@@ -17,8 +17,14 @@ build/
 # Governance & Shadow Worktrees
 .ide/shadow_worktree/
 **/.ide/shadow_worktree/
+.ide/shadows/
+**/.ide/shadows/
 .ide/shadow_target/
 **/.ide/shadow_target/
+.ide/active_shadow
+**/.ide/active_shadow
+.ide/SESSION_HANDOFF.md
+**/.ide/SESSION_HANDOFF.md
 *.wal
 **/.ide/*.wal
 *.lock.tmp

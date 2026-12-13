@@ -100,15 +100,27 @@ pub fn get_ide_tools_schemas() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "edit_file",
-                "description": "Modifie chirurgicalement un fichier en remplaçant exactement un bloc de code par un nouveau bloc (target -> replacement).",
+                "description": "Modifie chirurgicalement un fichier : soit un remplacement unique (target -> replacement), soit plusieurs remplacements atomiques via 'edits': [{ target, replacement }].",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "path": { "type": "string", "description": "Chemin du fichier à modifier" },
                         "target": { "type": "string", "description": "Le texte exact existant à remplacer (incluant espaces et indentations)" },
-                        "replacement": { "type": "string", "description": "Le nouveau texte de remplacement" }
+                        "replacement": { "type": "string", "description": "Le nouveau texte de remplacement" },
+                        "edits": {
+                            "type": "array",
+                            "description": "Liste d'éditions atomiques (tout ou rien) à appliquer en un seul appel : [{ target, replacement }]",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "target": { "type": "string" },
+                                    "replacement": { "type": "string" }
+                                },
+                                "required": ["target", "replacement"]
+                            }
+                        }
                     },
-                    "required": ["path", "target", "replacement"]
+                    "required": ["path"]
                 }
             }
         }),
@@ -945,7 +957,8 @@ pub fn get_governance_tools_schemas() -> Vec<Value> {
                     "properties": {
                         "filter": { "type": "string", "description": "Nom de test ou fichier optionnel à filtrer" },
                         "check_only": { "type": "boolean", "description": "Si true (Rust), exécute uniquement `cargo check --all-targets` sans lancer les tests (défaut: false)" },
-                        "clippy": { "type": "boolean", "description": "Si true (Rust), exécute `cargo clippy --all-targets -- -D warnings` dans shadow_worktree sans pénalité (défaut: false)" }
+                        "clippy": { "type": "boolean", "description": "Si true (Rust), exécute `cargo clippy --all-targets -- -D warnings` dans shadow_worktree sans pénalité (défaut: false)" },
+                        "manifest_path": { "type": "string", "description": "Chemin relatif optionnel du Cargo.toml à cibler (ex: 'crates/earnest-pdf/Cargo.toml'). Sinon auto-détecté depuis les fichiers stagés." }
                     }
                 }
             }

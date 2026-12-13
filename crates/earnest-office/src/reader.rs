@@ -292,6 +292,83 @@ pub fn read_xlsx(path: &Path) -> Result<Vec<(String, Vec<Vec<String>>)>, String>
     Ok(out)
 }
 
+/// Trouve l'ouverture d'une balise `<a:t>` ou `<a:t ...>` et renvoie
+/// `(index_dans_r, index_apres_le_'>')`. Ignore volontairement `<a:tbl>`.
+fn next_a_t_open(r: &str) -> Option<(usize, usize)> {
+    let plain = r.find("<a:t>").map(|p| (p, p + 5));
+    let attrs = r.find("<a:t ").map(|p| {
+        let gt = r[p..].find('>').map(|g| p + g + 1).unwrap_or(r.len());
+        (p, gt)
+    });
+    match (plain, attrs) {
+        (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
+fn extract_slide_text(xml: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    let mut rest = xml;
+    while let Some(p_start) = rest.find("<a:p") {
+        let after = &rest[p_start..];
+        let Some(p_end) = after.find("</a:p>") else { break };
+        let block = &after[..p_end];
+        let mut line = String::new();
+        let mut r = block;
+        while let Some((_, content_start)) = next_a_t_open(r) {
+            let body = &r[content_start..];
+            let Some(t_end) = body.find("</a:t>") else { break };
+            line.push_str(&decode_xml_entities(&body[..t_end]));
+            r = &body[t_end + 6..];
+        }
+        if !line.trim().is_empty() {
+            lines.push(line);
+        }
+        rest = &after[p_end + 6..];
+    }
+    lines.join("\n")
+}
+
+/// Extrait le texte de chaque diapositive d'un fichier `.pptx`,
+/// triees par numero croissant (slide2 avant slide10).
+pub fn read_pptx(path: &Path) -> Result<Vec<(u32, String)>, String> {
+    let file = File::open(path).map_err(|e| format!("Ouverture '{}': {}", path.display(), e))?;
+    let mut archive =
+        ZipArchive::new(file).map_err(|e| format!("Archive PPTX invalide: {}", e))?;
+
+    let mut slides: Vec<(u32, String)> = Vec::new();
+    let count = archive.len();
+    for i in 0..count {
+        let candidate = {
+            let entry = archive
+                .by_index(i)
+                .map_err(|e| format!("Entree ZIP {}: {}", i, e))?;
+            entry.name().to_string()
+        };
+        let Some(rest) = candidate.strip_prefix("ppt/slides/slide") else {
+            continue;
+        };
+        let Some(num_str) = rest.strip_suffix(".xml") else {
+            continue;
+        };
+        let Ok(num) = num_str.parse::<u32>() else {
+            continue;
+        };
+        let xml = read_zip_entry(&mut archive, &candidate)?;
+        slides.push((num, extract_slide_text(&xml)));
+    }
+
+    if slides.is_empty() {
+        return Err(
+            "Aucune diapositive 'ppt/slides/slideN.xml' trouvee dans l'archive".to_string(),
+        );
+    }
+    slides.sort_by_key(|(n, _)| *n);
+    Ok(slides)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -347,6 +424,32 @@ mod tests {
         assert_eq!(sheets[0].1[0], vec!["Item", "Qty"]);
         assert_eq!(sheets[0].1[1], vec!["GPU", "2"]);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn roundtrip_pptx_slides_in_numeric_order() {
+        use crate::{PptxSlide, PptxSpec, create_pptx};
+        let dir = std::env::temp_dir().join(format!("earnest_pptx_rd_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("deck.pptx");
+        let mut slides = Vec::new();
+        for i in 1..=11u32 {
+            slides.push(PptxSlide {
+                title: format!("Slide {}", i),
+                subtitle: None,
+                bullets: vec![format!("Point {}", i)],
+                table: None,
+                notes: None,
+            });
+        }
+        create_pptx(&path, &PptxSpec { title: "Deck".to_string(), theme: "dark".to_string(), slides }).unwrap();
+        let got = read_pptx(&path).unwrap();
+        assert_eq!(got.len(), 11);
+        let nums: Vec<u32> = got.iter().map(|(n, _)| *n).collect();
+        assert_eq!(nums, (1..=11u32).collect::<Vec<u32>>());
+        assert!(got[0].1.contains("Slide 1"));
+        assert!(got[10].1.contains("Slide 11"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -537,6 +537,7 @@ dependencies = [
  "uuid",
  "web-reader",
  "wf-core",
+ "zip",
 ]
 
 [[package]]

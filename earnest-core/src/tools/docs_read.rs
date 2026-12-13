@@ -325,6 +325,26 @@ pub fn read_xlsx_tool(path_str: &str, max_rows_per_sheet: usize) -> Result<Value
     }))
 }
 
+pub fn read_pptx_tool(path_str: &str, max_chars: usize) -> Result<Value, String> {
+    let p = guard_doc_path(path_str)?;
+    let slides = earnest_office::read_pptx(p)?;
+    let mut joined = String::new();
+    for (num, text) in &slides {
+        if !joined.is_empty() {
+            joined.push_str("\n\n");
+        }
+        joined.push_str(&format!("## Slide {}\n{}", num, text.trim()));
+    }
+    let (content, truncated) = truncate_chars(&joined, max_chars);
+    Ok(json!({
+        "status": "ok",
+        "path": path_str,
+        "slide_count": slides.len(),
+        "truncated": truncated,
+        "content": content
+    }))
+}
+
 fn base64_encode(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity((input.len() + 2) / 3 * 4);
@@ -423,6 +443,48 @@ mod tests {
         assert!(content.contains("Rapport Aurora"));
         assert!(content.contains("Throughput 67 tokens per second."));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_pptx_tool_returns_slide_text() {
+        let dir = std::env::temp_dir().join(format!("earnest_pptx_tool_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("deck.pptx");
+        earnest_office::create_pptx(
+            &p,
+            &earnest_office::PptxSpec {
+                title: "Deck".to_string(),
+                theme: "dark".to_string(),
+                slides: vec![
+                    earnest_office::PptxSlide {
+                        title: "Introduction".to_string(),
+                        subtitle: None,
+                        bullets: vec!["Alpha".to_string()],
+                        table: None,
+                        notes: None,
+                    },
+                    earnest_office::PptxSlide {
+                        title: "Conclusion".to_string(),
+                        subtitle: None,
+                        bullets: vec![],
+                        table: None,
+                        notes: None,
+                    },
+                ],
+            },
+        )
+        .unwrap();
+
+        let v = read_pptx_tool(p.to_str().unwrap(), 12000).unwrap();
+        assert_eq!(v["status"], "ok");
+        assert_eq!(v["slide_count"], 2);
+        let content = v["content"].as_str().unwrap();
+        assert!(content.contains("## Slide 1"));
+        assert!(content.contains("Introduction"));
+        assert!(content.contains("## Slide 2"));
+        assert!(content.contains("Conclusion"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

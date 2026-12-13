@@ -28,7 +28,8 @@ pub fn list_mcp_tools() -> Value {
                     "properties": {
                         "prompt": { "type": "string", "description": "Consigne ou tâche à exécuter par l'agent autonome" },
                         "project": { "type": "string", "description": "Identifiant du projet (défaut: default_workspace)" },
-                        "max_steps": { "type": "integer", "description": "Nombre maximal d'itérations ReAct (défaut: 8)" }
+                        "max_steps": { "type": "integer", "description": "Nombre maximal d'itérations ReAct (défaut: 8)" },
+                        "provider_id": { "type": "string", "description": "Identifiant explicite du provider/modèle (ex: provider_qwen4_35b_a3b)" }
                     },
                     "required": ["prompt"]
                 }
@@ -155,6 +156,9 @@ fn execute_mcp_tool(conn: &Connection, tool_name: &str, args: &Value) -> Value {
             let mut engine = ReActEngine::new(conn, &router, project);
             if let Some(ms) = args["max_steps"].as_u64() {
                 engine.max_steps = (ms as usize).clamp(1, 32);
+            }
+            if let Some(pid) = args["provider_id"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                engine.preferred_provider_id = Some(pid.to_string());
             }
             match engine.run(prompt) {
                 Ok(res) => {

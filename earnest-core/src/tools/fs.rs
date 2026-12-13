@@ -70,6 +70,87 @@ pub fn edit_file_tool(path_str: &str, target: &str, replacement: &str) -> Result
     }))
 }
 
+pub fn edit_file_multi_tool(path_str: &str, edits: &[(String, String)]) -> Result<Value, String> {
+    if edits.is_empty() {
+        return Err(format!("edit_file '{}': le tableau 'edits' est vide.", path_str));
+    }
+    let p = guard_path(path_str)?;
+    let source = fs::read_to_string(p).map_err(|e| format!("edit_file '{}': {}", path_str, e))?;
+    let lines_before = source.lines().count();
+
+    let mut missing = Vec::new();
+    for (idx, (target, _)) in edits.iter().enumerate() {
+        if target.is_empty() {
+            missing.push(format!("edit[{}]: target vide", idx));
+        } else if !source.contains(target.as_str()) {
+            missing.push(format!("edit[{}]: bloc cible introuvable", idx));
+        }
+    }
+    if !missing.is_empty() {
+        return Err(format!(
+            "edit_file '{}': aucune modification appliquée ({}).",
+            path_str,
+            missing.join("; ")
+        ));
+    }
+
+    let mut patched = source;
+    for (idx, (target, replacement)) in edits.iter().enumerate() {
+        if !patched.contains(target.as_str()) {
+            return Err(format!(
+                "edit_file '{}': chevauchement détecté à edit[{}], aucune modification appliquée.",
+                path_str, idx
+            ));
+        }
+        patched = patched.replacen(target.as_str(), replacement.as_str(), 1);
+    }
+
+    let lines_after = patched.lines().count();
+    fs::write(p, &patched).map_err(|e| format!("edit_file write '{}': {}", path_str, e))?;
+    Ok(json!({
+        "status": "ok",
+        "path": path_str,
+        "edits_applied": edits.len(),
+        "lines_before": lines_before,
+        "lines_after": lines_after
+    }))
+}
+
+pub fn write_file_tool(path_str: &str, content: &str, append: bool) -> Result<Value, String> {
+    if path_str.trim().is_empty() {
+        return Err("write_file: chemin vide.".to_string());
+    }
+    let p = guard_path(path_str)?;
+    if let Some(parent) = p.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("write_file mkdir '{}': {}", parent.display(), e))?;
+        }
+    }
+    let final_bytes = if append {
+        use std::io::Write;
+        let mut f = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p)
+            .map_err(|e| format!("write_file open '{}': {}", path_str, e))?;
+        f.write_all(content.as_bytes())
+            .map_err(|e| format!("write_file append '{}': {}", path_str, e))?;
+        f.metadata()
+            .map_err(|e| format!("write_file stat '{}': {}", path_str, e))?
+            .len()
+    } else {
+        fs::write(p, content).map_err(|e| format!("write_file '{}': {}", path_str, e))?;
+        content.len() as u64
+    };
+    Ok(json!({
+        "status": "ok",
+        "path": path_str,
+        "append": append,
+        "bytes": final_bytes
+    }))
+}
+
 pub fn list_dir_tool(path_str: &str, max_entries: usize) -> Result<Value, String> {
     let p = guard_path(path_str)?;
     let rd = fs::read_dir(p).map_err(|e| format!("list_dir '{}': {}", path_str, e))?;
@@ -328,6 +409,44 @@ mod tests {
         assert!(!moved.exists());
 
         assert!(delete_file_tool(&dir.to_string_lossy()).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_file_and_edit_file_multi_are_atomic() {
+        let dir = std::env::temp_dir().join(format!("earnest_fs_multi_{}", uuid::Uuid::new_v4()));
+        let file = dir.join("nested").join("sample.txt");
+        let file_s = file.to_string_lossy().to_string();
+
+        let w = write_file_tool(&file_s, "alpha\nbeta\ngamma\n", false).unwrap();
+        assert_eq!(w["status"], "ok");
+        assert_eq!(w["append"], false);
+
+        let a = write_file_tool(&file_s, "delta\n", true).unwrap();
+        assert_eq!(a["append"], true);
+
+        let fail = edit_file_multi_tool(
+            &file_s,
+            &[
+                ("alpha".to_string(), "ALPHA".to_string()),
+                ("MISSING".to_string(), "NOPE".to_string()),
+            ],
+        );
+        assert!(fail.is_err());
+        assert!(fs::read_to_string(&file).unwrap().starts_with("alpha\n"));
+
+        let ok = edit_file_multi_tool(
+            &file_s,
+            &[
+                ("alpha".to_string(), "ALPHA".to_string()),
+                ("gamma".to_string(), "GAMMA".to_string()),
+            ],
+        )
+        .unwrap();
+        assert_eq!(ok["edits_applied"], 2);
+        let content = fs::read_to_string(&file).unwrap();
+        assert_eq!(content, "ALPHA\nbeta\nGAMMA\ndelta\n");
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

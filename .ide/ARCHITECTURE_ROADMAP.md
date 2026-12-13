@@ -1,602 +1,241 @@
-## Architecture — Moteur de layout auto-adaptatif pour `earnest-svg` (LayersSpec)
+## Architecture — `pdf_merge` / `pdf_split` natifs (zéro dépendance, zéro unsafe)
 
-**Objectif** : rendre `render_layers` 100 % auto-adaptatif. L'API publique (`LayersSpec`, `LayerBand`, `LayerItem`, `create_svg`) reste **strictement inchangée** et purement sémantique. Tout le calcul géométrique est encapsulé dans un nouveau module interne `src/layout.rs` (std uniquement, zéro dépendance).
+**État réel du dépôt (vérifié par lecture, pas d'hypothèse)**
+- `crates/earnest-pdf/src/manip.rs` : **N'EXISTE PAS**. Les 4 contrats `cargo_test` C1–C4 échouent donc en l'état.
+- `crates/earnest-pdf/src/lib.rs` : l.1 `#![forbid(unsafe_code)]` ; l.29-31 `mod fonts; mod layout; mod writer;` ; l.94 `pub fn create_pdf` ; l.99 `create_pdf_with_options`.
+- `crates/earnest-pdf/Cargo.toml` : `[dependencies]` **vide** (l.9), `edition = "2021"`, `[lib] name = "earnest_pdf"`. → rien à ajouter (C5 satisfait par construction).
+- `crates/earnest-pdf/src/writer.rs` : `render()` écrit `%PDF-1.4`, ids fixes `1=Catalog, 2=Pages, 3/4/5=Fonts, 6+=pages`, `stream` non compressé, xref à offsets exacts.
+- `crates/earnest-pdf/src/layout.rs` l.524 : marqueur footer `format!("Page {} / {}", index + 1, total)` → les tableaux de test peuvent s'appuyer dessus.
+- `earnest-core/Cargo.toml` l.35 : `earnest-pdf = { path = "../crates/earnest-pdf" }` **déjà déclaré** ; `edition = "2024"`.
+- `earnest-core/src/tools/mod.rs` l.1-10 : 10 `pub mod` ; l.1079-1093 : schéma `zip_extract` = dernier du bloc → point d'insertion.
+- `earnest-core/src/engine/react.rs` : garde paranoid l.159-207 (`"zip_extract"` l.201) ; arm `"zip_extract"` l.642-655 (suivi de `"read_image"` l.656) ; liste mutative l.1267 ; lookup `record_file` l.1270 (`fn_args["path"]` puis `["file_path"]`, inner matches l.1271) ; harnais de test `create_pdf_and_create_svg_dispatch_and_paranoid_block` l.2011 avec les 10 champs exacts du struct `ReActEngine` ; `resolve_output_dir` l.98.
+- Gardes réutilisables : `tools/fs.rs` l.7 `guard_path(&str) -> Result<&Path, String>` (sans test d'existence), `tools/docs_read.rs` l.10 `guard_doc_path` (avec existence), `tools/archive.rs` l.11 `guard_path(raw, must_exist)`. Toutes privées → `manip.rs` n'en dépend pas, `react.rs` réutilise `fs::guard_path` via un helper local (aucune visibilité à élargir).
+- Aucun `pdf_merge`, `pdf_split`, `pdf_ops` nulle part (grep = 0).
 
-**État réel vérifié** : `crates/earnest-svg/src/` = `charts.rs`, `diagram.rs`, `infographic.rs` (580 lignes), `lib.rs` (200 lignes), `xml.rs`. `layout.rs` n'existe pas. `infographic.rs` contient déjà `wrap_text` (L47-75) et `est_width` (L77-79) à remplacer.
-
-**Calibrage `MIN_CARD_W` (point utilisateur)** : le plus long nom de crate du workspace est `earnest-subagent-bus` (20 chars). En gras à 17 px avec `RATIO_BOLD=0.60` : `20 × 17 × 0.60 + 2 = 206 px`. Avec `CARD_PAD=18` (×2 = 36 px) la largeur utile serait 210−36 = 174 px < 206 px → **faux positif C5**. **Correction : `MIN_CARD_W = 260.0`** (utile = 224 px > 206 px, marge 18 px). Vérifié : `earnest-subagent-bus` tient sur une ligne sans wrap.
-
-**Contrats scellés** : C1 (métrique texte), C2 (flex-wrap + calibrage), C3 (anti-collision titre/badge), C4 (hauteur bottom-up + viewBox), C5 (sonde géométrique 6/5/4/4/11), C6 (zéro dep + clippy -D warnings).
+**Pièges neutralisés dans la roadmap**
+1. Le filtre `cargo test --lib` est une **sous-chaîne du nom complet** du test (`manip::tests::xxx` est un nom valide et matche). Interdit : filtre tronqué type `manip::tests` seul (→ 0 test).
+2. `stream … endstream` peut contenir `N G R` et `endobj` en binaire → le parseur sépare **physiquement** `dict` et `stream` ; la réécriture de refs ne touche QUE `dict`.
+3. `/Length` indirect (`/Length 12 0 R`) casse après renumérotation → **retiré puis réinjecté en direct** (`/Length <n>`) sur tout objet porteur de flux.
+4. Une page sans `/Resources` ou `/MediaBox` → héritage remonté depuis les `/Pages` ancêtres (descente récursive avec contexte).
+5. `receipt.record_file` (l.1270) ne lit que `path`/`file_path` ; `pdf_merge` produit `output` → **étendre le lookup** à `fn_args["output"]`, sinon la preuve de fichier produit n'est jamais enregistrée.
+6. `earnest_core` est en `edition = "2024"` : `gen` est un mot réservé → jamais de variable nommée `gen`.
+7. Clippy `-D warnings` : pas de `&PathBuf` (utiliser `&Path`), pas de `return` final inutile, pas de `len() == 0` (utiliser `is_empty()`).
 
 ---
 
-## Étape 1 — Créer `crates/earnest-svg/src/layout.rs`
+## Étape 1 — `crates/earnest-pdf/src/manip.rs` : socle de scan + `parse_doc`
 
-Nouveau fichier, **std uniquement**, aucune dépendance. Contenu exact :
+Créer le fichier. En-tête doc `//!` uniquement (PAS de `#![...]` : l'attribut crate-level est déjà dans `lib.rs`).
 
+Imports exacts : `use std::collections::{BTreeMap, HashMap};` `use std::path::Path;` `use std::fmt::Write as _;`
+
+Types privés :
 ```rust
-//! Métrique de texte interne et découpage multi-lignes (std uniquement).
-//! Aucune de ces fonctions n'est exposée hors du crate.
-
-/// Ratio conservatif largeur/caractère pour police sans-serif.
-const RATIO_REGULAR: f32 = 0.54;
-const RATIO_BOLD: f32 = 0.60;
-/// Marge de sécurité additive (px) pour absorber les glyphes larges (W, M, @).
-const SAFETY_MARGIN: f32 = 2.0;
-
-/// Estime la largeur en pixels d'un texte rendu en sans-serif.
-/// Conservateur : surestime légèrement pour éviter tout débordement.
-pub(crate) fn estimate_text_width(text: &str, font_size: f32, bold: bool) -> f32 {
-    if text.is_empty() {
-        return 0.0;
-    }
-    let ratio = if bold { RATIO_BOLD } else { RATIO_REGULAR };
-    let n = text.chars().count() as f32;
-    n * font_size * ratio + SAFETY_MARGIN
-}
-
-/// Découpe `text` au mot près pour que chaque ligne respecte `max_width`.
-/// - Un mot seul plus large que `max_width` reste seul sur sa ligne (jamais coupé).
-/// - Retourne au moins un élément (chaîne vide si `text` est vide).
-/// - La concaténation des lignes avec un espace restitue le texte normalisé.
-pub(crate) fn wrap_text(text: &str, max_width: f32, font_size: f32, bold: bool) -> Vec<String> {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return vec![String::new()];
-    }
-    let limit = max_width.max(font_size);
-    let mut lines: Vec<String> = Vec::new();
-    let mut current = String::new();
-    for word in trimmed.split_whitespace() {
-        let candidate = if current.is_empty() {
-            word.to_string()
-        } else {
-            format!("{current} {word}")
-        };
-        if estimate_text_width(&candidate, font_size, bold) <= limit || current.is_empty() {
-            current = candidate;
-        } else {
-            lines.push(std::mem::take(&mut current));
-            current = word.to_string();
-        }
-    }
-    if !current.is_empty() {
-        lines.push(current);
-    }
-    if lines.is_empty() {
-        lines.push(String::new());
-    }
-    lines
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn estimate_and_wrap_respect_max_width() {
-        assert_eq!(estimate_text_width("", 14.0, false), 0.0);
-        let a = estimate_text_width("abc", 14.0, false);
-        let b = estimate_text_width("abcdef", 14.0, false);
-        assert!(b > a && a > 0.0);
-        assert!(estimate_text_width("abc", 14.0, true) > estimate_text_width("abc", 14.0, false));
-
-        let text = "Gestionnaire de tâches asynchrones avec réveil réactif mpsc";
-        let max_w = 180.0;
-        let lines = wrap_text(text, max_w, 13.5, false);
-        assert!(!lines.is_empty());
-        for line in &lines {
-            let words: Vec<&str> = line.split_whitespace().collect();
-            if words.len() > 1 {
-                assert!(
-                    estimate_text_width(line, 13.5, false) <= max_w + 0.01,
-                    "ligne trop large: {line:?}"
-                );
-            }
-        }
-        assert_eq!(lines.join(" "), text);
-        assert_eq!(wrap_text("", 100.0, 12.0, false), vec![String::new()]);
-        let long = "Supercalifragilisticexpialidocious";
-        assert_eq!(wrap_text(long, 20.0, 12.0, false), vec![long.to_string()]);
-    }
-
-    #[test]
-    fn longest_crate_name_fits_min_card_width() {
-        // Calibrage MIN_CARD_W : le plus long nom de crate du workspace
-        // (earnest-subagent-bus, 20 chars) doit tenir en gras 17px dans la
-        // largeur utile d'une carte minimale (260 - 2*18 = 224 px).
-        let w = estimate_text_width("earnest-subagent-bus", 17.0, true);
-        assert!(w <= 224.0, "earnest-subagent-bus = {w} px > 224 px utile");
-    }
-}
+struct Obj { dict: Vec<u8>, stream: Option<Vec<u8>> }
+struct Doc { objs: BTreeMap<u32, Obj>, root: u32 }
 ```
+(`dict` ne contient jamais le mot-clé `stream` ; `stream` ne contient jamais les octets du dictionnaire.)
 
-## Étape 2 — Déclarer le module dans `crates/earnest-svg/src/lib.rs`
+Helpers privés, signatures exactes à respecter :
+- `fn find_sub(hay: &[u8], needle: &[u8], from: usize) -> Option<usize>`
+- `fn skip_ws(d: &[u8], mut i: usize) -> usize` — saute `\0 \t \n \x0c \r ` 
+- `fn parse_uint(d: &[u8], i: usize) -> Option<(u64, usize)>`
+- `fn match_ref(d: &[u8], i: usize) -> Option<(u32, u16, usize)>` — matche `N ws G ws R` et renvoie l'index **après** `R`
+- `fn match_obj_header(d: &[u8], i: usize) -> Option<(u32, u16, usize)>` — matche `N ws G ws obj` et renvoie l'index après `obj`
+- `fn is_delim(b: u8) -> bool` — `b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'`
+- `fn scan_int_objects(d: &[u8]) -> HashMap<u32, u32>` — pré-passe : tout objet dont le corps trimé est **exclusivement** un entier suivi de `endobj` → `num -> valeur` (résout `/Length` indirect)
 
-Modifier **uniquement** le bloc `mod` (lignes 4-7). Remplacer :
+`fn parse_doc(path: &Path) -> Result<Doc, String>` — étapes exactes :
+1. `let bytes = std::fs::read(path).map_err(|e| format!("pdf: lecture impossible de {} : {e}", path.display()))?;`
+2. Si `!bytes.starts_with(b"%PDF")` → `Err(format!("pdf: {} n'est pas un fichier PDF (en-tête %PDF absent)", path.display()))`.
+3. `let ints = scan_int_objects(&bytes);`
+4. Boucle `i = 0` : `match_obj_header` → pour chaque objet trouvé, `parse_body(&bytes, after, &ints, num)` → insère dans `objs`. Avance `i` à la fin du corps. Si aucun header à `i`, `i += 1`.
+5. `parse_body` : chercher `endobj` (absent → `Err("pdf: objet {num} non terminé (endobj manquant)")`) ; chercher `stream` ; si `stream < endobj` → `dict = bytes[after..stream]`, consommer `\r\n` ou `\n`, `n = /Length` direct ou via `ints`, si introuvable → `Err("pdf: /Length irrésolu pour l'objet {num}")`, `stream_bytes = bytes[start..start+n]`. Sinon `dict = bytes[after..endobj]`, `stream = None`.
+6. **Rejets explicites** (contrat C4) : si un `dict` contient `/Type /ObjStm` → `Err("pdf: flux d'objets compressés (/Type /ObjStm) non supporté")` ; `/Type /XRef` → `Err("pdf: flux xref compressé (/Type /XRef) non supporté")`.
+7. Trailer : `find_sub(&bytes, b"trailer", 0)` → chercher `/Root` dans les 4096 octets suivants, `match_ref` → `root`. Si `/Encrypt` présent dans la zone trailer **ou** dans n'importe quel `dict` → `Err("pdf: document chiffré (/Encrypt) non supporté")`.
+8. Si pas de trailer : dernier recours = objet dont `dict` contient `/Type /Catalog`. Si aucun → `Err("pdf: catalogue /Root introuvable")`.
+
+## Étape 2 — `manip.rs` : extraction des valeurs, arbre de pages, héritage
+
+- `fn dict_value_raw(dict: &[u8], key: &[u8]) -> Option<Vec<u8>>` — trouve `/<key>`, saute les espaces, puis renvoie le **token brut complet** : soit `N G R` (via `match_ref`), soit un `<< … >>` équilibré, soit un `[ … ]` équilibré, soit un littéral `(...)` échappé, soit un nombre/nom. Jamais de valeur partielle.
+- `fn dict_name(dict: &[u8], key: &[u8]) -> Option<Vec<u8>>` — pour lire `/Type` (`Pages`, `Page`, `Catalog`).
+- `struct PageRef { num: u32, resources: Option<Vec<u8>>, mediabox: Option<Vec<u8>> }`
+- `fn collect_pages(doc: &Doc, node: u32, res: Option<Vec<u8>>, mb: Option<Vec<u8>>, out: &mut Vec<PageRef>) -> Result<(), String>` :
+  * `dict = doc.objs.get(&node)` sinon `Err("pdf: référence {node} non résolvable")`.
+  * `res = dict_value_raw(dict, b"Resources").or(res)` ; `mb = dict_value_raw(dict, b"MediaBox").or(mb)` (l'**enfant écrase** l'hérité).
+  * Si `/Type` == `Pages` → lire `/Kids` (tableau), extraire chaque `N G R` via `match_ref` en avançant, récursion dans l'ordre du tableau. Tableau absent → `Err`.
+  * Si `/Type` == `Page` → `out.push(PageRef { num: node, resources: res, mediabox: mb })`.
+  * Autre → `Err("pdf: nœud {node} ni /Page ni /Pages")`.
+- `fn document_pages(doc: &Doc) -> Result<Vec<PageRef>, String>` : `dict_value_raw` du `/Pages` du catalogue → `collect_pages` depuis la racine avec `None, None`. 0 page → `Err("pdf: aucune page trouvée")`.
+
+## Étape 3 — `manip.rs` : greffe + renumérotation déterministe + sérialisation
 
 ```rust
-mod charts;
-mod diagram;
-mod infographic;
-pub mod xml;
+struct Graft { next_id: u32, map: HashMap<(usize, u32), u32>, queue: Vec<(usize, u32)>, out: BTreeMap<u32, Obj> }
 ```
+- `fn slot(&mut self, doc: usize, num: u32) -> u32` — si `(doc,num)` déjà mappé, renvoie l'id ; sinon alloue `next_id`, `next_id += 1`, empile. **Déterministe** : ordre d'appel = ordre de parcours des pages puis des dictionnaires.
+- `fn rewrite(&mut self, doc: usize, raw: &[u8]) -> Vec<u8>` — parcourt `raw`, à chaque position tente `match_ref` ; si succès → écrit `format!("{} 0 R", self.slot(doc, n))` et saute ; sinon copie l'octet. N'est appelé **que sur des `dict`**, jamais sur `stream`.
+- `fn drain(&mut self) -> Result<(), String>` — tant que `queue` non vide : pop `(doc, num)`, récupérer `Obj` ; `new_dict = rewrite(doc, &obj.dict)` ; si `stream` présent : **supprimer** la sous-chaîne `/Length …` du dict puis réinjecter ` /Length {n}` (n = longueur réelle du stream) ; insérer `out[slot] = Obj { dict: new_dict, stream: obj.stream.clone() }`.
+- `fn serialize(&self, pages_id: u32, kids: &[u32]) -> Result<Vec<u8>, String>` — écrit : `%PDF-1.4\n`, `%\xE2\xE3\xCF\xD3\n`, puis pour chaque id **croissant** : `{id} 0 obj\n{dict}\n` + si stream `stream\n{octets}\nendstream\n` + `endobj\n`. Collecte les offsets. Puis `xref\n0 {n+1}\n0000000000 65535 f \n` + une ligne `{:010} 00000 n \n` par offset. Puis `trailer\n<< /Size {n+1} /Root 1 0 R >>\nstartxref\n{xref_off}\n%%EOF\n`.
+- `fn write_pdf(bytes: &[u8], output: &Path) -> Result<(), String>` — `create_dir_all(parent)` si non vide, puis `fs::write`, `Err` formaté `"pdf: écriture impossible de {} : {e}"`.
+- `fn build(docs: &[Doc], selection: &[(usize, usize)], output: &Path) -> Result<usize, String>` — cœur commun :
+  * ids réservés : `1 = Catalog`, `2 = Pages`, `next_id = 3`.
+  * Pour chaque `(doc_idx, page_idx)` : `page_id = graft.next_id; graft.next_id += 1;` puis construire le dict page :
+    ```text
+    << /Type /Page /Parent 2 0 R
+       {mediabox_rewritten} {resources_rewritten} {contents_rewritten} >>
+    ```
+    où `mediabox`/`resources` proviennent du `PageRef` (héritage déjà appliqué par l'étape 2) via `graft.rewrite(doc_idx, raw)`, et `contents` = `dict_value_raw(page_dict, b"Contents")` réécrit. Absent → `Err("pdf: page {num} sans /Contents")`.
+  * `graft.out.insert(1, Obj { dict: b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(), stream: None })`.
+  * `graft.out.insert(2, Obj { dict: format!("<< /Type /Pages /Kids [{}] /Count {} >>", kids_str, kids.len()), stream: None })`.
+  * `graft.drain()?` puis `serialize` puis `write_pdf`.
+  * **Ordre** : tous les `rewrite` des pages sont faits **avant** `drain()` (les ids des pages sont ainsi stables et croissants dans l'ordre demandé).
 
-par :
+## Étape 4 — `manip.rs` : `pub fn merge_pdfs`
 
 ```rust
-mod charts;
-mod diagram;
-mod infographic;
-mod layout;
-pub mod xml;
+pub fn merge_pdfs(inputs: &[&Path], output: &Path) -> Result<usize, String>
 ```
+1. `if inputs.is_empty() { return Err("pdf_merge: aucun fichier d'entrée fourni".to_string()); }`
+2. `let docs: Vec<Doc> = inputs.iter().map(|p| parse_doc(p)).collect::<Result<_, _>>()?;`
+3. `let pages_per_doc: Vec<Vec<PageRef>> = docs.iter().map(document_pages).collect::<Result<_, _>>()?;`
+4. `let selection: Vec<(usize, usize)> = ` produit cartésien en préservant l'ordre des `inputs` puis des pages.
+5. `if selection.is_empty() { return Err("pdf_merge: aucune page à fusionner".to_string()); }`
+6. `build(&docs, &selection, output)?;` puis `Ok(selection.len())`.
 
-**Ne rien changer d'autre** dans `lib.rs`.
+## Étape 5 — `manip.rs` : `pub fn split_pdf` + `parse_page_spec`
 
-## Étape 3 — Refondre `render_layers` dans `crates/earnest-svg/src/infographic.rs`
+- `fn parse_page_spec(spec: &str, total: usize) -> Result<Vec<usize>, String>` :
+  * `spec.trim()` vide → `Err("pdf_split: page_spec vide")`.
+  * Découper sur `','` ; chaque part trimée ; vide → `Err("pdf_split: segment vide dans page_spec")`.
+  * `a-b` → `parse::<usize>()`, rejeter `0`, rejeter `b < a` → `Err("pdf_split: plage invalide '{part}'")` ; pousser `a..=b`.
+  * `n` → pousser `n`, rejeter `0`.
+  * Résultat vide → `Err`.
+  * **Étape séparée** : si un `p > total` → `Err(format!("pdf_split: page {p} hors bornes (document de {total} page(s))"))`.
+- `pub fn split_pdf(input: &Path, page_spec: &str, output: &Path) -> Result<usize, String>` : `parse_doc` → `document_pages` → `parse_page_spec(spec, pages.len())` → `selection: Vec<(usize,usize)> = pages_1based.map(|p| (0usize, p - 1))` → `build(&[doc], &selection, output)?` → `Ok(selection.len())`.
 
-### 3.a — Imports et constantes (lignes 5-10)
+## Étape 6 — `manip.rs` : tests C1 + C2 (`mod tests`)
 
-Remplacer :
+Helper de fixture (dans `mod tests`, `use super::*;`) :
 ```rust
-use std::fmt::Write;
-use crate::xml::{escape_xml, palette, SvgTheme};
-use crate::{KpiGridSpec, LayersSpec, TimelineSpec};
-
-const W: f64 = 1200.0;
-const MARGIN_X: f64 = 64.0;
+fn synth_pdf(pages: usize, marker: &str, inherit: bool) -> Vec<u8>
 ```
-par :
-```rust
-use std::fmt::Write;
-use crate::layout::{estimate_text_width, wrap_text};
-use crate::xml::{escape_xml, palette, SvgTheme};
-use crate::{KpiGridSpec, LayersSpec, TimelineSpec};
+PDF minimal valide produit **en dur** : ids `1=Catalog`, `2=Pages`, puis pour i in 1..=pages : `page_id = 1 + 2*i`, `content_id = 2 + 2*i`. Si `inherit` : le dict `/Pages` porte `/MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >>` et chaque `/Page` n'a NI `/MediaBox` NI `/Resources`. Sinon chaque `/Page` les porte. Content stream non compressé : `BT /F1 12 Tf 72 700 Td ({marker} text {i}) Tj ET`. Terminer par une table `xref` correcte + `trailer << /Size N /Root 1 0 R >>` + `startxref` + `%%EOF`.
 
-const W: f64 = 1200.0;
-const MARGIN_X: f64 = 64.0;
-/// Largeur minimale d'une carte de couche (px) — pilote le flex-wrap.
-/// Calibrée sur `earnest-subagent-bus` (20 chars, gras 17px ≈ 206 px)
-/// + padding 2×18 px = 242 px, arrondi à 260 px pour marge de sécurité.
-const MIN_CARD_W: f64 = 260.0;
-/// Gouttière horizontale entre cartes (px).
-const CARD_GAP: f64 = 14.0;
-/// Padding interne d'une carte (px).
-const CARD_PAD: f64 = 18.0;
-/// Gouttière verticale entre rangées d'une même bande (px).
-const ROW_GAP: f64 = 12.0;
+- **C1** `#[test] fn merge_two_multipage_pdfs_keeps_all_pages_and_markers()` :
+  * `a = synth_pdf(2, "DOCA", false)`, écrire temp `a.pdf` ; `b` = `earnest_pdf::create_pdf` avec un `PdfSpec { title: "DOCBRAVO", sections remplis }`, relire son `/Count` sur disque (`pb`, ≥1).
+  * `merge_pdfs(&[a_path, b_path], out)` → `Ok(total)` avec `total == 2 + pb`.
+  * Lire `out` : compter les occurrences de `b"/Type /Page "` → `== total` ; `contains("/Count {total}")`.
+  * `pos("DOCA text 1") < pos("DOCBRAVO") < pos("DOCA text 2")` **faux** — assertion correcte : `pos("DOCA text 1") < pos("DOCA text 2")` et `pos("DOCA text 2") < pos("DOCBRAVO")` (ordre document A complet avant B).
+  * Vérifier la table `xref` : pour chaque entrée `n`, l'offset pointe exactement sur `format!("{n} 0 obj")`.
+- **C2** `#[test] fn merge_preserves_inherited_resources_and_mediabox()` :
+  * `merged` de `synth_pdf(2, "INH", true)` seul → chaque dict `/Page` fusionné contient `"/MediaBox"` et `"/Resources"` dans le **même objet** que `/Type /Page` (parcourir les objets sérialisés, pas un `contains` global).
+  * Vérifier que l'octet-stream `BT /F1 12 Tf ... INH text 1 ... ET` est présent **à l'identique** (aucune réécriture dans le flux).
+  * `synth_pdf` altéré pour pointer `/Contents 99 0 R` (99 inexistant) → `merge_pdfs` renvoie `Err` non vide.
+
+## Étape 7 — `manip.rs` : tests C3 + C4
+
+- **C3** `#[test] fn split_pdf_respects_requested_order()` : `synth_pdf(2, "ORD", false)` → `split_pdf(&p, "2,1", &out)` → `Ok(2)` ; fichier contient `"/Count 2"` ; `pos("ORD text 2") < pos("ORD text 1")`.
+- **C4** `#[test] fn rejects_encrypted_objstm_out_of_bounds_and_empty_spec()` :
+  * `/Encrypt` : `synth_pdf(1,...)` + injecter ` /Encrypt << /Filter /Standard >>` dans le trailer avant `trailer` → `merge_pdfs` → `Err` contenant `Encrypt`.
+  * `/Type /ObjStm` : injecter un objet `<< /Type /ObjStm /N 1 /First 0 /Length 0 >>` → `Err` contenant `ObjStm`.
+  * hors bornes : `split_pdf(&p, "5", &out)` sur 2 pages → `Err` contenant `hors bornes`.
+  * spec vide : `split_pdf(&p, "   ", &out)` → `Err` ; `merge_pdfs(&[], &out)` → `Err`.
+
+## Étape 8 — `crates/earnest-pdf/src/lib.rs` : déclaration + réexport (débloque C1–C5)
+
+- Après la ligne 31 `mod writer;` insérer `mod manip;` (module **privé**).
+- Juste après, ajouter exactement :
+```rust
+pub use manip::{merge_pdfs, split_pdf};
 ```
+- **Ne pas toucher** la ligne 1 `#![forbid(unsafe_code)]` ni le `[dependencies]` de `Cargo.toml`.
+- À partir de cette étape la sonde C1 s'exécute réellement : `cargo test --manifest-path crates/earnest-pdf/Cargo.toml --lib manip::tests::merge_two_multipage_pdfs_keeps_all_pages_and_markers` (PowerShell : terminer par `; $LASTEXITCODE`).
 
-### 3.b — Supprimer les anciennes fonctions `wrap_text` (L47-75) et `est_width` (L77-79)
+## Étape 9 — `earnest-core/src/tools/mod.rs` : schémas JSON (C6)
 
-Les supprimer intégralement. Adapter les appels restants dans `draw_card` :
-- `est_width(n, 13.0, true)` → `estimate_text_width(n, 13.0, true) as f64`
-- `est_width(tg, 11.5, true)` → `estimate_text_width(tg, 11.5, true) as f64`
-- `est_width(label, 11.5, true)` dans `draw_pill` → `estimate_text_width(label, 11.5, true) as f64`
-- `wrap_text(title, avail_title.max(80.0), 17.0, true)` → `wrap_text(title, avail_title.max(80.0) as f32, 17.0, true)`
-- `wrap_text(body, body_w, 13.5, false)` → `wrap_text(body, body_w as f32, 13.5, false)`
+Insérer **après** le bloc `zip_extract` (fermeture l.1093) deux `serde_json::json!({...})` :
+- `"name": "pdf_merge"`, description « Fusionne plusieurs PDF en un seul, 100 % natif (aucune dépendance externe, aucun binaire) ; refuse les PDF chiffrés (/Encrypt) et à objets compressés (/ObjStm, /XRef). », `properties`: `inputs` (`{"type":"array","items":{"type":"string"},"description":"Chemins des PDF à fusionner, dans l'ordre"}`), `output` (`{"type":"string","description":"Chemin du PDF de sortie"}`), `required: ["inputs","output"]`.
+- `"name": "pdf_split"`, description « Extrait une sélection de pages d'un PDF (page_spec 1-based, ex « 1-2,4 »), 100 % natif ; refuse les PDF chiffrés ou à objets compressés. », `properties`: `path`, `pages` (`{"type":"string","description":"Sélection 1-based, ex: 1-3,5"}`), `output`, `required: ["path","pages","output"]`.
 
-### 3.c — Nouvelle fonction `measure_card` (avant `draw_card`)
+## Étape 10 — `earnest-core/src/engine/react.rs` : câblage (C7)
 
+1. **Garde paranoid** (après l.201 `| "zip_extract"`) : ajouter `| "pdf_merge"` et `| "pdf_split"`.
+2. **Arms de dispatch** après la fermeture de `"zip_extract"` (l.655, avant `"read_image"`) :
 ```rust
-/// Mesures intrinsèques d'une carte de couche, calculées sans aucune
-/// coordonnée fournie par l'appelant.
-struct CardMetrics {
-    title_lines: Vec<String>,
-    badge_on_own_line: bool,
-    body_lines: Vec<String>,
-    height: f64,
-}
-
-fn measure_card(item: &LayerItem, card_w: f64) -> CardMetrics {
-    let inner_w = card_w - 2.0 * CARD_PAD;
-    let title = item.title.trim();
-    let badge = item.badge.as_deref().map(str::trim).filter(|s| !s.is_empty());
-
-    // (3) Anti-collision titre/badge : bascule le badge sous le titre si
-    // title_w + badge_w + gap > inner_w.
-    let title_w = estimate_text_width(title, 17.0, true) as f64;
-    let badge_w = badge.map(|b| estimate_text_width(b, 11.5, true) as f64 + 16.0).unwrap_or(0.0);
-    let badge_on_own_line = badge.is_some() && title_w + badge_w + 12.0 > inner_w;
-
-    // (1) Découpage multi-lignes au mot près.
-    let title_avail = if badge_on_own_line { inner_w } else { (inner_w - badge_w - 12.0).max(80.0) };
-    let title_lines = wrap_text(title, title_avail as f32, 17.0, true);
-    let body_lines = item
-        .description
-        .as_deref()
-        .map(|d| wrap_text(d, inner_w as f32, 13.5, false))
-        .unwrap_or_default();
-
-    // (4) Hauteur bottom-up.
-    let mut h = CARD_PAD;
-    h += title_lines.len() as f64 * 21.0;
-    if badge_on_own_line {
-        h += 6.0 + 22.0;
-    }
-    if !body_lines.is_empty() {
-        h += 6.0 + body_lines.len() as f64 * 18.0;
-    }
-    h += CARD_PAD;
-
-    CardMetrics { title_lines, badge_on_own_line, body_lines, height: h }
-}
-```
-
-### 3.d — Nouvelle fonction `draw_card_measured` (avant `draw_card`)
-
-```rust
-fn draw_card_measured(
-    buf: &mut String,
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
-    item: &LayerItem,
-    accent: &AccentPair,
-    pal: &crate::xml::Palette,
-    m: &CardMetrics,
-) {
-    let _ = writeln!(
-        buf,
-        r#"  <rect x="{x:.1}" y="{y:.1}" width="{w:.1}" height="{h:.1}" rx="7" fill="{}" stroke="{}" stroke-width="1"/>"#,
-        pal.card, pal.border
-    );
-    let _ = writeln!(
-        buf,
-        r#"  <rect x="{x:.1}" y="{y:.1}" width="4" height="{h:.1}" rx="2" fill="{}"/>"#,
-        accent.fg
-    );
-
-    let mut cy = y + CARD_PAD + 15.0;
-    let badge = item.badge.as_deref().map(str::trim).filter(|s| !s.is_empty());
-
-    // Titre (multi-lignes).
-    for line in &m.title_lines {
-        let _ = writeln!(
-            buf,
-            r#"  <text x="{:.1}" y="{cy:.1}" font-size="17" font-weight="700" fill="{}">{}</text>"#,
-            x + CARD_PAD, pal.text, escape_xml(line)
-        );
-        cy += 21.0;
-    }
-
-    // Badge : soit à droite du titre (1re ligne), soit sur sa propre ligne.
-    if let Some(b) = badge {
-        let bw = estimate_text_width(b, 11.5, true) as f64 + 16.0;
-        let (bx, by) = if m.badge_on_own_line {
-            (x + CARD_PAD, cy + 2.0)
-        } else {
-            (x + w - CARD_PAD - bw, y + CARD_PAD + 2.0)
-        };
-        let _ = writeln!(
-            buf,
-            r#"  <rect x="{bx:.1}" y="{by:.1}" width="{bw:.1}" height="22" rx="11" fill="{}"/>"#,
-            accent.bg
-        );
-        let _ = writeln!(
-            buf,
-            r#"  <text x="{:.1}" y="{:.1}" font-size="11.5" font-weight="700" fill="{}">{}</text>"#,
-            bx + 8.0, by + 15.0, accent.fg, escape_xml(b)
-        );
-        if m.badge_on_own_line {
-            cy += 6.0 + 22.0;
-        }
-    }
-
-    // Description wrappée.
-    if !m.body_lines.is_empty() {
-        cy += 6.0;
-        for line in &m.body_lines {
-            let _ = writeln!(
-                buf,
-                r#"  <text x="{:.1}" y="{cy:.1}" font-size="13.5" fill="{}">{}</text>"#,
-                x + CARD_PAD, pal.muted, escape_xml(line)
-            );
-            cy += 18.0;
-        }
-    }
-}
-```
-
-### 3.e — Nouvelle fonction `render_layers` (remplace l'actuelle)
-
-```rust
-pub(crate) fn render_layers(spec: &LayersSpec, theme: SvgTheme) -> String {
-    let pal = palette(theme);
-    let mut buf = String::new();
-
-    // (2) Flex-wrap : capacité par rangée déduite de W et MIN_CARD_W.
-    let usable_w = W - 2.0 * MARGIN_X;
-    let per_row = (((usable_w + CARD_GAP) / (MIN_CARD_W + CARD_GAP)).floor() as usize).max(1);
-    let card_w = (usable_w - (per_row as f64 - 1.0) * CARD_GAP) / per_row as f64;
-
-    // Pré-mesure de toutes les cartes pour calculer les hauteurs.
-    struct RowLayout {
-        items: Vec<(usize, CardMetrics)>,
-        height: f64,
-    }
-    struct BandLayout {
-        band_idx: usize,
-        rows: Vec<RowLayout>,
-        height: f64,
-    }
-
-    let mut bands_layout: Vec<BandLayout> = Vec::new();
-    for (bi, band) in spec.bands.iter().enumerate() {
-        let mut rows: Vec<RowLayout> = Vec::new();
-        for chunk in band.items.chunks(per_row) {
-            let mut items = Vec::new();
-            let mut row_h: f64 = 0.0;
-            for (ii, item) in chunk.iter().enumerate() {
-                let m = measure_card(item, card_w);
-                row_h = row_h.max(m.height);
-                items.push((ii, m));
-            }
-            rows.push(RowLayout { items, height: row_h });
-        }
-        let mut band_h = 44.0; // en-tête de bande
-        for r in &rows {
-            band_h += r.height + ROW_GAP;
-        }
-        band_h += 8.0;
-        bands_layout.push(BandLayout { band_idx: bi, rows, height: band_h });
-    }
-
-    // (4) Hauteur totale bottom-up.
-    let header_h = 120.0;
-    let footer_h = 40.0;
-    let bands_total: f64 = bands_layout.iter().map(|b| b.height).sum::<f64>()
-        + (bands_layout.len().saturating_sub(1) as f64) * 18.0;
-    let total_h = header_h + bands_total + footer_h;
-
-    // En-tête éditorial (réutilise l'existant).
-    let _ = write_editorial_header(&mut buf, total_h, spec.title.as_deref(), spec.subtitle.as_deref(), spec.kicker.as_deref(), theme);
-
-    // Rendu des bandes.
-    let mut y = header_h;
-    for bl in &bands_layout {
-        let band = &spec.bands[bl.band_idx];
-        let accent = resolve_accent(band.accent.as_deref(), theme, bl.band_idx);
-        let _ = writeln!(
-            buf,
-            r#"  <rect x="{MARGIN_X:.1}" y="{y:.1}" width="{usable_w:.1}" height="{:.1}" rx="10" fill="{}" stroke="{}" stroke-width="1"/>"#,
-            bl.height, pal.card, pal.border
-        );
-        // En-tête de bande : nom + badge.
-        let _ = writeln!(
-            buf,
-            r#"  <text x="{:.1}" y="{:.1}" font-size="14" font-weight="700" fill="{}">{}</text>"#,
-            MARGIN_X + 18.0, y + 26.0, accent.fg, escape_xml(&band.name)
-        );
-        if let Some(b) = band.badge.as_deref().filter(|s| !s.trim().is_empty()) {
-            let bw = estimate_text_width(b, 11.5, true) as f64 + 16.0;
-            let bx = MARGIN_X + usable_w - 18.0 - bw;
-            let _ = writeln!(
-                buf,
-                r#"  <rect x="{bx:.1}" y="{:.1}" width="{bw:.1}" height="22" rx="11" fill="{}"/>"#,
-                y + 10.0, accent.bg
-            );
-            let _ = writeln!(
-                buf,
-                r#"  <text x="{:.1}" y="{:.1}" font-size="11.5" font-weight="700" fill="{}">{}</text>"#,
-                bx + 8.0, y + 25.0, accent.fg, escape_xml(b)
-            );
-        }
-        // Rangées de cartes.
-        let mut ry = y + 44.0;
-        for row in &bl.rows {
-            for (ii, m) in &row.items {
-                let cx = MARGIN_X + 18.0 + (*ii as f64) * (card_w + CARD_GAP);
-                draw_card_measured(&mut buf, cx, ry, card_w, row.height, &band.items[/* idx */], &accent, &pal, m);
-            }
-            ry += row.height + ROW_GAP;
-        }
-        y += bl.height + 18.0;
-    }
-
-    // Pied de page.
-    let _ = writeln!(
-        buf,
-        r#"  <text x="{MARGIN_X:.1}" y="{:.1}" font-size="11" fill="{}">Earnest — {}</text>"#,
-        total_h - 16.0, pal.muted, escape_xml(spec.title.as_deref().unwrap_or("Architecture"))
-    );
-    buf.push_str("</svg>\n");
-    buf
-}
-```
-
-**Note d'implémentation** : `RowLayout.items` doit stocker l'index global de l'item dans `band.items` (pas l'index dans le chunk) pour retrouver `&band.items[idx]`. Utiliser `for (ii, item) in chunk.iter().enumerate()` avec `let global_idx = row_start + ii;` où `row_start` est l'offset cumulé du chunk.
-
-## Étape 4 — Sonde géométrique `crates/earnest-svg/tests/layers_geometry.rs`
-
-Nouveau fichier d'intégration. Reproduit la matrice 6/5/4/4/11 **sans aucun indice géométrique** :
-
-```rust
-//! Sonde géométrique : vérifie mathématiquement que le rendu `Layers` est
-//! auto-adaptatif (aucun débordement, aucun chevauchement) sur une matrice
-//! dense de 30 crates réparties en bandes de 6, 5, 4, 4 et 11 items.
-
-use earnest_svg::{create_svg, LayerBand, LayerItem, LayersSpec, SvgContent, SvgSpec, SvgTheme};
-
-fn item(title: &str, badge: Option<&str>, description: Option<&str>) -> LayerItem {
-    LayerItem {
-        title: title.into(),
-        badge: badge.map(Into::into),
-        description: description.map(Into::into),
-    }
-}
-
-fn dense_spec() -> LayersSpec {
-    LayersSpec {
-        title: Some("30 crates".into()),
-        subtitle: Some("Matrice dense".into()),
-        kicker: None,
-        bands: vec![
-            LayerBand {
-                name: "Fondations".into(),
-                badge: Some("6".into()),
-                accent: Some("navy".into()),
-                items: vec![
-                    item("earnest-subagent-bus", Some("stable"), Some("Bus de messages inter-agents.")),
-                    item("kv-wal-engine", Some("stable"), Some("Journal WAL persistant.")),
-                    item("lockfree-ring", Some("stable"), Some("File circulaire sans verrou.")),
-                    item("symbol-index", Some("stable"), Some("Index de symboles rapide.")),
-                    item("json-repair", Some("stable"), Some("Réparation JSON tolérante.")),
-                    item("expr-eval", Some("stable"), Some("Évaluateur d'expressions.")),
-                ],
-            },
-            LayerBand {
-                name: "Primitives".into(),
-                badge: Some("5".into()),
-                accent: Some("teal".into()),
-                items: vec![
-                    item("atomic-patch", Some("stable"), Some("Patchs atomiques.")),
-                    item("glob-ignore", Some("stable"), Some("Filtrage gitignore.")),
-                    item("shell-guard", Some("stable"), Some("Garde-fou shell.")),
-                    item("tool-guard", Some("stable"), Some("Garde-fou outils.")),
-                    item("retry-budget", Some("stable"), Some("Budget de tentatives.")),
-                ],
-            },
-            LayerBand {
-                name: "Moteurs".into(),
-                badge: Some("4".into()),
-                accent: Some("amber".into()),
-                items: vec![
-                    item("context-trimmer", Some("stable"), Some("Compression de contexte.")),
-                    item("token-compactor", Some("stable"), Some("Compactage de tokens.")),
-                    item("stream-cleaner", Some("stable"), Some("Nettoyage de flux.")),
-                    item("loop-detector", Some("stable"), Some("Détection de boucles.")),
-                ],
-            },
-            LayerBand {
-                name: "Services".into(),
-                badge: Some("4".into()),
-                accent: Some("red".into()),
-                items: vec![
-                    item("earnest-db", Some("stable"), Some("Base de données.")),
-                    item("earnest-browser", Some("stable"), Some("Navigateur headless.")),
-                    item("web-reader", Some("stable"), Some("Lecteur web.")),
-                    item("earnest-pdf", Some("stable"), Some("Génération PDF.")),
-                ],
-            },
-            LayerBand {
-                name: "Applications".into(),
-                badge: Some("11".into()),
-                accent: Some("gold".into()),
-                items: vec![
-                    item("app-chat", Some("beta"), Some("Conversation.")),
-                    item("app-docs", Some("beta"), Some("Documentation.")),
-                    item("app-rates", Some("beta"), Some("Taux et devises.")),
-                    item("app-crm", Some("beta"), Some("Relation client.")),
-                    item("app-erp", Some("beta"), Some("Gestion entreprise.")),
-                    item("app-bi", Some("beta"), Some("Tableaux de bord.")),
-                    item("app-mobile", Some("beta"), Some("Client mobile.")),
-                    item("app-api", Some("beta"), Some("API publique.")),
-                    item("app-web", Some("beta"), Some("Portail web.")),
-                    item("app-admin", Some("beta"), Some("Console admin.")),
-                    item("app-billing", Some("beta"), Some("Facturation.")),
-                ],
-            },
-        ],
-    }
-}
-
-fn attr(line: &str, name: &str) -> Option<f64> {
-    let pat = format!("{name}=\"");
-    line.split(&pat).nth(1)?.split('"').next()?.parse().ok()
-}
-
-#[test]
-fn dense_layers_matrix_has_no_overflow_no_overlap() {
-    let spec = SvgSpec {
-        title: Some("30 crates".into()),
-        subtitle: Some("Matrice dense".into()),
-        theme: SvgTheme::Editorial,
-        content: SvgContent::Layers(dense_spec()),
+"pdf_merge" => {
+    let out_raw = args["output"].as_str().unwrap_or("merged.pdf");
+    let out_path = {
+        let base = Self::resolve_output_dir(self.output_dir.as_deref());
+        let p = std::path::Path::new(out_raw);
+        if p.is_absolute() { p.to_path_buf() } else { base.join(p) }
     };
-    let svg = create_svg(&spec).expect("rendu OK");
-
-    let mut cards: Vec<(f64, f64, f64, f64)> = Vec::new();
-    let mut bands: Vec<(f64, f64, f64, f64)> = Vec::new();
-    for line in svg.lines() {
-        if line.contains(r#"rx="7""#) {
-            if let (Some(x), Some(y), Some(w), Some(h)) =
-                (attr(line, "x"), attr(line, "y"), attr(line, "width"), attr(line, "height"))
-            {
-                cards.push((x, y, w, h));
-            }
-        } else if line.contains(r#"rx="10""#) {
-            if let (Some(x), Some(y), Some(w), Some(h)) =
-                (attr(line, "x"), attr(line, "y"), attr(line, "width"), attr(line, "height"))
-            {
-                bands.push((x, y, w, h));
-            }
-        }
+    let mut owned: Vec<String> = args["inputs"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    let base = Self::resolve_output_dir(self.output_dir.as_deref());
+    for s in &mut owned {
+        let p = std::path::Path::new(s.as_str());
+        if !p.is_absolute() { *s = base.join(p).display().to_string(); }
     }
-    assert_eq!(cards.len(), 30, "30 cartes attendues, trouvé {}", cards.len());
-    assert_eq!(bands.len(), 5, "5 bandes attendues, trouvé {}", bands.len());
-
-    for i in 0..cards.len() {
-        for j in (i + 1)..cards.len() {
-            let (ax, ay, aw, ah) = cards[i];
-            let (bx, by, bw, bh) = cards[j];
-            let overlap = ax < bx + bw && bx < ax + aw && ay < by + bh && by < ay + ah;
-            assert!(!overlap, "cartes {i} et {j} se chevauchent: {:?} vs {:?}", cards[i], cards[j]);
-        }
+    let refs: Vec<&std::path::Path> = owned.iter().map(std::path::Path::new).collect();
+    match earnest_pdf::merge_pdfs(&refs, &out_path) {
+        Ok(pages) => serde_json::json!({"status":"ok","path": out_path.display().to_string(),"pages": pages}).to_string(),
+        Err(e) => serde_json::json!({"status":"error","error": e}).to_string(),
     }
-
-    for (ci, &(cx, cy, cw, ch)) in cards.iter().enumerate() {
-        let inside = bands.iter().any(|&(bx, by, bw, bh)| {
-            cx >= bx - 0.5 && cy >= by - 0.5 && cx + cw <= bx + bw + 0.5 && cy + ch <= by + bh + 0.5
-        });
-        assert!(inside, "carte {ci} ({cx},{cy},{cw},{ch}) hors de toute bande");
-    }
-
-    let mut title_boxes: Vec<(f64, f64, f64, f64)> = Vec::new();
-    let mut badge_boxes: Vec<(f64, f64, f64, f64)> = Vec::new();
-    for line in svg.lines() {
-        if line.contains("<text") && line.contains("font-size=\"17\"") {
-            let x = attr(line, "x").unwrap_or(0.0);
-            let y = attr(line, "y").unwrap_or(0.0);
-            let content = line.split('>').nth(1).and_then(|s| s.split('<').next()).unwrap_or("");
-            let w = content.chars().count() as f64 * 17.0 * 0.60 + 2.0;
-            title_boxes.push((x, y - 17.0, w, 21.0));
-        } else if line.contains(r#"rx="11""#) {
-            if let (Some(x), Some(y), Some(w)) = (attr(line, "x"), attr(line, "y"), attr(line, "width")) {
-                badge_boxes.push((x, y, w, 22.0));
-            }
-        }
-    }
-    for (ti, &(tx, ty, tw, th)) in title_boxes.iter().enumerate() {
-        let in_card = cards.iter().any(|&(cx, cy, cw, ch)| {
-            tx >= cx - 0.5 && tx + tw <= cx + cw + 0.5 && ty >= cy - 0.5 && ty + th <= cy + ch + 0.5
-        });
-        assert!(in_card, "titre {ti} déborde de sa carte: ({tx},{ty},{tw},{th})");
-        for (bi, &(bx, by, bw, bh)) in badge_boxes.iter().enumerate() {
-            let overlap = tx < bx + bw && bx < tx + tw && ty < by + bh && by < ty + th;
-            assert!(!overlap, "badge {bi} chevauche titre {ti}: {:?} vs {:?}", (bx, by, bw, bh), (tx, ty, tw, th));
-        }
+}
+"pdf_split" => {
+    let raw = args["path"].as_str().unwrap_or("");
+    let pages = args["pages"].as_str().unwrap_or("");
+    let out_raw = args["output"].as_str().unwrap_or("split.pdf");
+    let resolve = |s: &str| -> std::path::PathBuf {
+        let base = Self::resolve_output_dir(self.output_dir.as_deref());
+        let p = std::path::Path::new(s);
+        if p.is_absolute() { p.to_path_buf() } else { base.join(p) }
+    };
+    let in_path = resolve(raw);
+    let out_path = resolve(out_raw);
+    match earnest_pdf::split_pdf(&in_path, pages, &out_path) {
+        Ok(n) => serde_json::json!({"status":"ok","path": out_path.display().to_string(),"pages": n}).to_string(),
+        Err(e) => serde_json::json!({"status":"error","error": e}).to_string(),
     }
 }
 ```
+3. **Liste mutative** l.1267 : ajouter `"pdf_merge" | "pdf_split"` dans le `matches!`.
+4. **`record_file`** l.1270 : remplacer le lookup par
+   `if let Some(p) = fn_args["path"].as_str().or_else(|| fn_args["file_path"].as_str()).or_else(|| fn_args["output"].as_str())`
+   et ajouter `"pdf_merge" | "pdf_split"` au `matches!` interne l.1271 (sinon aucun fichier produit n'est comptabilisé).
 
-## Étape 5 — Vérification (commandes exactes, dans l'ordre)
+## Étape 11 — `react.rs` : test C8 `pdf_merge_and_split_dispatch_and_paranoid_block`
 
-```bash
-cargo test -p earnest-svg
-cargo clippy -p earnest-svg --all-targets -- -D warnings
+Dans `mod tests`, juste après `create_pdf_and_create_svg_dispatch_and_paranoid_block` (l.2069), ajouter un helper local :
+```rust
+fn synth_pdf(pages: usize, marker: &str) -> Vec<u8>
 ```
+Même recette qu'à l'Étape 6 (ids `1=Catalog`, `2=Pages`, pages `1+2*i`, flux non compressé `BT /F1 12 Tf 72 700 Td ({marker} {i}) Tj ET`, xref + trailer exacts).
 
-Attendu : tous les tests verts (dont `layout::tests::estimate_and_wrap_respect_max_width`, `layout::tests::longest_crate_name_fits_min_card_width`, `layers_geometry::dense_layers_matrix_has_no_overflow_no_overlap`) et clippy exit 0.
+Test :
+1. Créer `conn` in-memory, `router`, `tmp` (`std::env::temp_dir().join(format!("earnest_pdf_ops_{}", std::process::id()))`, `remove_dir_all` puis `create_dir_all`).
+2. `engine` avec les **10 champs** identiques à l.2018-2029 (`output_dir: Some(tmp.display().to_string())`, `paranoid_mode: false`).
+3. Écrire `tmp/a.pdf` et `tmp/b.pdf` = `synth_pdf(2, "A")` / `synth_pdf(2, "B")`.
+4. `dispatch_tool("pdf_merge", {"inputs":[a,b],"output":"merged.pdf"}, "run_test")` → `status == "ok"` ; relire `tmp/merged.pdf` → contient `"/Count 4"`.
+5. `dispatch_tool("pdf_split", {"path":"merged.pdf","pages":"2,1","output":"split.pdf"}, "run_test")` → `status == "ok"` ; `split.pdf` contient `"/Count 2"`.
+6. `dispatch_tool("pdf_merge", {"inputs":["inexistant.pdf"],"output":"x.pdf"}, ...)` → `status == "error"`, aucune panique.
+7. `let paranoid = ReActEngine { paranoid_mode: true, ..engine };` → les deux outils renvoient `status == "blocked"`.
+8. Nettoyer le dossier temp.
 
-**Pièges connus** :
-- `estimate_text_width` retourne `f32`, `wrap_text` prend `f32` : caster explicitement `as f32` / `as f64` aux frontières (les constantes de `infographic.rs` sont `f64`).
-- Ne PAS réintroduire `est_width` ni l'ancien `wrap_text` : supprimer les deux fonctions (L47-79) sinon `clippy::dead_code` en `-D warnings`.
-- `draw_card` reste utilisé par `render_timeline` et `render_kpi_grid` : ne pas le supprimer, seulement retirer ses appels dans `render_layers`.
-- **`MIN_CARD_W = 260.0`** (et non 210) : calibré sur `earnest-subagent-bus` (20 chars gras 17px = 206 px) + padding 36 px + marge 18 px. Le test `longest_crate_name_fits_min_card_width` verrouille ce calibrage.
-- Le test `badge_never_overlaps_title` suppose que le badge bascule sous le titre pour un titre long : vérifier que `MIN_CARD_W` (260) rend bien `title_w + badge_w + 12 > inner_w` pour le titre de test.
-- `RowLayout.items` doit stocker l'index **global** de l'item dans `band.items` (offset cumulé du chunk), pas l'index local, pour retrouver `&band.items[idx]` au rendu.
+## Étape 12 — Validation finale (PowerShell 5.1 : `;`, jamais `&&`)
 
-**Note** : la régénération du schéma dans `Earnest_doc_rates` est hors périmètre de cette étape (dossier absent du workspace) — à traiter après validation, une fois le chemin fourni.
+```powershell
+cargo test --manifest-path crates/earnest-pdf/Cargo.toml --lib; $LASTEXITCODE
+cargo test --manifest-path crates/earnest-pdf/Cargo.toml; $LASTEXITCODE
+cargo clippy --manifest-path crates/earnest-pdf/Cargo.toml --all-targets -- -D warnings; $LASTEXITCODE
+cargo test --manifest-path earnest-core/Cargo.toml --lib engine::react::tests::pdf_merge_and_split_dispatch_and_paranoid_block; $LASTEXITCODE
+cargo test --manifest-path earnest-core/Cargo.toml --lib; $LASTEXITCODE
+```
+Interdits : `cargo test` à la racine (aucun `Cargo.toml` racine) ; filtre tronqué (`manip::tests` seul ⇒ 0 test) ; `&&` / `||` sous PowerShell 5.1.
+
+**Consigne Worker** : toutes les écritures des Étapes 1 à 11 doivent utilisent `stage_only: true` (C1–C4 et C8 ne peuvent passer qu'une fois `mod manip;` + réexport en place à l'Étape 8). Ne lever `stage_only` qu'à l'Étape 12.
+
+---
+
+### Note d'exécution
+`Manip.rs` est absent : aucune des sondes C1–C4 ni C8 ne peut passer aujourd'hui. Le socle C5/C6/C7 (`lib.rs`, `tools/mod.rs`, `react.rs`) est également à créer intégralement. Les étapes ci-dessus sont ordonnées pour que le Worker local n'ait aucune décision à prendre : chaque section est un fichier/fonction, avec signatures, algorithmes et commandes de test exactes.

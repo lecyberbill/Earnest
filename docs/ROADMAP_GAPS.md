@@ -14,6 +14,18 @@
 - **UI Desktop (`ui/js/components/artifacts-view.js` + `earnest-core/src/server/mod.rs`)** :
   - Endpoint binaire `/api/artifacts/raw` + aperçu PDF natif en `<iframe>`.
   - Aperçu vectoriel SVG centré sur fond sombre et fiche dédiée pour les fichiers Office (`.docx`, `.xlsx`, `.pptx`).
+- **`pdf_merge` / `pdf_split` maison (`crates/earnest-pdf/src/manip.rs`)** :
+  - Zéro dépendance externe, `#![forbid(unsafe_code)]`, renumérotation `N G R` hors flux binaires, table `xref` avec gestion des trous d'ID, héritage `/Resources` & `/MediaBox`, et rejets explicites (`/Encrypt`, `/Type /ObjStm`, bornes invalides, `page_spec` vide).
+  - **12/12 tests verts** (`4` unit `manip::tests`, `3` `layout`, `4` `pdf_validity`, `1` doc-test) + `cargo clippy --all-targets -- -D warnings` propre (`0` warning).
+- **Outils natifs `earnest-core` ajoutés** :
+  - `read_pptx`, `zip_create`, `zip_extract` (protection Zip Slip) — **C1–C7** validés en local.
+  - `manage_task` (schéma JSON), `write_file`, `edit_file` multi-édition atomique (`edits: [...]`), `schedule_task` (`cron_pulse`).
+  - MCP `earnest_run` : paramètre optionnel `provider_id`.
+- **Fiabilisation du harnais `earnest-ide`** :
+  - Shadow worktree persistant par chantier (`.ide/active_shadow`) + relais auto **`.ide/SESSION_HANDOFF.md`** (fichiers stagés + dernier `shadow_check` injectés au redémarrage).
+  - `write_code(edits)` / `append` / `shadow_copy` résolus sur `effective_shadow_path(policy)` (shadow-first).
+  - `shadow_check` auto-détecte le `Cargo.toml` parent des fichiers stagés (+ paramètre optionnel `manifest_path`).
+  - Modale de gouvernance non bloquante (suppression du `prompt()` WebView2 bloquant, `fetchWithTimeout`, fermeture immédiate) + bouton `💭` pour afficher/masquer la réflexion.
 
 ## Pistes d'évolution futures (optionnelles)
 - Décodeur PNG sans dépendance (ou intégration vectorielle directe SVG → opérateurs PDF `m`/`l`/`c`/`re`) dans `earnest-pdf`.
@@ -27,3 +39,8 @@
   - Annuaire & découverte (`GET /api/hive/card`), délégation de sous-tâches (`POST /api/hive/delegate`, suivi SSE `/api/hive/tasks/:id/stream`), messagerie asynchrone & tableau partagé (`hive_board`).
   - Délégation sous contrats : possibilité d'embarquer des invariants SHA-256 dans une délégation inter-nœuds (validation en `shadow_worktree` avant retour de branche Git).
   - Prérequis à cadrer : dépôt Git partagé pour branches par nœud (`hive/<noeud>/<task>`), garde-fou anti-boucle (`max_hops` + budget global tokens/temps) et authentification mutuelle par token.
+- **Diarisation N-intervenants sur `transcribe_media`** :
+  - Décision prise : ne pas utiliser `whisper.cpp --tinydiarize` (`tdrz`) pour afficher des `[Intervenant 1] / [Intervenant 2]` trompeurs (il ne détecte qu'un changement de tour de parole sans ré-identification des voix à 3+ locuteurs).
+  - Cible retenue : vraie diarisation locale multi-intervenants via embeddings vocaux + clustering (ex. `sherpa-onnx` hors ligne sans Python, ou `pyannote`).
+- **3e agent contrôleur (gouvernance / arbitrage)** :
+  - Option facultative à exposer dans l'UI/config **uniquement lorsque `>= 3` modèles LLM** sont renseignés (non imposé par défaut).

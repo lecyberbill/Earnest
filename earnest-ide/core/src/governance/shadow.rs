@@ -41,6 +41,10 @@ impl ShadowRunner {
         }
     }
 
+    fn effective_timeout_secs(&self) -> u64 {
+        (self.timeout_ms / 1000).clamp(60, 600)
+    }
+
     /// Assure qu'un commit Git initial existe pour pouvoir brancher un worktree (Contrainte 1)
     fn ensure_initial_git_commit(&self) -> Result<(), String> {
         let git_dir = self.workspace_root.join(".git");
@@ -102,6 +106,25 @@ impl ShadowRunner {
         // Synchronisation des modifications non commitées du workspace actif vers le shadow worktree (Contrainte 1)
         self.sync_active_changes_to_shadow()?;
 
+        Ok(())
+    }
+
+    /// Supprime proprement le worktree isolé après fusion réussie (tout en conservant `.ide/shadow_target/`).
+    pub fn cleanup_shadow_worktree(&self) -> Result<(), String> {
+        if self.shadow_path.exists() {
+            let shadow_str = self.shadow_path.to_string_lossy().to_string();
+            let _ = crate::hidden_command("git")
+                .args(["worktree", "remove", "--force", &shadow_str])
+                .current_dir(&self.workspace_root)
+                .output();
+            if self.shadow_path.exists() {
+                let _ = fs::remove_dir_all(&self.shadow_path);
+            }
+        }
+        let _ = crate::hidden_command("git")
+            .args(["worktree", "prune"])
+            .current_dir(&self.workspace_root)
+            .output();
         Ok(())
     }
 
@@ -355,7 +378,7 @@ impl ShadowRunner {
                 let shared_target = self.workspace_root.join(".ide").join("shadow_target");
                 cmd.env("CARGO_TARGET_DIR", &shared_target);
 
-                match run_command_with_timeout(&mut cmd, 60, &cmd_str) {
+                match run_command_with_timeout(&mut cmd, self.effective_timeout_secs(), &cmd_str) {
                     Ok(out) => {
                         let expected_code = probe.expect.get("exit_code").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
                         let actual_code = out.status.code().unwrap_or(-1);
@@ -697,7 +720,7 @@ impl ShadowRunner {
             cmd.current_dir(&self.shadow_path);
             cmd.env("CARGO_TARGET_DIR", &shared_target);
 
-            match run_command_with_timeout(&mut cmd, 90, &cmd_str) {
+            match run_command_with_timeout(&mut cmd, self.effective_timeout_secs().max(90), &cmd_str) {
                 Ok(out) => {
                     let stdout = String::from_utf8_lossy(&out.stdout);
                     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -772,17 +795,65 @@ impl ShadowRunner {
     /// Exécute une vérification rapide (compile/clippy/test ciblé) dans `.ide/shadow_worktree`
     /// sans fusionner ni compter comme un échec de sonde scellée.
     pub fn run_shadow_check(&self, filter: Option<&str>, check_only: bool, clippy: bool) -> Result<serde_json::Value, String> {
+        self.run_shadow_check_with_manifest(filter, check_only, clippy, None)
+    }
+
+    pub fn run_shadow_check_with_manifest(
+        &self,
+        filter: Option<&str>,
+        check_only: bool,
+        clippy: bool,
+        manifest_path: Option<&str>,
+    ) -> Result<serde_json::Value, String> {
         self.prepare_shadow_worktree()?;
 
         let clean_filter = filter
             .map(str::trim)
             .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | ':')));
 
+        let explicit_manifest = manifest_path
+            .map(|s| s.trim().replace('\\', "/"))
+            .filter(|s| !s.is_empty() && !s.contains("..") && self.shadow_path.join(s).is_file());
+
+        // Auto-détection du Cargo.toml parent le plus proche d'un fichier stagé dans le shadow
+        let dirty_manifest = if explicit_manifest.is_none() {
+            let mut detected = None;
+            for rel in self.list_shadow_staged_files() {
+                let mut cur = self.shadow_path.join(&rel);
+                if cur.is_file() {
+                    cur.pop();
+                }
+                while cur.starts_with(&self.shadow_path) {
+                    let cand = cur.join("Cargo.toml");
+                    if cand.is_file() {
+                        if let Ok(stripped) = cand.strip_prefix(&self.shadow_path) {
+                            detected = Some(stripped.to_string_lossy().replace('\\', "/"));
+                            break;
+                        }
+                    }
+                    if cur == self.shadow_path {
+                        break;
+                    }
+                    cur.pop();
+                }
+                if detected.is_some() {
+                    break;
+                }
+            }
+            detected
+        } else {
+            None
+        };
+
         let mut args_owned: Vec<String> = Vec::new();
-        let fallback_manifest = ["earnest-ide/core/Cargo.toml", "earnest-core/Cargo.toml"]
-            .iter()
-            .find(|rel| self.shadow_path.join(rel).is_file())
-            .map(|s| s.to_string())
+        let fallback_manifest = explicit_manifest
+            .or(dirty_manifest)
+            .or_else(|| {
+                ["earnest-ide/core/Cargo.toml", "earnest-core/Cargo.toml"]
+                    .iter()
+                    .find(|rel| self.shadow_path.join(rel).is_file())
+                    .map(|s| s.to_string())
+            })
             .or_else(|| {
                 fs::read_dir(self.shadow_path.join("crates"))
                     .ok()
@@ -852,7 +923,7 @@ impl ShadowRunner {
         }
 
         let cmd_display = format!("{} {}", program, args_owned.join(" "));
-        let out = run_command_with_timeout(&mut cmd, 60, &cmd_display)?;
+        let out = run_command_with_timeout(&mut cmd, self.effective_timeout_secs(), &cmd_display)?;
         let exit_code = out.status.code().unwrap_or(-1);
         let stdout = prioritize_diagnostic_output(&String::from_utf8_lossy(&out.stdout), 8_000);
         let mut stderr = prioritize_diagnostic_output(&String::from_utf8_lossy(&out.stderr), 8_000);

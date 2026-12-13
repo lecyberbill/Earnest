@@ -186,7 +186,7 @@ impl ToolCache {
         if let Some(hint) = hint {
             self.path_index
                 .entry(hint.to_string())
-                .or_insert_with(HashSet::new)
+                .or_default()
                 .insert(key.to_string());
         }
     }

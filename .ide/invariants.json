@@ -5,15 +5,15 @@
     {
       "id": "C1",
       "criticality": "high",
-      "target_file": "crates/earnest-svg/src/layout.rs",
+      "target_file": "crates/earnest-pdf/src/manip.rs",
       "dependencies": [],
       "symbols": [],
       "probes": [
         {
           "probe_id": "C1-P1",
           "runner": "cargo_test",
-          "query": "estimate_and_wrap_respect_max_width",
-          "command": null,
+          "query": "manip::tests::merge_two_multipage_pdfs_keeps_all_pages_and_markers",
+          "command": "cargo test --manifest-path crates/earnest-pdf/Cargo.toml --lib manip::tests::merge_two_multipage_pdfs_keeps_all_pages_and_markers",
           "expect": "pass"
         }
       ]
@@ -21,15 +21,15 @@
     {
       "id": "C2",
       "criticality": "high",
-      "target_file": "crates/earnest-svg/src/infographic.rs",
+      "target_file": "crates/earnest-pdf/src/manip.rs",
       "dependencies": [],
       "symbols": [],
       "probes": [
         {
           "probe_id": "C2-P1",
           "runner": "cargo_test",
-          "query": "longest_crate_name_fits_min_card_width",
-          "command": null,
+          "query": "manip::tests::merge_preserves_inherited_resources_and_mediabox",
+          "command": "cargo test --manifest-path crates/earnest-pdf/Cargo.toml --lib manip::tests::merge_preserves_inherited_resources_and_mediabox",
           "expect": "pass"
         }
       ]
@@ -37,15 +37,15 @@
     {
       "id": "C3",
       "criticality": "high",
-      "target_file": "crates/earnest-svg/src/infographic.rs",
+      "target_file": "crates/earnest-pdf/src/manip.rs",
       "dependencies": [],
       "symbols": [],
       "probes": [
         {
           "probe_id": "C3-P1",
           "runner": "cargo_test",
-          "query": "badge_never_overlaps_title",
-          "command": null,
+          "query": "manip::tests::split_pdf_respects_requested_order",
+          "command": "cargo test --manifest-path crates/earnest-pdf/Cargo.toml --lib manip::tests::split_pdf_respects_requested_order",
           "expect": "pass"
         }
       ]
@@ -53,15 +53,15 @@
     {
       "id": "C4",
       "criticality": "high",
-      "target_file": "crates/earnest-svg/src/infographic.rs",
+      "target_file": "crates/earnest-pdf/src/manip.rs",
       "dependencies": [],
       "symbols": [],
       "probes": [
         {
           "probe_id": "C4-P1",
           "runner": "cargo_test",
-          "query": "layers_viewbox_matches_bottom_up_height",
-          "command": null,
+          "query": "manip::tests::rejects_encrypted_objstm_out_of_bounds_and_empty_spec",
+          "command": "cargo test --manifest-path crates/earnest-pdf/Cargo.toml --lib manip::tests::rejects_encrypted_objstm_out_of_bounds_and_empty_spec",
           "expect": "pass"
         }
       ]
@@ -69,14 +69,14 @@
     {
       "id": "C5",
       "criticality": "high",
-      "target_file": "crates/earnest-svg/tests/layers_geometry.rs",
+      "target_file": "crates/earnest-pdf/src/lib.rs",
       "dependencies": [],
       "symbols": [],
       "probes": [
         {
           "probe_id": "C5-P1",
-          "runner": "cargo_test",
-          "query": "dense_layers_matrix_has_no_overflow_no_overlap",
+          "runner": "static",
+          "query": "pub use manip::{merge_pdfs, split_pdf};",
           "command": null,
           "expect": "pass"
         }
@@ -85,14 +85,14 @@
     {
       "id": "C6",
       "criticality": "high",
-      "target_file": "crates/earnest-svg/Cargo.toml",
+      "target_file": "earnest-core/src/tools/mod.rs",
       "dependencies": [],
       "symbols": [],
       "probes": [
         {
           "probe_id": "C6-P1",
           "runner": "static",
-          "query": "zero_dep",
+          "query": "\"name\": \"pdf_merge\"",
           "command": null,
           "expect": "pass"
         }
@@ -101,14 +101,14 @@
     {
       "id": "C7",
       "criticality": "high",
-      "target_file": "earnest-ide/core/src/engine/subagents.rs",
+      "target_file": "earnest-core/src/engine/react.rs",
       "dependencies": [],
       "symbols": [],
       "probes": [
         {
           "probe_id": "C7-P1",
-          "runner": "cargo_test",
-          "query": "should_abort_batch_reflects_cancellation",
+          "runner": "static",
+          "query": "\"pdf_split\" =>",
           "command": null,
           "expect": "pass"
         }
@@ -117,15 +117,19 @@
     {
       "id": "C8",
       "criticality": "high",
-      "target_file": "earnest-ide/core/src/engine/subagents.rs",
-      "dependencies": [],
+      "target_file": "earnest-core/src/engine/react.rs",
+      "dependencies": [
+        "C1",
+        "C3",
+        "C7"
+      ],
       "symbols": [],
       "probes": [
         {
           "probe_id": "C8-P1",
           "runner": "cargo_test",
-          "query": "worker_shadow_rel_is_dedicated_and_sanitized",
-          "command": null,
+          "query": "pdf_merge_and_split_dispatch_and_paranoid_block",
+          "command": "cargo test --manifest-path earnest-core/Cargo.toml --lib engine::react::tests::pdf_merge_and_split_dispatch_and_paranoid_block",
           "expect": "pass"
         }
       ]
@@ -141,7 +145,7 @@
           "probe_id": "C9-P1",
           "runner": "cargo_test",
           "query": "get_connection_supports_parallel_threads",
-          "command": null,
+          "command": "cargo test --manifest-path earnest-ide/core/Cargo.toml --lib db::connection::get_connection_supports_parallel_threads",
           "expect": "pass"
         }
       ]
@@ -157,7 +161,7 @@
           "probe_id": "C10-P1",
           "runner": "cargo_test",
           "query": "subagent_update_sse_frame_is_well_formed",
-          "command": null,
+          "command": "cargo test --manifest-path earnest-ide/core/Cargo.toml --lib tools::hitl::subagent_update_sse_frame_is_well_formed",
           "expect": "pass"
         }
       ]
@@ -173,7 +177,7 @@
           "probe_id": "C11-P1",
           "runner": "cargo_test",
           "query": "parent_run_id_for_project_is_shared_key",
-          "command": null,
+          "command": "cargo test --manifest-path earnest-ide/core/Cargo.toml --lib engine::subagents::parent_run_id_for_project_is_shared_key",
           "expect": "pass"
         }
       ]

@@ -7,6 +7,7 @@ pub mod web;
 pub mod email;
 pub mod tasks;
 pub mod transcribe;
+pub mod archive;
 
 use serde_json::Value;
 
@@ -258,15 +259,27 @@ pub fn get_primitive_tools_schemas() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "edit_file",
-                "description": "Modifie précisément un fichier existant par patch atomique (remplace un bloc `target` unique par `replacement`).",
+                "description": "Modifie un fichier existant par patch atomique. Deux modes : soit un bloc `target` unique + `replacement`, soit un tableau `edits: [{target, replacement}, ...]` appliqué en tout-ou-rien.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "path": { "type": "string", "description": "Chemin du fichier à modifier" },
                         "target": { "type": "string", "description": "Bloc de texte exact existant à remplacer" },
-                        "replacement": { "type": "string", "description": "Nouveau texte de remplacement" }
+                        "replacement": { "type": "string", "description": "Nouveau texte de remplacement (mode simple)" },
+                        "edits": {
+                            "type": "array",
+                            "description": "Liste d'éditions atomiques tout-ou-rien [{target, replacement}]",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "target": { "type": "string" },
+                                    "replacement": { "type": "string" }
+                                },
+                                "required": ["target", "replacement"]
+                            }
+                        }
                     },
-                    "required": ["path", "target", "replacement"]
+                    "required": ["path"]
                 }
             }
         }),
@@ -1026,6 +1039,106 @@ pub fn get_primitive_tools_schemas() -> Vec<Value> {
                         "path": { "type": "string", "description": "Dossier projet ou chemin de fichier (défaut: '.')" },
                         "kind": { "type": "string", "enum": ["auto", "rust", "ts", "js", "python"], "description": "Type de vérification (défaut: auto)" }
                     }
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "read_pptx",
+                "description": "Extrait le texte de chaque diapositive d'une présentation PowerPoint .pptx, triées par numéro de slide.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Chemin du fichier .pptx" },
+                        "max_chars": { "type": "integer", "description": "Nombre max de caractères retournés (défaut: 12000)" }
+                    },
+                    "required": ["path"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "zip_create",
+                "description": "Compresse une liste de fichiers et/ou dossiers dans une archive .zip en préservant les chemins relatifs.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "source_paths": {
+                            "type": "array",
+                            "description": "Chemins absolus ou relatifs des fichiers et dossiers à compresser",
+                            "items": { "type": "string" }
+                        },
+                        "output_zip": { "type": "string", "description": "Chemin de l'archive .zip à créer" }
+                    },
+                    "required": ["source_paths", "output_zip"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "zip_extract",
+                "description": "Extrait une archive .zip dans un dossier cible. Toute entrée dangereuse (.. ou chemin absolu) fait échouer l'extraction avant écriture.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "zip_path": { "type": "string", "description": "Chemin de l'archive .zip" },
+                        "dest_dir": { "type": "string", "description": "Dossier de destination (créé si absent)" }
+                    },
+                    "required": ["zip_path", "dest_dir"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "manage_task",
+                "description": "Liste, inspecte ou arrête une tâche asynchrone lancée en arrière-plan par terminal_exec.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": { "type": "string", "enum": ["list", "status", "kill"], "description": "Action à effectuer sur les tâches de fond" },
+                        "task_id": { "type": "string", "description": "Identifiant de la tâche (requis pour status et kill)" }
+                    },
+                    "required": ["action"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "write_file",
+                "description": "Crée ou remplace un fichier (crée automatiquement les dossiers parents). Utilise append=true pour ajouter à la fin.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Chemin du fichier à écrire" },
+                        "content": { "type": "string", "description": "Contenu texte complet à écrire ou ajouter" },
+                        "append": { "type": "boolean", "description": "Si true, ajoute à la fin du fichier existant (défaut: false)" }
+                    },
+                    "required": ["path", "content"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "schedule_task",
+                "description": "Liste, crée, active/désactive ou supprime une tâche agentique planifiée en UTC via expression cron (table scheduled_tasks).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": { "type": "string", "enum": ["list", "create", "toggle", "delete"], "description": "Opération sur le planificateur" },
+                        "task_id": { "type": "string", "description": "Identifiant de la tâche (requis pour toggle et delete)" },
+                        "name": { "type": "string", "description": "Nom court de la tâche (requis pour create)" },
+                        "prompt": { "type": "string", "description": "Instruction exécutée à chaque déclenchement (requis pour create)" },
+                        "cron_expr": { "type": "string", "description": "Expression cron UTC 5 champs ex: '0 8 * * 1-5' (requis pour create)" },
+                        "project_id": { "type": "string", "description": "Identifiant de projet associé (optionnel pour create)" },
+                        "is_active": { "type": "boolean", "description": "Nouvel état actif/inactif (requis pour toggle)" }
+                    },
+                    "required": ["action"]
                 }
             }
         })

@@ -82,6 +82,53 @@ pub fn edit_file(path_str: &str, target: &str, replacement: &str) -> Result<Valu
     }))
 }
 
+/// Applique plusieurs remplacements `(target, replacement)` de manière atomique
+/// (tout ou rien : si un seul bloc cible est introuvable, le fichier n'est pas modifié).
+pub fn edit_file_multi(path_str: &str, edits: &[(String, String)]) -> Result<Value, String> {
+    if edits.is_empty() {
+        return Err(format!("edit_file '{}': le tableau 'edits' est vide.", path_str));
+    }
+    let path = PathBuf::from(path_str);
+    let content = fs::read_to_string(&path)
+        .map_err(|e| format!("Impossible de lire {}: {}", path_str, e))?;
+
+    let mut missing = Vec::new();
+    for (idx, (target, _)) in edits.iter().enumerate() {
+        if target.is_empty() {
+            missing.push(format!("edit[{}]: target vide", idx));
+        } else if !content.contains(target.as_str()) {
+            missing.push(format!("edit[{}]: bloc cible introuvable", idx));
+        }
+    }
+    if !missing.is_empty() {
+        return Err(format!(
+            "edit_file '{}': aucune modification appliquée ({}).",
+            path_str,
+            missing.join("; ")
+        ));
+    }
+
+    let mut updated = content;
+    for (target, replacement) in edits {
+        if !updated.contains(target.as_str()) {
+            return Err(format!(
+                "edit_file '{}': chevauchement détecté entre éditions, aucune modification appliquée.",
+                path_str
+            ));
+        }
+        updated = updated.replacen(target.as_str(), replacement.as_str(), 1);
+    }
+
+    fs::write(&path, &updated)
+        .map_err(|e| format!("Impossible d'écrire {}: {}", path_str, e))?;
+    Ok(json!({
+        "status": "ok",
+        "path": path_str,
+        "edits_applied": edits.len(),
+        "bytes": updated.len()
+    }))
+}
+
 /// Renomme ou déplace un fichier/dossier.
 pub fn rename_file_or_dir(old_path_str: &str, new_path_str: &str) -> Result<Value, String> {
     let old = PathBuf::from(old_path_str);
@@ -255,6 +302,42 @@ mod tests {
         let ok = read_file(&p, Some(2), Some(3)).unwrap();
         assert_eq!(ok["total_lines"], 3);
         assert!(ok["content"].as_str().unwrap().contains('b'));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn edit_file_multi_applies_atomically_and_rejects_missing_target() {
+        let dir = std::env::temp_dir().join("earnest_fs_test_multi_edit");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("multi.txt");
+        fs::write(&f, "alpha\nbeta\ngamma\n").unwrap();
+        let p = f.to_string_lossy().to_string();
+
+        // Échec atomique si une cible manque
+        let err = edit_file_multi(
+            &p,
+            &[
+                ("alpha".to_string(), "ALPHA".to_string()),
+                ("absent".to_string(), "X".to_string()),
+            ],
+        )
+        .unwrap_err();
+        assert!(err.contains("edit[1]"), "got: {}", err);
+        assert_eq!(fs::read_to_string(&f).unwrap(), "alpha\nbeta\ngamma\n");
+
+        // Succès atomique sur plusieurs éditions
+        let res = edit_file_multi(
+            &p,
+            &[
+                ("alpha".to_string(), "ALPHA".to_string()),
+                ("gamma".to_string(), "GAMMA".to_string()),
+            ],
+        )
+        .unwrap();
+        assert_eq!(res["edits_applied"], 2);
+        assert_eq!(fs::read_to_string(&f).unwrap(), "ALPHA\nbeta\nGAMMA\n");
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -1,101 +1,32 @@
-## Étape 1 — Créer `crates/earnest-svg/src/layout.rs`
+## Étape 1 — `crates/earnest-pdf/src/manip.rs` : socle de scan + `parse_doc`
 
-Nouveau fichier, **std uniquement**, aucune dépendance. Contenu exact :
+Créer le fichier. En-tête doc `//!` uniquement (PAS de `#![...]` : l'attribut crate-level est déjà dans `lib.rs`).
 
+Imports exacts : `use std::collections::{BTreeMap, HashMap};` `use std::path::Path;` `use std::fmt::Write as _;`
+
+Types privés :
 ```rust
-//! Métrique de texte interne et découpage multi-lignes (std uniquement).
-//! Aucune de ces fonctions n'est exposée hors du crate.
-
-/// Ratio conservatif largeur/caractère pour police sans-serif.
-const RATIO_REGULAR: f32 = 0.54;
-const RATIO_BOLD: f32 = 0.60;
-/// Marge de sécurité additive (px) pour absorber les glyphes larges (W, M, @).
-const SAFETY_MARGIN: f32 = 2.0;
-
-/// Estime la largeur en pixels d'un texte rendu en sans-serif.
-/// Conservateur : surestime légèrement pour éviter tout débordement.
-pub(crate) fn estimate_text_width(text: &str, font_size: f32, bold: bool) -> f32 {
-    if text.is_empty() {
-        return 0.0;
-    }
-    let ratio = if bold { RATIO_BOLD } else { RATIO_REGULAR };
-    let n = text.chars().count() as f32;
-    n * font_size * ratio + SAFETY_MARGIN
-}
-
-/// Découpe `text` au mot près pour que chaque ligne respecte `max_width`.
-/// - Un mot seul plus large que `max_width` reste seul sur sa ligne (jamais coupé).
-/// - Retourne au moins un élément (chaîne vide si `text` est vide).
-/// - La concaténation des lignes avec un espace restitue le texte normalisé.
-pub(crate) fn wrap_text(text: &str, max_width: f32, font_size: f32, bold: bool) -> Vec<String> {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return vec![String::new()];
-    }
-    let limit = max_width.max(font_size);
-    let mut lines: Vec<String> = Vec::new();
-    let mut current = String::new();
-    for word in trimmed.split_whitespace() {
-        let candidate = if current.is_empty() {
-            word.to_string()
-        } else {
-            format!("{current} {word}")
-        };
-        if estimate_text_width(&candidate, font_size, bold) <= limit || current.is_empty() {
-            current = candidate;
-        } else {
-            lines.push(std::mem::take(&mut current));
-            current = word.to_string();
-        }
-    }
-    if !current.is_empty() {
-        lines.push(current);
-    }
-    if lines.is_empty() {
-        lines.push(String::new());
-    }
-    lines
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn estimate_and_wrap_respect_max_width() {
-        assert_eq!(estimate_text_width("", 14.0, false), 0.0);
-        let a = estimate_text_width("abc", 14.0, false);
-        let b = estimate_text_width("abcdef", 14.0, false);
-        assert!(b > a && a > 0.0);
-        assert!(estimate_text_width("abc", 14.0, true) > estimate_text_width("abc", 14.0, false));
-
-        let text = "Gestionnaire de tâches asynchrones avec réveil réactif mpsc";
-        let max_w = 180.0;
-        let lines = wrap_text(text, max_w, 13.5, false);
-        assert!(!lines.is_empty());
-        for line in &lines {
-            let words: Vec<&str> = line.split_whitespace().collect();
-            if words.len() > 1 {
-                assert!(
-                    estimate_text_width(line, 13.5, false) <= max_w + 0.01,
-                    "ligne trop large: {line:?}"
-                );
-            }
-        }
-        assert_eq!(lines.join(" "), text);
-        assert_eq!(wrap_text("", 100.0, 12.0, false), vec![String::new()]);
-        let long = "Supercalifragilisticexpialidocious";
-        assert_eq!(wrap_text(long, 20.0, 12.0, false), vec![long.to_string()]);
-    }
-
-    #[test]
-    fn longest_crate_name_fits_min_card_width() {
-        // Calibrage MIN_CARD_W : le plus long nom de crate du workspace
-        // (earnest-subagent-bus, 20 chars) doit tenir en gras 17px dans la
-        // largeur utile d'une carte minimale (260 - 2*18 = 224 px).
-        let w = estimate_text_width("earnest-subagent-bus", 17.0, true);
-        assert!(w <= 224.0, "earnest-subagent-bus = {w} px > 224 px utile");
-    }
-}
+struct Obj { dict: Vec<u8>, stream: Option<Vec<u8>> }
+struct Doc { objs: BTreeMap<u32, Obj>, root: u32 }
 ```
+(`dict` ne contient jamais le mot-clé `stream` ; `stream` ne contient jamais les octets du dictionnaire.)
+
+Helpers privés, signatures exactes à respecter :
+- `fn find_sub(hay: &[u8], needle: &[u8], from: usize) -> Option<usize>`
+- `fn skip_ws(d: &[u8], mut i: usize) -> usize` — saute `\0 \t \n \x0c \r ` 
+- `fn parse_uint(d: &[u8], i: usize) -> Option<(u64, usize)>`
+- `fn match_ref(d: &[u8], i: usize) -> Option<(u32, u16, usize)>` — matche `N ws G ws R` et renvoie l'index **après** `R`
+- `fn match_obj_header(d: &[u8], i: usize) -> Option<(u32, u16, usize)>` — matche `N ws G ws obj` et renvoie l'index après `obj`
+- `fn is_delim(b: u8) -> bool` — `b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'`
+- `fn scan_int_objects(d: &[u8]) -> HashMap<u32, u32>` — pré-passe : tout objet dont le corps trimé est **exclusivement** un entier suivi de `endobj` → `num -> valeur` (résout `/Length` indirect)
+
+`fn parse_doc(path: &Path) -> Result<Doc, String>` — étapes exactes :
+1. `let bytes = std::fs::read(path).map_err(|e| format!("pdf: lecture impossible de {} : {e}", path.display()))?;`
+2. Si `!bytes.starts_with(b"%PDF")` → `Err(format!("pdf: {} n'est pas un fichier PDF (en-tête %PDF absent)", path.display()))`.
+3. `let ints = scan_int_objects(&bytes);`
+4. Boucle `i = 0` : `match_obj_header` → pour chaque objet trouvé, `parse_body(&bytes, after, &ints, num)` → insère dans `objs`. Avance `i` à la fin du corps. Si aucun header à `i`, `i += 1`.
+5. `parse_body` : chercher `endobj` (absent → `Err("pdf: objet {num} non terminé (endobj manquant)")`) ; chercher `stream` ; si `stream < endobj` → `dict = bytes[after..stream]`, consommer `\r\n` ou `\n`, `n = /Length` direct ou via `ints`, si introuvable → `Err("pdf: /Length irrésolu pour l'objet {num}")`, `stream_bytes = bytes[start..start+n]`. Sinon `dict = bytes[after..endobj]`, `stream = None`.
+6. **Rejets explicites** (contrat C4) : si un `dict` contient `/Type /ObjStm` → `Err("pdf: flux d'objets compressés (/Type /ObjStm) non supporté")` ; `/Type /XRef` → `Err("pdf: flux xref compressé (/Type /XRef) non supporté")`.
+7. Trailer : `find_sub(&bytes, b"trailer", 0)` → chercher `/Root` dans les 4096 octets suivants, `match_ref` → `root`. Si `/Encrypt` présent dans la zone trailer **ou** dans n'importe quel `dict` → `Err("pdf: document chiffré (/Encrypt) non supporté")`.
+8. Si pas de trailer : dernier recours = objet dont `dict` contient `/Type /Catalog`. Si aucun → `Err("pdf: catalogue /Root introuvable")`.
 

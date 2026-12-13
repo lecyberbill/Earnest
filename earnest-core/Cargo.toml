@@ -45,3 +45,4 @@ glob_ignore = { path = "../crates/glob-ignore" }
 flate2 = "1.1"
 expr_eval = { path = "../crates/expr-eval" }
 resvg = "0.45"
+zip = { version = "2", default-features = false, features = ["deflate"] }

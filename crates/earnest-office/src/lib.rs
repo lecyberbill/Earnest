@@ -13,5 +13,5 @@ pub mod xml;
 
 pub use docx::{DocxImage, DocxSection, DocxSpec, DocxTable, create_docx};
 pub use pptx::{PptxSlide, PptxSpec, PptxTable, create_pptx};
-pub use reader::{read_docx, read_xlsx};
+pub use reader::{read_docx, read_pptx, read_xlsx};
 pub use xlsx::{XlsxSheet, XlsxSpec, create_xlsx};

@@ -2773,6 +2773,7 @@ document.addEventListener('DOMContentLoaded', () => {
                             const oldStream = assistantBubble.querySelector('.live-token-stream');
                             if (oldStream) oldStream.remove();
                             const thoughtDiv = document.createElement('div');
+                            thoughtDiv.classList.add('thought-block');
                             thoughtDiv.style.color = 'var(--text-muted)';
                             thoughtDiv.style.fontStyle = 'italic';
                             const rawThought = `💭 ${payload.payload || ''}`;
@@ -3343,7 +3344,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     const tr = traces[i];
                     if (tr.step_type === 'thought') {
                         const d = document.createElement('div');
-                        d.className = 'markdown-body';
+                        d.className = 'markdown-body thought-block';
                         d.style.color = 'var(--text-muted)';
                         d.innerHTML = typeof marked !== 'undefined' ? marked.parse(`💭 ${tr.payload || ''}`) : escapeHtml(`💭 ${tr.payload || ''}`);
                         assistantBubble.appendChild(d);
@@ -4167,6 +4168,13 @@ document.addEventListener('DOMContentLoaded', () => {
     function openGovernanceApproval(approvalData) {
         currentPendingApproval = approvalData;
         govModalBody.innerHTML = '';
+        if (btnGovApprove) {
+            btnGovApprove.style.display = '';
+            btnGovApprove.disabled = false;
+        }
+        if (btnGovReject) {
+            btnGovReject.disabled = false;
+        }
 
         if (approvalData.type === 'architecture_review') {
             govModalTitle.textContent = window.t ? window.t('gov.modal_title_arch') : '🛡️ ARCHITECTURE & INVARIANTS REVIEW';
@@ -4259,6 +4267,12 @@ document.addEventListener('DOMContentLoaded', () => {
             `;
         }
 
+        if (govModalBody && currentPendingApproval && currentPendingApproval.type !== 'mode1_delegate' && currentPendingApproval.type !== 'shell_guard_blocked') {
+            const reasonWrap = document.createElement('div');
+            reasonWrap.style.cssText = 'margin-top:0.35rem;';
+            reasonWrap.innerHTML = '<input id="gov-reject-reason-input" type="text" placeholder="Motif optionnel en cas de refus…" style="width:100%;padding:0.4rem 0.55rem;border-radius:4px;border:1px solid var(--border-subtle);background:#0b0f19;color:var(--text-main);font-size:0.74rem;" />';
+            govModalBody.appendChild(reasonWrap);
+        }
         govApprovalModal.classList.add('open');
     }
 
@@ -4286,105 +4300,132 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
                 return;
             }
-            const reason = pending
-                ? prompt("Motif du refus (sera transmis à l'agent, laisser vide pour juste fermer) :", "")
-                : "";
-            if (reason === null) return;
+            const reasonInput = govModalBody ? govModalBody.querySelector('#gov-reject-reason-input') : null;
+            const reason = reasonInput ? reasonInput.value.trim() : '';
             govApprovalModal.classList.remove('open');
             currentPendingApproval = null;
-            if (pending && reason.trim() && agentPrompt) {
-                agentPrompt.value = `Revue refusée par l'utilisateur. Motif : ${reason.trim()}`;
+            if (pending && reason && agentPrompt) {
+                agentPrompt.value = `Revue refusée par l'utilisateur. Motif : ${reason}`;
                 executeAgentPrompt();
             }
         });
     }
 
+    const showGovNotice = (msg, isError = false) => {
+        console[isError ? 'error' : 'info']('[GOV]', msg);
+        const toast = document.createElement('div');
+        toast.textContent = msg;
+        toast.style.cssText = `
+            position: fixed; bottom: 28px; right: 20px; z-index: 99999;
+            padding: 0.65rem 1rem; border-radius: 6px; font-size: 0.8rem;
+            max-width: 420px; box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+            background: ${isError ? '#3f151b' : '#0f2922'};
+            border: 1px solid ${isError ? '#f87171' : '#34d399'};
+            color: ${isError ? '#fecaca' : '#d1fae5'};
+        `;
+        document.body.appendChild(toast);
+        setTimeout(() => toast.remove(), 4500);
+    };
+
     if (btnGovApprove) {
         btnGovApprove.addEventListener('click', async () => {
             if (!currentPendingApproval) return;
+            const pending = currentPendingApproval;
             const root = state.currentRoot || '.';
             let resumePrompt = "Approbation validée et scellée. Poursuis l'exécution.";
+            btnGovApprove.disabled = true;
+            if (btnGovReject) btnGovReject.disabled = true;
+
+            const fetchWithTimeout = (url, opts, timeoutMs = 8000) => {
+                const ctrl = new AbortController();
+                const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+                return fetch(url, { ...opts, signal: ctrl.signal }).finally(() => clearTimeout(timer));
+            };
 
             try {
-                if (currentPendingApproval.type === 'architecture_review') {
-                    const res = await fetch('/api/ide/governance/review_approve', {
+                if (pending.type === 'architecture_review') {
+                    const res = await fetchWithTimeout('/api/ide/governance/review_approve', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ root })
-                    });
+                    }, 15000);
                     const d = await res.json();
                     if (d.status === 'SEALED') {
                         if (d.active_model) {
                             await applyActiveModel(d.active_model);
                         }
-                        alert(`Architecture validée et scellée avec succès ! (Hash : ${d.sealed_hash.substring(0, 16)}...)\nLe projet est maintenant en Mode 2 Contraint.`);
+                        showGovNotice(`Architecture validée et scellée (${d.sealed_hash.substring(0, 12)}…) — Mode 2 Contraint.`);
                     } else {
-                        alert(`Erreur scellement : ${d.error || JSON.stringify(d)}`);
+                        showGovNotice(`Erreur scellement : ${d.error || JSON.stringify(d)}`, true);
                     }
-                } else if (currentPendingApproval.type === 'contract_mutation') {
-                    const res = await fetch('/api/ide/governance/mutation_approve', {
+                } else if (pending.type === 'contract_mutation') {
+                    const res = await fetchWithTimeout('/api/ide/governance/mutation_approve', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
                             root,
-                            target_contract_id: currentPendingApproval.target_contract_id,
-                            reason: currentPendingApproval.reason,
-                            diff: currentPendingApproval.diff,
-                            updated_probes: currentPendingApproval.updated_probes
+                            target_contract_id: pending.target_contract_id,
+                            reason: pending.reason,
+                            diff: pending.diff,
+                            updated_probes: pending.updated_probes
                         })
-                    });
+                    }, 15000);
                     const d = await res.json();
                     if (d.status === 'MUTATION_SEALED') {
-                        alert(`Mutation scellée dans l'audit log ! Nouveau hash SHA-256 : ${d.new_hash.substring(0, 16)}...`);
+                        showGovNotice(`Mutation scellée (hash : ${d.new_hash.substring(0, 12)}…).`);
                     }
-                } else if (currentPendingApproval.type === 'checkpoint_status') {
-                    await fetch('/api/ide/governance/retry_authorize', {
+                } else if (pending.type === 'checkpoint_status') {
+                    await fetchWithTimeout('/api/ide/governance/retry_authorize', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
-                            failed_probe_id: currentPendingApproval.failed_probe_id
+                            failed_probe_id: pending.failed_probe_id
                         })
                     });
-                    alert(`Tentative #4 autorisée pour la sonde ${currentPendingApproval.failed_probe_id}. L'agent peut reprendre.`);
-                } else if (currentPendingApproval.type === 'mode1_delegate') {
-                    const res = await fetch('/api/ide/governance/mode1_delegate_approve', {
+                    const pid = pending.failed_probe_id || '';
+                    const strat = pending.next_attempt_strategy || '';
+                    showGovNotice(`Tentative #4 autorisée pour ${pid || 'la sonde'}. Reprise en cours…`);
+                    resumePrompt = `Tentative #4 autorisée par l'utilisateur pour la sonde '${pid}'. Applique ta stratégie de reprise sans réécrire ce qui est déjà valide : ${strat}`;
+                } else if (pending.type === 'mode1_delegate') {
+                    const res = await fetchWithTimeout('/api/ide/governance/mode1_delegate_approve', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
                             root,
-                            brief: currentPendingApproval.brief || '',
-                            target_files: currentPendingApproval.target_files || '',
-                            verification_cmd: currentPendingApproval.verification_cmd || ''
+                            brief: pending.brief || '',
+                            target_files: pending.target_files || '',
+                            verification_cmd: pending.verification_cmd || ''
                         })
                     });
                     const d = await res.json();
                     if (d.active_model) {
                         await applyActiveModel(d.active_model);
                     }
-                    resumePrompt = `Exécute maintenant le brief validé de bout en bout et lance la vérification (${currentPendingApproval.verification_cmd || 'tests appropriés'}).`;
-                } else if (currentPendingApproval.type === 'shell_guard_blocked') {
-                    const targetWs = currentPendingApproval.workspace || root;
-                    const cmdToRetry = currentPendingApproval.full_command || '';
-                    await fetch('/api/ide/shell_guard/allow', {
+                    resumePrompt = `Exécute maintenant le brief validé de bout en bout et lance la vérification (${pending.verification_cmd || 'tests appropriés'}).`;
+                } else if (pending.type === 'shell_guard_blocked') {
+                    const targetWs = pending.workspace || root;
+                    const cmdToRetry = pending.full_command || '';
+                    await fetchWithTimeout('/api/ide/shell_guard/allow', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
                             root: targetWs,
                             full_command: cmdToRetry,
-                            command_name: currentPendingApproval.command_name || '',
-                            kind: currentPendingApproval.kind || 'interactive'
+                            command_name: pending.command_name || '',
+                            kind: pending.kind || 'interactive'
                         })
                     });
                     resumePrompt = `Commande débloquée par l'utilisateur pour cette session dans le dossier courant : tu peux relancer \`${cmdToRetry}\` via terminal_exec et poursuivre.`;
                 }
             } catch (err) {
-                alert(`Erreur validation gouvernance : ${err.message}`);
+                showGovNotice(`Erreur validation gouvernance : ${err.message}`, true);
             } finally {
-                const hadApproval = !!currentPendingApproval;
                 govApprovalModal.classList.remove('open');
                 currentPendingApproval = null;
-                await refreshGovernanceStatus();
-                if (hadApproval && agentPrompt) {
+                btnGovApprove.disabled = false;
+                if (btnGovReject) btnGovReject.disabled = false;
+                refreshGovernanceStatus().catch(() => {});
+                if (agentPrompt) {
                     agentPrompt.value = resumePrompt;
                     executeAgentPrompt();
                 }
@@ -4489,6 +4530,25 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             chatStream.scrollTop = chatStream.scrollHeight;
         } catch (_) {}
+    }
+
+    // Bascule afficher / masquer la réflexion (💭) — persistée en localStorage
+    const btnToggleThoughts = document.getElementById('btn-toggle-thoughts');
+    if (btnToggleThoughts) {
+        const applyThoughtsState = (hidden) => {
+            document.body.classList.toggle('hide-thoughts', hidden);
+            btnToggleThoughts.style.opacity = hidden ? '0.45' : '1';
+            btnToggleThoughts.style.borderColor = hidden ? 'rgba(148, 163, 184, 0.3)' : 'rgba(56, 189, 248, 0.5)';
+            btnToggleThoughts.title = hidden
+                ? 'Afficher la réflexion (💭 masquée)'
+                : 'Masquer la réflexion (💭 affichée)';
+        };
+        applyThoughtsState(localStorage.getItem('earnest_hide_thoughts') === '1');
+        btnToggleThoughts.addEventListener('click', () => {
+            const nextHidden = !document.body.classList.contains('hide-thoughts');
+            localStorage.setItem('earnest_hide_thoughts', nextHidden ? '1' : '0');
+            applyThoughtsState(nextHidden);
+        });
     }
 
     // Démarrage initial

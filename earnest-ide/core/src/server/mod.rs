@@ -2696,6 +2696,7 @@ Garde l'indentation appropriée.";
         // --- GOUVERNANCE PAR INVARIANTS : AUTORISATION ESSAI #4 (Point de Contrôle Réflexif) ---
         if path == "/api/ide/governance/retry_authorize" {
             let failed_probe_id = payload["failed_probe_id"].as_str().unwrap_or("");
+            ReActEngine::authorize_retry(failed_probe_id);
             // Débloque pour une tentative supplémentaire
             let resp = Response::from_string(serde_json::json!({
                 "status": "RETRY_AUTHORIZED",

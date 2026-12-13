@@ -762,3 +762,7 @@ code, pre, .terminal-output, .monaco-editor, #agent-prompt {
 ::-webkit-scrollbar-thumb:hover {
     background: #3f3f46;
 }
+
+body.hide-thoughts .thought-block {
+    display: none !important;
+}

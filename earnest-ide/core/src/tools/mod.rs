@@ -189,6 +189,28 @@ pub fn get_ide_tools_schemas() -> Vec<Value> {
         serde_json::json!({
             "type": "function",
             "function": {
+                "name": "atlas_query",
+                "description": "Interroge l'Atlas LSP réel (rust-analyzer, pyright, typescript-language-server, etc.) pour obtenir la carte exacte d'un fichier (symboles, types, plages de lignes), la signature/doc (hover), la définition ou toutes les références dans le projet avant de lire avec read_file.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {
+                            "type": "string",
+                            "enum": ["file", "hover", "definition", "references"],
+                            "description": "Type de requête Atlas : 'file' (liste hiérarchique des symboles et lignes, défaut), 'hover' (type et doc), 'definition' (aller à la définition), 'references' (tous les appels/usages)."
+                        },
+                        "path": { "type": "string", "description": "Chemin absolu ou relatif du fichier source" },
+                        "query": { "type": "string", "description": "Filtre optionnel sur le nom des symboles (pour action='file')" },
+                        "line": { "type": "integer", "description": "Numéro de ligne 1-based (requis pour hover, definition, references)" },
+                        "column": { "type": "integer", "description": "Numéro de colonne 1-based (optionnel, défaut: 1)" }
+                    },
+                    "required": ["path"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
                 "name": "terminal_exec",
                 "description": "Exécute une commande terminal (cargo, git, python, npm, tests) sur la machine hôte.",
                 "parameters": {

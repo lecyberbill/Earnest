@@ -1238,7 +1238,7 @@ impl<'a> ReActEngine<'a> {
                     }).to_string(), None)
                 }
             }
-            "read_file" | "grep_search" | "list_files" => {
+            "read_file" | "grep_search" | "list_files" | "atlas_query" => {
                 (Self::exec_readonly_tool(&self.workspace_root, name, args, policy), None)
             }
             "register_hook" => (self.tool_register_hook(args), None),
@@ -1855,6 +1855,122 @@ impl<'a> ReActEngine<'a> {
                     Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
                 }
             }
+            "atlas_query" => {
+                let raw_path = args["path"].as_str().unwrap_or("").trim();
+                if raw_path.is_empty() {
+                    return serde_json::json!({"status": "error", "error": "champ 'path' requis"}).to_string();
+                }
+                let action = args["action"].as_str().unwrap_or("file").trim();
+                let aliased = rewrite_shadow_worktree_alias(workspace_root, raw_path);
+                let (resolved, read_source) = if policy.mode == GovernanceMode::Constrained {
+                    let active_shadow = std::fs::read_to_string(workspace_root.join(".ide").join("active_shadow"))
+                        .ok()
+                        .map(|s| s.trim().replace('\\', "/"))
+                        .filter(|s| s.starts_with(".ide/shadows/") && !s.contains(".."))
+                        .unwrap_or_else(|| policy.shadow_env.path.clone());
+                    let shadow_candidate = workspace_root.join(&active_shadow).join(&aliased);
+                    if shadow_candidate.is_file() {
+                        (shadow_candidate, "shadow")
+                    } else if Path::new(&aliased).is_absolute() {
+                        (PathBuf::from(&aliased), "workspace")
+                    } else {
+                        (workspace_root.join(&aliased), "workspace")
+                    }
+                } else if Path::new(&aliased).is_absolute() {
+                    (PathBuf::from(&aliased), "workspace")
+                } else {
+                    (workspace_root.join(&aliased), "workspace")
+                };
+                let code = match std::fs::read_to_string(&resolved) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        return serde_json::json!({
+                            "status": "error",
+                            "error": format!("impossible de lire '{}': {}", resolved.display(), e)
+                        }).to_string();
+                    }
+                };
+                let abs_str = resolved.to_string_lossy().replace('\\', "/");
+                let Some(lang) = crate::lsp::client::detect_lang_for_path(&abs_str) else {
+                    return serde_json::json!({
+                        "status": "error",
+                        "error": format!("aucun serveur LSP configuré pour '{}'", raw_path)
+                    }).to_string();
+                };
+                let root_str = workspace_root.to_string_lossy().replace('\\', "/");
+                let lsp = crate::lsp::client::LspManager::global();
+                match action {
+                    "file" => match lsp.document_symbols(lang, &root_str, &abs_str, &code) {
+                        Ok(mut symbols) => {
+                            if let Some(q) = args["query"].as_str().map(str::trim).filter(|q| !q.is_empty()) {
+                                let needle = q.to_lowercase();
+                                fn filter_syms(items: Vec<Value>, needle: &str) -> Vec<Value> {
+                                    let mut out = Vec::new();
+                                    for mut item in items {
+                                        let name_match = item["name"].as_str().unwrap_or("").to_lowercase().contains(needle);
+                                        let children = item["children"].as_array().cloned().unwrap_or_default();
+                                        let filtered_children = filter_syms(children, needle);
+                                        if name_match || !filtered_children.is_empty() {
+                                            if let Some(obj) = item.as_object_mut() {
+                                                obj.insert("children".to_string(), Value::Array(filtered_children));
+                                            }
+                                            out.push(item);
+                                        }
+                                    }
+                                    out
+                                }
+                                symbols = filter_syms(symbols, &needle);
+                            }
+                            serde_json::json!({
+                                "status": "ok",
+                                "action": "file",
+                                "language": lang,
+                                "source": read_source,
+                                "path": raw_path,
+                                "symbols": symbols
+                            }).to_string()
+                        }
+                        Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                    },
+                    "hover" | "definition" | "references" => {
+                        let Some(line) = args["line"].as_u64().filter(|&l| l >= 1) else {
+                            return serde_json::json!({
+                                "status": "error",
+                                "error": format!("champ 'line' (>= 1) requis pour action='{}'", action)
+                            }).to_string();
+                        };
+                        let col = args["column"].as_u64().unwrap_or(1).max(1);
+                        match action {
+                            "hover" => serde_json::json!({
+                                "status": "ok",
+                                "action": "hover",
+                                "language": lang,
+                                "contents": lsp.hover(lang, &root_str, &abs_str, &code, line, col).unwrap_or_default()
+                            }).to_string(),
+                            "definition" => serde_json::json!({
+                                "status": "ok",
+                                "action": "definition",
+                                "language": lang,
+                                "locations": lsp.definition(lang, &root_str, &abs_str, &code, line, col).unwrap_or_default()
+                            }).to_string(),
+                            "references" => match lsp.references(lang, &root_str, &abs_str, &code, line, col) {
+                                Ok(refs) => serde_json::json!({
+                                    "status": "ok",
+                                    "action": "references",
+                                    "language": lang,
+                                    "references": refs
+                                }).to_string(),
+                                Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                            },
+                            _ => unreachable!(),
+                        }
+                    }
+                    other => serde_json::json!({
+                        "status": "error",
+                        "error": format!("action atlas_query inconnue '{}' (attendu: file, hover, definition, references)", other)
+                    }).to_string(),
+                }
+            }
             _ => serde_json::json!({"status": "error", "error": format!("Outil inconnu : {}", name)}).to_string(),
         }
     }
@@ -1912,7 +2028,7 @@ impl<'a> ReActEngine<'a> {
             // Mode 3 (Architecture / Spec-First) : STRICTEMENT AUCUN write_file / edit_file / terminal_exec
             // Contrainte 2 : kb_search et consultation autorisés
             GovernanceMode::Architecture => {
-                let allowed_std = ["read_file", "list_files", "find_files", "grep_search", "workspace_map", "web_search", "fact_check", "web_fetch", "read_pdf", "read_docx", "read_image", "eval_expr", "update_plan", "ask_user", "ask_user_question", "store_memory", "recall_memory", "recall_recent_runs", "kb_list_products", "kb_search", "list_hooks", "list_slash_commands", "register_hook", "register_slash_command", "spawn_subagents_batch"];
+                let allowed_std = ["read_file", "list_files", "find_files", "grep_search", "workspace_map", "atlas_query", "web_search", "fact_check", "web_fetch", "read_pdf", "read_docx", "read_image", "eval_expr", "update_plan", "ask_user", "ask_user_question", "store_memory", "recall_memory", "recall_recent_runs", "kb_list_products", "kb_search", "list_hooks", "list_slash_commands", "register_hook", "register_slash_command", "spawn_subagents_batch"];
                 let allowed_gov = ["add_invariant", "submit_invariants", "request_architecture_review", "symbol_search"];
 
                 let mut tools: Vec<Value> = std_tools.into_iter()
@@ -1933,7 +2049,7 @@ impl<'a> ReActEngine<'a> {
 
             // Mode 2 (Contraint / Invariants & Shadow Sandbox)
             GovernanceMode::Constrained => {
-                let allowed_std = ["read_file", "list_files", "find_files", "grep_search", "workspace_map", "web_search", "fact_check", "web_fetch", "read_pdf", "read_docx", "read_image", "eval_expr", "browser_open", "browser_click", "browser_type", "browser_scroll", "browser_wait", "browser_eval", "browser_screenshot", "browser_close", "update_plan", "ask_user", "ask_user_question", "store_memory", "recall_memory", "recall_recent_runs", "kb_list_products", "kb_search", "kb_propose", "register_hook", "list_hooks", "remove_hook", "register_slash_command", "list_slash_commands", "remove_slash_command", "spawn_subagent", "spawn_subagents_batch", "delegate_worker_batch"];
+                let allowed_std = ["read_file", "list_files", "find_files", "grep_search", "workspace_map", "atlas_query", "web_search", "fact_check", "web_fetch", "read_pdf", "read_docx", "read_image", "eval_expr", "browser_open", "browser_click", "browser_type", "browser_scroll", "browser_wait", "browser_eval", "browser_screenshot", "browser_close", "update_plan", "ask_user", "ask_user_question", "store_memory", "recall_memory", "recall_recent_runs", "kb_list_products", "kb_search", "kb_propose", "register_hook", "list_hooks", "remove_hook", "register_slash_command", "list_slash_commands", "remove_slash_command", "spawn_subagent", "spawn_subagents_batch", "delegate_worker_batch"];
                 let allowed_gov = ["write_code", "shadow_check", "shadow_copy", "shadow_validate_and_merge", "query_invariants", "request_contract_mutation", "ask_architect", "symbol_search"];
 
                 let mut tools: Vec<Value> = std_tools.into_iter()
@@ -2248,7 +2364,7 @@ impl<'a> ReActEngine<'a> {
             Politique active : {}\n\n\
             Règles impératives :\n\
             1. Avant de coder sur une technologie de niche, consulte 'kb_search'.\n\
-            2. Examine scrupuleusement le code existant avec 'read_file' et 'list_files'.\n\
+            2. Examine scrupuleusement le code existant avec 'atlas_query' (carte LSP exacte des symboles, plages de lignes, signatures et références), 'read_file' et 'list_files' avant de modifier.\n\
             3. En cas de bug, découverte ou piège résolu, transmets-le dans la base d'expérience via 'kb_propose'.\n\
             4. Respecte strictement les règles du mode de gouvernance actif.\n\
             5. Mémoire projet : consulte '.ide/atlas.md' avec 'read_file' s'il existe (en Mode 1 Normal, tu peux le mettre à jour aux jalons ; en Mode 2 Contraint, utilise plutôt 'store_memory' sans détourner 'write_code' pour de la documentation hors contrat).\n\
@@ -2631,7 +2747,7 @@ impl<'a> ReActEngine<'a> {
 
             // Exécution des outils demandés (parallèle si plusieurs appels read-only)
             let all_readonly_batch = chat_res.tool_calls.len() > 1
-                && chat_res.tool_calls.iter().all(|c| matches!(c.name.as_str(), "read_file" | "list_files" | "grep_search"));
+                && chat_res.tool_calls.iter().all(|c| matches!(c.name.as_str(), "read_file" | "list_files" | "grep_search" | "atlas_query"));
 
             let batch_results: Vec<(String, Option<String>)> = if all_readonly_batch {
                 let mut results: Vec<Option<(String, Option<String>)>> = vec![None; chat_res.tool_calls.len()];
@@ -4305,6 +4421,9 @@ impl<'a> SubAgentRunner<'a> {
                     Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
                 }
             }
+            "atlas_query" => {
+                ReActEngine::exec_readonly_tool(&ws_root, "atlas_query", args, &PolicyConfig::default())
+            }
             "web_search" => {
                 let query = args["query"].as_str().unwrap_or("");
                 let max = args["max_results"].as_u64().unwrap_or(5) as usize;
@@ -5405,5 +5524,53 @@ mod extended_autonomy_tests {
             &mut fc,
         );
         assert!(blocked_resp.contains("non autorisé"));
+    }
+
+    #[test]
+    fn atlas_query_schema_and_explicit_errors() {
+        let conn = crate::db::connection::init_db(None).unwrap();
+        let router = crate::llm::router::LLMRouter::from_db(&conn);
+        let engine = ReActEngine::new(&conn, &router, ".");
+
+        for mode in [GovernanceMode::Normal, GovernanceMode::Architecture, GovernanceMode::Constrained] {
+            let policy = PolicyConfig { mode: mode.clone(), ..PolicyConfig::default() };
+            let tools = engine.get_tools_for_policy(&policy);
+            assert!(
+                tools.iter().any(|t| t["function"]["name"].as_str() == Some("atlas_query")),
+                "atlas_query doit être exposé dans le mode {:?}",
+                mode
+            );
+        }
+
+        let policy = PolicyConfig::default();
+        let missing_path: Value = serde_json::from_str(&ReActEngine::exec_readonly_tool(
+            Path::new("."),
+            "atlas_query",
+            &serde_json::json!({"path": ""}),
+            &policy,
+        ))
+        .unwrap();
+        assert_eq!(missing_path["status"], "error");
+
+        let missing_file: Value = serde_json::from_str(&ReActEngine::exec_readonly_tool(
+            Path::new("."),
+            "atlas_query",
+            &serde_json::json!({"path": "fichier_inexistant_xyz.rs"}),
+            &policy,
+        ))
+        .unwrap();
+        assert_eq!(missing_file["status"], "error");
+
+        let tmp_path = std::env::temp_dir().join("earnest_atlas_query_test.rs");
+        std::fs::write(&tmp_path, "pub fn dummy() {}\n").unwrap();
+        let unknown_action: Value = serde_json::from_str(&ReActEngine::exec_readonly_tool(
+            tmp_path.parent().unwrap(),
+            "atlas_query",
+            &serde_json::json!({"path": tmp_path.to_string_lossy(), "action": "bogus"}),
+            &policy,
+        ))
+        .unwrap();
+        let _ = std::fs::remove_file(&tmp_path);
+        assert_eq!(unknown_action["status"], "error");
     }
 }

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Installeur graphique simple pour la suite Earnest (IDE, Cockpit, BCPE KB, MCPs).
     Configure automatiquement les binaires, le PATH, la cle du coffre Chromatix et les variables d'environnement.
@@ -95,6 +95,23 @@ function Invoke-EarnestInstall {
     New-Item -ItemType Directory -Force -Path $binDir, $dataDir, $vaultsDir | Out-Null
     & $OnLog "Dossiers crees : $TargetDir"
 
+    # Arreter proprement d'eventuels processus Earnest en cours pour debloquer le remplacement des .exe
+    $procNames = @("earnest-ide-desktop", "earnest-desktop", "earnest-core", "earnest", "kb", "earnest_gov_mcp", "wf-mcp")
+    $stoppedAny = $false
+    foreach ($pn in $procNames) {
+        $procs = Get-Process -Name $pn -ErrorAction SilentlyContinue
+        foreach ($pr in $procs) {
+            try {
+                Stop-Process -Id $pr.Id -Force -ErrorAction Stop
+                $stoppedAny = $true
+                & $OnLog "Processus arrete pour mise a jour : $pn (PID $($pr.Id))"
+            } catch {
+                & $OnLog "[Avertissement] Impossible d'arreter $pn (PID $($pr.Id)) : $($_.Exception.Message)"
+            }
+        }
+    }
+    if ($stoppedAny) { Start-Sleep -Milliseconds 500 }
+
     $copied = @()
     $wanted = @()
     if ($InstallIde) {
@@ -148,24 +165,34 @@ function Invoke-EarnestInstall {
 
     if ($GenerateMcpJson) {
         $mcpPath = Join-Path $TargetDir "mcp.json"
-        $mcpObj = [ordered]@{
-            mcpServers = [ordered]@{
-                "earnest-governance" = @{
-                    command = (Join-Path $binDir "earnest_gov_mcp.exe")
-                    args = @()
+        $servers = [ordered]@{}
+        if (Test-Path $mcpPath) {
+            try {
+                $existingMcp = Get-Content -Path $mcpPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ($existingMcp -and $existingMcp.mcpServers) {
+                    foreach ($prop in $existingMcp.mcpServers.PSObject.Properties) {
+                        $servers[$prop.Name] = $prop.Value
+                    }
                 }
-                "earnest-wfl" = @{
-                    command = (Join-Path $binDir "wf-mcp.exe")
-                    args = @()
-                }
-                "earnest-bcpe" = @{
-                    command = (Join-Path $binDir "kb.exe")
-                    args = @("--db", $kbDbDst, "mcp")
-                }
+            } catch {
+                & $OnLog "[Avertissement] mcp.json existant illisible, regeneration propre."
             }
         }
-        $mcpObj | ConvertTo-Json -Depth 5 | Set-Content -Path $mcpPath -Encoding UTF8
-        & $OnLog "Configuration MCP generee : $mcpPath"
+        $servers["earnest-governance"] = @{
+            command = (Join-Path $binDir "earnest_gov_mcp.exe")
+            args = @()
+        }
+        $servers["earnest-wfl"] = @{
+            command = (Join-Path $binDir "wf-mcp.exe")
+            args = @()
+        }
+        $servers["earnest-bcpe"] = @{
+            command = (Join-Path $binDir "kb.exe")
+            args = @("--db", $kbDbDst, "mcp")
+        }
+        $mcpObj = [ordered]@{ mcpServers = $servers }
+        $mcpObj | ConvertTo-Json -Depth 6 | Set-Content -Path $mcpPath -Encoding UTF8
+        & $OnLog "Configuration MCP generee/mise a jour : $mcpPath"
     }
 
     if ($CreateShortcuts) {
@@ -232,7 +259,14 @@ function Invoke-EarnestInstall {
 }
 
 if ($Silent) {
-    $key = if ([string]::IsNullOrWhiteSpace($VaultKey)) { New-RandomVaultKey } else { $VaultKey }
+    $existingSilentKey = [Environment]::GetEnvironmentVariable("EARNEST_VAULT_KEY", "User")
+    $key = if (-not [string]::IsNullOrWhiteSpace($VaultKey)) {
+        $VaultKey
+    } elseif (-not [string]::IsNullOrWhiteSpace($existingSilentKey)) {
+        $existingSilentKey
+    } else {
+        New-RandomVaultKey
+    }
     Invoke-EarnestInstall -TargetDir $InstallDir -MasterKey $key -OllamaUrl $OllamaHost -NumCtx $OllamaNumCtx `
         -InstallIde $true -InstallCockpit $true -InstallKb $true -InstallMcps $true `
         -ConfigurePath $true -CreateShortcuts (-not $SkipShortcuts) -GenerateMcpJson $true -InstallWhisper ([bool]$WithWhisper) | Out-Null

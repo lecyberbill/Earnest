@@ -529,11 +529,21 @@ impl Graft {
     }
 }
 
-/// Retire l'entree `/Length ...` d'un dictionnaire stream et reinjecte `/Length {len}` en direct.
+/// Retire l'entree exacte `/Length ...` (jamais `/Length1`, `/Length2`, etc.) d'un dictionnaire stream et reinjecte `/Length {len}` en direct.
 fn ensure_stream_length(dict: &[u8], len: usize) -> Vec<u8> {
     let mut cleaned = dict.to_vec();
-    if let Some(pos) = find_sub(&cleaned, b"/Length", 0) {
-        let mut end = skip_ws(&cleaned, pos + 7);
+    let mut from = 0usize;
+    while let Some(pos) = find_sub(&cleaned, b"/Length", from) {
+        let after_name = pos + 7;
+        let boundary_ok = match cleaned.get(after_name).copied() {
+            None => true,
+            Some(b) => !(b.is_ascii_alphanumeric() || b == b'_' || b == b'.'),
+        };
+        if !boundary_ok {
+            from = after_name;
+            continue;
+        }
+        let mut end = skip_ws(&cleaned, after_name);
         if let Some((_, _, after_ref)) = match_ref(&cleaned, end) {
             end = after_ref;
         } else if let Some((_, after_num)) = parse_uint(&cleaned, end) {
@@ -543,6 +553,7 @@ fn ensure_stream_length(dict: &[u8], len: usize) -> Vec<u8> {
         next.extend_from_slice(&cleaned[..pos]);
         next.extend_from_slice(&cleaned[end..]);
         cleaned = next;
+        from = pos;
     }
     let trimmed_end = cleaned
         .iter()

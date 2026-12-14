@@ -97,7 +97,13 @@ pub struct ReActResult {
     pub backend_used: String,
 }
 
-fn record_passed_contracts(workspace_root: &Path, inv_file: &InvariantsFile, primary_contract_id: &str) {
+fn record_passed_contracts(
+    workspace_root: &Path,
+    inv_file: &InvariantsFile,
+    primary_contract_id: &str,
+    primary_target_file: &str,
+    merged_files: &[String],
+) {
     let path = workspace_root.join(".ide").join("passed_contracts.json");
     let mut list: Vec<String> = std::fs::read_to_string(&path)
         .ok()
@@ -107,10 +113,24 @@ fn record_passed_contracts(workspace_root: &Path, inv_file: &InvariantsFile, pri
     if !primary.is_empty() && !list.iter().any(|x| x == primary) {
         list.push(primary.to_string());
     }
+    let primary_tf_norm = primary_target_file.trim().replace('\\', "/");
     for c in &inv_file.contracts {
-        let tf = c.target_file.trim();
-        let exists = tf.is_empty() || workspace_root.join(tf).is_file();
-        if exists && !list.iter().any(|x| x == &c.id) {
+        let tf = c.target_file.trim().replace('\\', "/");
+        if tf.is_empty() {
+            continue;
+        }
+        let non_empty_on_disk = std::fs::metadata(workspace_root.join(&tf))
+            .map(|m| m.is_file() && m.len() > 0)
+            .unwrap_or(false);
+        if !non_empty_on_disk {
+            continue;
+        }
+        let touched = tf == primary_tf_norm
+            || merged_files.iter().any(|mf| {
+                let m = mf.trim().replace('\\', "/");
+                m == tf || (m.ends_with('/') && tf.starts_with(&m))
+            });
+        if touched && !list.iter().any(|x| x == &c.id) {
             list.push(c.id.clone());
         }
     }
@@ -588,10 +608,11 @@ impl<'a> ReActEngine<'a> {
                     for p in &target_contract.probes {
                         failure_counts.remove(&p.probe_id);
                     }
+                    let merged_files = runner.list_shadow_staged_files();
                     let _ = runner.cleanup_shadow_worktree();
                     let _ = std::fs::remove_file(self.workspace_root.join(".ide").join("active_shadow"));
                     let _ = std::fs::remove_file(self.workspace_root.join(".ide").join("SESSION_HANDOFF.md"));
-                    record_passed_contracts(&self.workspace_root, &inv_file, &target_contract_id);
+                    record_passed_contracts(&self.workspace_root, &inv_file, &target_contract_id, target_file, &merged_files);
                     self.run_ide_hooks("post_write_code");
                     (serde_json::json!({
                         "status": "SUCCESS",
@@ -1144,10 +1165,11 @@ impl<'a> ReActEngine<'a> {
                     for p in &target_contract.probes {
                         failure_counts.remove(&p.probe_id);
                     }
+                    let merged_files = runner.list_shadow_staged_files();
                     let _ = runner.cleanup_shadow_worktree();
                     let _ = std::fs::remove_file(self.workspace_root.join(".ide").join("active_shadow"));
                     let _ = std::fs::remove_file(self.workspace_root.join(".ide").join("SESSION_HANDOFF.md"));
-                    record_passed_contracts(&self.workspace_root, &inv_file, &target_contract_id);
+                    record_passed_contracts(&self.workspace_root, &inv_file, &target_contract_id, &target_file, &merged_files);
                     self.run_ide_hooks("post_write_code");
                     (serde_json::json!({
                         "status": "SUCCESS",

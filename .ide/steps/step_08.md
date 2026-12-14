@@ -1,9 +1,15 @@
-## Étape 7 — `manip.rs` : tests C3 + C4
+## Étape 7 — `earnest-core/src/engine/react.rs` : test de non-régression
 
-- **C3** `#[test] fn split_pdf_respects_requested_order()` : `synth_pdf(2, "ORD", false)` → `split_pdf(&p, "2,1", &out)` → `Ok(2)` ; fichier contient `"/Count 2"` ; `pos("ORD text 2") < pos("ORD text 1")`.
-- **C4** `#[test] fn rejects_encrypted_objstm_out_of_bounds_and_empty_spec()` :
-  * `/Encrypt` : `synth_pdf(1,...)` + injecter ` /Encrypt << /Filter /Standard >>` dans le trailer avant `trailer` → `merge_pdfs` → `Err` contenant `Encrypt`.
-  * `/Type /ObjStm` : injecter un objet `<< /Type /ObjStm /N 1 /First 0 /Length 0 >>` → `Err` contenant `ObjStm`.
-  * hors bornes : `split_pdf(&p, "5", &out)` sur 2 pages → `Err` contenant `hors bornes`.
-  * spec vide : `split_pdf(&p, "   ", &out)` → `Err` ; `merge_pdfs(&[], &out)` → `Err`.
+Fichier : `earnest-core/src/engine/react.rs`, dans `pdf_merge_split_crop_dispatch_and_paranoid_block` (l.2147). `stage_only: true`.
+
+1. Après le bloc `"pdf_crop"` (l.2224-2240), ajouter un bloc `"pdf_rotate"` sur le même modèle : construire un PDF temp via `earnest_pdf::create_pdf`, appeler le dispatch avec `{"input": ..., "degrees": 90, "output": ...}`, asserter que le fichier de sortie existe et que le résultat contient `"page(s) conservée(s)"`.
+2. Ligne 2241 : remplacer
+`for tool in ["pdf_merge", "pdf_split", "pdf_crop"] {`
+par
+`for tool in ["pdf_merge", "pdf_split", "pdf_crop", "pdf_rotate"] {`
+
+**Vérification (sonde C3)** :
+`cargo test --manifest-path earnest-core/Cargo.toml --lib engine::react::tests::pdf_merge_split_crop_dispatch_and_paranoid_block`
+
+---
 

@@ -1,12 +1,12 @@
-## Étape 4 — `manip.rs` : `pub fn merge_pdfs`
+## Étape 4 — `crates/earnest-pdf/src/lib.rs` : réexport
 
-```rust
-pub fn merge_pdfs(inputs: &[&Path], output: &Path) -> Result<usize, String>
-```
-1. `if inputs.is_empty() { return Err("pdf_merge: aucun fichier d'entrée fourni".to_string()); }`
-2. `let docs: Vec<Doc> = inputs.iter().map(|p| parse_doc(p)).collect::<Result<_, _>>()?;`
-3. `let pages_per_doc: Vec<Vec<PageRef>> = docs.iter().map(document_pages).collect::<Result<_, _>>()?;`
-4. `let selection: Vec<(usize, usize)> = ` produit cartésien en préservant l'ordre des `inputs` puis des pages.
-5. `if selection.is_empty() { return Err("pdf_merge: aucune page à fusionner".to_string()); }`
-6. `build(&docs, &selection, output)?;` puis `Ok(selection.len())`.
+Fichier : `crates/earnest-pdf/src/lib.rs` (modification, `stage_only: true`).
+Ligne 34 : remplacer
+`pub use manip::{crop_pdf, merge_pdfs, split_pdf};`
+par
+`pub use manip::{crop_pdf, merge_pdfs, rotate_pdf, split_pdf};`
+
+**Vérification (sonde C2)** : `cargo build --manifest-path crates/earnest-pdf/Cargo.toml` (0 erreur, `#![forbid(unsafe_code)]` intact l.1).
+
+---
 

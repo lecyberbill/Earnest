@@ -832,6 +832,22 @@ fn handle_request(mut req: tiny_http::Request) {
                 })
                 .unwrap_or((false, "off"));
 
+            let passed_contracts: Vec<String> = fs::read_to_string(root_path.join(".ide").join("passed_contracts.json"))
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
+            let active_shadow_rel = fs::read_to_string(root_path.join(".ide").join("active_shadow"))
+                .ok()
+                .map(|s| s.trim().replace('\\', "/"))
+                .filter(|s| s.starts_with(".ide/shadows/") && !s.contains(".."))
+                .unwrap_or_else(|| policy.shadow_env.path.clone());
+            let shadow_pending_files: Vec<String> = if root_path.join(&active_shadow_rel).is_dir() {
+                crate::governance::ShadowRunner::new(&root_path, &active_shadow_rel, policy.shadow_env.timeout_ms)
+                    .list_shadow_staged_files()
+            } else {
+                Vec::new()
+            };
+
             let out = serde_json::json!({
                 "mode": policy.mode,
                 "version": policy.version,
@@ -840,6 +856,8 @@ fn handle_request(mut req: tiny_http::Request) {
                 "audit_log": policy.audit_log,
                 "integrity": integrity_status,
                 "contracts": contracts_summary,
+                "passed_contracts": passed_contracts,
+                "shadow_pending_files": shadow_pending_files,
                 "audit_entries_count": audit_entries.len(),
                 "shadow_env": policy.shadow_env,
                 "guardrails": policy.guardrails,
@@ -856,7 +874,13 @@ fn handle_request(mut req: tiny_http::Request) {
 
         if path == "/api/ide/governance/shadow_diff" {
             let root_str = query.get("root").map(|s| s.as_str()).unwrap_or(".");
-            let shadow_dir = PathBuf::from(root_str).join(".ide").join("shadow_worktree");
+            let root_pb = PathBuf::from(root_str);
+            let active_rel = fs::read_to_string(root_pb.join(".ide").join("active_shadow"))
+                .ok()
+                .map(|s| s.trim().replace('\\', "/"))
+                .filter(|s| s.starts_with(".ide/shadows/") && !s.contains(".."))
+                .unwrap_or_else(|| ".ide/shadow_worktree".to_string());
+            let shadow_dir = root_pb.join(active_rel);
             let out = if shadow_dir.exists() {
                 let status_out = crate::hidden_command("git")
                     .args(["status", "--porcelain", "-uall"])
@@ -2584,6 +2608,7 @@ Garde l'indentation appropriée.";
                     // Transition d'état : Passage en Mode 2 Contraint
                     policy.mode = crate::governance::GovernanceMode::Constrained;
                     pm.save(&policy).ok();
+                    let _ = fs::write(root_path.join(".ide").join("passed_contracts.json"), "[]");
                     let active_model = get_connection(None)
                         .ok()
                         .and_then(|conn| sync_dual_head_active_model(&conn, &root_path, &policy.mode));

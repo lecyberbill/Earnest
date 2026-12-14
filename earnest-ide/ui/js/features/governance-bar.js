@@ -7,6 +7,8 @@ export function updateGovernanceContractsBar(data, rootPath) {
 
     const mode = data?.mode || 'normal';
     const contracts = data?.contracts?.contracts || [];
+    const passedSet = new Set(Array.isArray(data?.passed_contracts) ? data.passed_contracts : []);
+    const shadowPending = Array.isArray(data?.shadow_pending_files) ? data.shadow_pending_files : [];
     if (mode === 'normal' && contracts.length === 0) {
         bar.style.display = 'none';
         bar.innerHTML = '';
@@ -30,13 +32,30 @@ export function updateGovernanceContractsBar(data, rootPath) {
         empty.textContent = 'Aucun contrat scellé';
         badgesWrap.appendChild(empty);
     } else {
+        const pendingContracts = [];
         contracts.forEach(c => {
+            const cid = c.id || 'C?';
+            const isPassed = mode === 'constrained' && passedSet.has(cid);
+            if (mode === 'constrained' && !isPassed) pendingContracts.push(cid);
             const chip = document.createElement('span');
-            chip.style.cssText = 'background:rgba(56,189,248,0.12);border:1px solid rgba(56,189,248,0.35);color:#e0f2fe;padding:1px 6px;border-radius:4px;font-size:0.66rem;font-family:var(--font-mono);';
-            chip.title = `${c.target_file || ''} (${c.probes_count || 1} sonde(s), ${c.criticality || 'high'})`;
-            chip.textContent = c.id || 'C?';
+            chip.style.cssText = isPassed
+                ? 'background:rgba(74,222,128,0.18);border:1px solid rgba(74,222,128,0.55);color:#86efac;padding:1px 6px;border-radius:4px;font-size:0.66rem;font-family:var(--font-mono);font-weight:700;'
+                : 'background:rgba(56,189,248,0.12);border:1px solid rgba(56,189,248,0.35);color:#e0f2fe;padding:1px 6px;border-radius:4px;font-size:0.66rem;font-family:var(--font-mono);';
+            chip.title = `${c.target_file || ''} (${c.probes_count || 1} sonde(s), ${c.criticality || 'high'})${isPassed ? ' — Validé et fusionné ✅' : ''}`;
+            chip.textContent = isPassed ? `✓ ${cid}` : cid;
             badgesWrap.appendChild(chip);
         });
+
+        if (mode === 'constrained' && (pendingContracts.length > 0 || shadowPending.length > 0)) {
+            const warn = document.createElement('span');
+            const parts = [];
+            if (pendingContracts.length > 0) parts.push(`${pendingContracts.length} contrat(s) non fusionné(s) (${pendingContracts.join(', ')})`);
+            if (shadowPending.length > 0) parts.push(`${shadowPending.length} fichier(s) encore en shadow (${shadowPending.slice(0, 4).join(', ')})`);
+            warn.style.cssText = 'background:rgba(245,158,11,0.18);border:1px solid rgba(245,158,11,0.55);color:#fcd34d;padding:1px 6px;border-radius:4px;font-size:0.66rem;font-family:var(--font-mono);cursor:help;';
+            warn.textContent = '⚠️ En cours';
+            warn.title = `Travail non terminé : ${parts.join(' · ')}. Tape "poursuis" si l'agent s'est arrêté.`;
+            badgesWrap.appendChild(warn);
+        }
     }
     bar.appendChild(badgesWrap);
 

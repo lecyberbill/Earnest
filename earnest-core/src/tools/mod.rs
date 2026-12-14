@@ -1192,6 +1192,23 @@ pub fn get_primitive_tools_schemas() -> Vec<Value> {
                     "required": ["input", "x0", "y0", "x1", "y1", "output"]
                 }
             }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "pdf_rotate",
+                "description": "Pivote les pages d'un PDF (/Rotate) de 90, 180 ou 270 degrés. Toute autre valeur d'angle est rejetée explicitement (aucun fallback silencieux).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "input": { "type": "string", "description": "Chemin du PDF source" },
+                        "degrees": { "type": "integer", "enum": [90, 180, 270], "description": "Angle de rotation en degrés (90, 180 ou 270)" },
+                        "page_spec": { "type": "string", "description": "Optionnel : pages à pivoter (ex: '1-2' ou 'all', défaut: toutes)" },
+                        "output": { "type": "string", "description": "Chemin du PDF tourné à créer" }
+                    },
+                    "required": ["input", "degrees", "output"]
+                }
+            }
         })
     ]
 }

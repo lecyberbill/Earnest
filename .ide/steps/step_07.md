@@ -1,19 +1,44 @@
-## Étape 6 — `manip.rs` : tests C1 + C2 (`mod tests`)
+## Étape 6 — `earnest-core/src/engine/react.rs` : garde paranoid + arm + listes
 
-Helper de fixture (dans `mod tests`, `use super::*;`) :
+Fichier : `earnest-core/src/engine/react.rs` (modification, `stage_only: true`). Quatre insertions :
+
+1. **Garde paranoid** (l.205) : après `| "pdf_crop"`, ajouter `| "pdf_rotate"`.
+2. **Arm de dispatch** : après la fermeture de l'arm `"pdf_crop"` (l.730, avant `"read_image"` l.731), insérer :
 ```rust
-fn synth_pdf(pages: usize, marker: &str, inherit: bool) -> Vec<u8>
+"pdf_rotate" => {
+    let input = fn_args
+        .get("input")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "pdf_rotate: paramètre 'input' requis.".to_string())?;
+    let output = fn_args
+        .get("output")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "pdf_rotate: paramètre 'output' requis.".to_string())?;
+    let degrees = fn_args
+        .get("degrees")
+        .and_then(|v| v.as_i64())
+        .ok_or_else(|| "pdf_rotate: paramètre 'degrees' (entier) requis.".to_string())?;
+    let degrees = i32::try_from(degrees)
+        .map_err(|_| format!("pdf_rotate: angle invalide {degrees} (valeurs acceptées : 90, 180, 270)"))?;
+    let page_spec = fn_args.get("page_spec").and_then(|v| v.as_str());
+    let in_path = guard_path(input, true)?;
+    let out_path = guard_path(output, false)?;
+    let n = earnest_pdf::rotate_pdf(in_path, degrees, page_spec, out_path)
+        .map_err(|e| format!("pdf_rotate: {e}"))?;
+    format!("PDF pivoté : {n} page(s) conservée(s), rotation {degrees}° appliquée.")
+}
 ```
-PDF minimal valide produit **en dur** : ids `1=Catalog`, `2=Pages`, puis pour i in 1..=pages : `page_id = 1 + 2*i`, `content_id = 2 + 2*i`. Si `inherit` : le dict `/Pages` porte `/MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >>` et chaque `/Page` n'a NI `/MediaBox` NI `/Resources`. Sinon chaque `/Page` les porte. Content stream non compressé : `BT /F1 12 Tf 72 700 Td ({marker} text {i}) Tj ET`. Terminer par une table `xref` correcte + `trailer << /Size N /Root 1 0 R >>` + `startxref` + `%%EOF`.
+3. **Liste mutative** (l.1342) : ajouter `| "pdf_rotate"` après `| "pdf_crop"`.
+4. **Liste `record_file`** (l.1346) : ajouter `| "pdf_rotate"` après `| "pdf_crop"`, **et** étendre le lookup pour couvrir `output` :
+```rust
+let produced = fn_args
+    .get("path")
+    .or_else(|| fn_args.get("file_path"))
+    .or_else(|| fn_args.get("output"))
+    .and_then(|v| v.as_str());
+```
 
-- **C1** `#[test] fn merge_two_multipage_pdfs_keeps_all_pages_and_markers()` :
-  * `a = synth_pdf(2, "DOCA", false)`, écrire temp `a.pdf` ; `b` = `earnest_pdf::create_pdf` avec un `PdfSpec { title: "DOCBRAVO", sections remplis }`, relire son `/Count` sur disque (`pb`, ≥1).
-  * `merge_pdfs(&[a_path, b_path], out)` → `Ok(total)` avec `total == 2 + pb`.
-  * Lire `out` : compter les occurrences de `b"/Type /Page "` → `== total` ; `contains("/Count {total}")`.
-  * `pos("DOCA text 1") < pos("DOCBRAVO") < pos("DOCA text 2")` **faux** — assertion correcte : `pos("DOCA text 1") < pos("DOCA text 2")` et `pos("DOCA text 2") < pos("DOCBRAVO")` (ordre document A complet avant B).
-  * Vérifier la table `xref` : pour chaque entrée `n`, l'offset pointe exactement sur `format!("{n} 0 obj")`.
-- **C2** `#[test] fn merge_preserves_inherited_resources_and_mediabox()` :
-  * `merged` de `synth_pdf(2, "INH", true)` seul → chaque dict `/Page` fusionné contient `"/MediaBox"` et `"/Resources"` dans le **même objet** que `/Type /Page` (parcourir les objets sérialisés, pas un `contains` global).
-  * Vérifier que l'octet-stream `BT /F1 12 Tf ... INH text 1 ... ET` est présent **à l'identique** (aucune réécriture dans le flux).
-  * `synth_pdf` altéré pour pointer `/Contents 99 0 R` (99 inexistant) → `merge_pdfs` renvoie `Err` non vide.
+**Vérification** : `cargo build --manifest-path earnest-core/Cargo.toml` (0 erreur).
+
+---
 

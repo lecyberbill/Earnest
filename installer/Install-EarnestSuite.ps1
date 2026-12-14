@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
     Installeur graphique simple pour la suite Earnest (IDE, Cockpit, BCPE KB, MCPs).
     Configure automatiquement les binaires, le PATH, la cle du coffre Chromatix et les variables d'environnement.

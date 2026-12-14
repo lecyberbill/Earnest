@@ -1,13 +1,42 @@
-## Étape 2 — `manip.rs` : extraction des valeurs, arbre de pages, héritage
+## Étape 2 — `crates/earnest-pdf/src/manip.rs` : `pub fn rotate_pdf`
 
-- `fn dict_value_raw(dict: &[u8], key: &[u8]) -> Option<Vec<u8>>` — trouve `/<key>`, saute les espaces, puis renvoie le **token brut complet** : soit `N G R` (via `match_ref`), soit un `<< … >>` équilibré, soit un `[ … ]` équilibré, soit un littéral `(...)` échappé, soit un nombre/nom. Jamais de valeur partielle.
-- `fn dict_name(dict: &[u8], key: &[u8]) -> Option<Vec<u8>>` — pour lire `/Type` (`Pages`, `Page`, `Catalog`).
-- `struct PageRef { num: u32, resources: Option<Vec<u8>>, mediabox: Option<Vec<u8>> }`
-- `fn collect_pages(doc: &Doc, node: u32, res: Option<Vec<u8>>, mb: Option<Vec<u8>>, out: &mut Vec<PageRef>) -> Result<(), String>` :
-  * `dict = doc.objs.get(&node)` sinon `Err("pdf: référence {node} non résolvable")`.
-  * `res = dict_value_raw(dict, b"Resources").or(res)` ; `mb = dict_value_raw(dict, b"MediaBox").or(mb)` (l'**enfant écrase** l'hérité).
-  * Si `/Type` == `Pages` → lire `/Kids` (tableau), extraire chaque `N G R` via `match_ref` en avançant, récursion dans l'ordre du tableau. Tableau absent → `Err`.
-  * Si `/Type` == `Page` → `out.push(PageRef { num: node, resources: res, mediabox: mb })`.
-  * Autre → `Err("pdf: nœud {node} ni /Page ni /Pages")`.
-- `fn document_pages(doc: &Doc) -> Result<Vec<PageRef>, String>` : `dict_value_raw` du `/Pages` du catalogue → `collect_pages` depuis la racine avec `None, None`. 0 page → `Err("pdf: aucune page trouvée")`.
+Fichier : `crates/earnest-pdf/src/manip.rs` (modification, `stage_only: true`). Insérer **après** `crop_pdf` (fin l.~830).
+
+```rust
+/// Applique `/Rotate <degrees>` aux pages sélectionnées, conserve toutes les pages.
+pub fn rotate_pdf(
+    input: &Path,
+    degrees: i32,
+    page_spec: Option<&str>,
+    output: &Path,
+) -> Result<usize, String> {
+    if !matches!(degrees, 90 | 180 | 270) {
+        return Err(format!(
+            "pdf_rotate: angle invalide {degrees} (valeurs acceptées : 90, 180, 270)"
+        ));
+    }
+    let bytes = read_source(input)?;
+    let doc = parse_doc(&bytes)?;
+    let pages = document_pages(&doc)?;
+    if pages.is_empty() {
+        return Err("pdf_rotate: document sans page".to_string());
+    }
+    let subset: Option<std::collections::HashSet<usize>> = match page_spec {
+        None => None,
+        Some(s) if s.trim().is_empty() || s.trim().eq_ignore_ascii_case("all") => None,
+        Some(s) => Some(parse_page_spec(s, pages.len())?.into_iter().collect()),
+    };
+    let selection: Vec<(usize, usize)> = (0..pages.len()).map(|i| (0usize, i)).collect();
+    build_with_crop(
+        &[doc],
+        &selection,
+        PageOverrides { crop: None, rotate: Some((degrees, subset.as_ref())) },
+        output,
+    )
+}
+```
+
+**Vérification** : `cargo build --manifest-path crates/earnest-pdf/Cargo.toml` doit passer (0 erreur).
+
+---
 

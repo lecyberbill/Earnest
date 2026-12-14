@@ -203,6 +203,7 @@ impl<'a> ReActEngine<'a> {
                     | "pdf_merge"
                     | "pdf_split"
                     | "pdf_crop"
+                    | "pdf_rotate"
                     | "create_svg"
                     | "transcribe_media"
                     | "send_email"
@@ -721,6 +722,30 @@ impl<'a> ReActEngine<'a> {
                         "output": out_path.to_string_lossy(),
                         "pages": pages,
                         "box": [x0, y0, x1, y1]
+                    }))
+                })();
+                match res {
+                    Ok(v) => v.to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                }
+            }
+            "pdf_rotate" => {
+                let input_raw = args["input"].as_str().unwrap_or("");
+                let output_raw = args["output"].as_str().unwrap_or("rotated.pdf");
+                let page_spec = args["page_spec"].as_str();
+                let degrees = args["degrees"].as_i64().and_then(|v| i32::try_from(v).ok());
+                let res = (|| -> Result<Value, String> {
+                    let Some(deg) = degrees else {
+                        return Err("pdf_rotate: parametre 'degrees' (90, 180 ou 270) requis.".to_string());
+                    };
+                    let in_path = crate::tools::archive::guard_path(input_raw, true)?;
+                    let out_path = crate::tools::archive::guard_path(output_raw, false)?;
+                    let pages = earnest_pdf::rotate_pdf(&in_path, deg, page_spec, &out_path)?;
+                    Ok(serde_json::json!({
+                        "status": "ok",
+                        "output": out_path.to_string_lossy(),
+                        "pages": pages,
+                        "degrees": deg
                     }))
                 })();
                 match res {
@@ -1339,11 +1364,11 @@ Quand ta mission est entièrement accomplie et vérifiée sur disque, fournis di
                     if let Ok(mut c) = cache_mutex.lock() {
                         c.insert(fn_name, &args_key, tool_output.clone(), path_hint);
                     }
-                } else if matches!(fn_name.as_str(), "store_memory" | "create_artifact" | "create_pdf" | "pdf_merge" | "pdf_split" | "pdf_crop" | "create_svg" | "create_docx" | "create_xlsx" | "create_pptx" | "zip_create" | "zip_extract" | "edit_file" | "write_file" | "schedule_task" | "git_rollback" | "restore_snapshot" | "verify_tests" | "sandbox_exec" | "terminal_exec" | "execute_terminal") {
+                } else if matches!(fn_name.as_str(), "store_memory" | "create_artifact" | "create_pdf" | "pdf_merge" | "pdf_split" | "pdf_crop" | "pdf_rotate" | "create_svg" | "create_docx" | "create_xlsx" | "create_pptx" | "zip_create" | "zip_extract" | "edit_file" | "write_file" | "schedule_task" | "git_rollback" | "restore_snapshot" | "verify_tests" | "sandbox_exec" | "terminal_exec" | "execute_terminal") {
                     loop_detector.reset_progress();
                     if !is_tool_error {
                         if let Some(p) = fn_args["path"].as_str().or_else(|| fn_args["file_path"].as_str()).or_else(|| fn_args["output"].as_str()) {
-                            if matches!(fn_name.as_str(), "edit_file" | "write_file" | "create_artifact" | "create_pdf" | "pdf_merge" | "pdf_split" | "pdf_crop" | "create_svg" | "create_docx" | "create_xlsx" | "create_pptx") {
+                            if matches!(fn_name.as_str(), "edit_file" | "write_file" | "create_artifact" | "create_pdf" | "pdf_merge" | "pdf_split" | "pdf_crop" | "pdf_rotate" | "create_svg" | "create_docx" | "create_xlsx" | "create_pptx") {
                                 receipt.record_file(p);
                             }
                         }
@@ -2237,8 +2262,30 @@ mod tests {
         assert_eq!(c_res["status"], "ok");
         assert_eq!(c_res["pages"], 2);
 
+        let rotated = tmp.join("rotated.pdf");
+        let r_res: serde_json::Value = serde_json::from_str(&engine.dispatch_tool(
+            "pdf_rotate",
+            &serde_json::json!({ "input": merged, "degrees": 90, "page_spec": "1", "output": rotated }),
+            "run_test",
+        ))
+        .unwrap();
+        assert_eq!(r_res["status"], "ok", "pdf_rotate doit dispatcher : {r_res}");
+        assert_eq!(r_res["pages"], 2);
+        assert_eq!(r_res["degrees"], 90);
+        let rot_bytes = std::fs::read(&rotated).unwrap();
+        let rot_text = String::from_utf8_lossy(&rot_bytes);
+        assert!(rot_text.contains("/Rotate 90"), "/Rotate 90 attendu dans le PDF pivote");
+
+        let bad_deg: serde_json::Value = serde_json::from_str(&engine.dispatch_tool(
+            "pdf_rotate",
+            &serde_json::json!({ "input": merged, "degrees": 45, "output": tmp.join("rot_bad.pdf") }),
+            "run_test",
+        ))
+        .unwrap();
+        assert_eq!(bad_deg["status"], "error", "un angle de 45 degres doit etre rejete");
+
         let paranoid = ReActEngine { paranoid_mode: true, ..engine };
-        for tool in ["pdf_merge", "pdf_split", "pdf_crop"] {
+        for tool in ["pdf_merge", "pdf_split", "pdf_crop", "pdf_rotate"] {
             let blk: serde_json::Value = serde_json::from_str(&paranoid.dispatch_tool(tool, &serde_json::json!({}), "run_test")).unwrap();
             assert_eq!(blk["status"], "blocked", "{tool} doit etre bloque en paranoid_mode");
         }

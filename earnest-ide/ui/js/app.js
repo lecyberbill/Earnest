@@ -2834,8 +2834,9 @@ document.addEventListener('DOMContentLoaded', () => {
                             // Interception des interruptions d'approbation asynchrone (Contrainte 5)
                             try {
                                 const outObj = JSON.parse(payload.payload);
-                                if (outObj.merged_to_workspace && typeof loadTree === 'function') {
-                                    loadTree();
+                                if (outObj.merged_to_workspace) {
+                                    if (typeof loadTree === 'function') loadTree();
+                                    refreshGovernanceStatus().catch(() => {});
                                 }
                                 if (outObj.status === 'awaiting_approval') {
                                     if (outObj.action === 'architecture_review') {

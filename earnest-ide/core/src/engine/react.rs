@@ -98,6 +98,27 @@ pub struct ReActResult {
     pub backend_used: String,
 }
 
+fn record_passed_contract(workspace_root: &Path, contract_id: &str) {
+    let cid = contract_id.trim();
+    if cid.is_empty() {
+        return;
+    }
+    let path = workspace_root.join(".ide").join("passed_contracts.json");
+    let mut list: Vec<String> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    if !list.iter().any(|x| x == cid) {
+        list.push(cid.to_string());
+    }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(&list) {
+        let _ = std::fs::write(&path, json);
+    }
+}
+
 pub struct ReActEngine<'a> {
     pub conn: &'a Connection,
     pub router: &'a LLMRouter,
@@ -507,6 +528,7 @@ impl<'a> ReActEngine<'a> {
                     let _ = runner.cleanup_shadow_worktree();
                     let _ = std::fs::remove_file(self.workspace_root.join(".ide").join("active_shadow"));
                     let _ = std::fs::remove_file(self.workspace_root.join(".ide").join("SESSION_HANDOFF.md"));
+                    record_passed_contract(&self.workspace_root, &target_contract_id);
                     self.run_ide_hooks("post_write_code");
                     (serde_json::json!({
                         "status": "SUCCESS",
@@ -1066,6 +1088,7 @@ impl<'a> ReActEngine<'a> {
                     let _ = runner.cleanup_shadow_worktree();
                     let _ = std::fs::remove_file(self.workspace_root.join(".ide").join("active_shadow"));
                     let _ = std::fs::remove_file(self.workspace_root.join(".ide").join("SESSION_HANDOFF.md"));
+                    record_passed_contract(&self.workspace_root, &target_contract_id);
                     self.run_ide_hooks("post_write_code");
                     (serde_json::json!({
                         "status": "SUCCESS",

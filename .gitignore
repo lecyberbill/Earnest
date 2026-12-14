@@ -25,6 +25,8 @@ build/
 **/.ide/active_shadow
 .ide/SESSION_HANDOFF.md
 **/.ide/SESSION_HANDOFF.md
+.ide/passed_contracts.json
+**/.ide/passed_contracts.json
 *.wal
 **/.ide/*.wal
 *.lock.tmp

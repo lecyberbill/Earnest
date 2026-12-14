@@ -12,8 +12,8 @@
         {
           "probe_id": "C1-P1",
           "runner": "cargo_test",
-          "query": "manip::tests::merge_two_multipage_pdfs_keeps_all_pages_and_markers",
-          "command": "cargo test --manifest-path crates/earnest-pdf/Cargo.toml --lib manip::tests::merge_two_multipage_pdfs_keeps_all_pages_and_markers",
+          "query": "rotate_pdf_sets_rotate_and_rejects_invalid_angle",
+          "command": null,
           "expect": "pass"
         }
       ]
@@ -21,15 +21,15 @@
     {
       "id": "C2",
       "criticality": "high",
-      "target_file": "crates/earnest-pdf/src/manip.rs",
+      "target_file": "crates/earnest-pdf/src/lib.rs",
       "dependencies": [],
       "symbols": [],
       "probes": [
         {
           "probe_id": "C2-P1",
-          "runner": "cargo_test",
-          "query": "manip::tests::merge_preserves_inherited_resources_and_mediabox",
-          "command": "cargo test --manifest-path crates/earnest-pdf/Cargo.toml --lib manip::tests::merge_preserves_inherited_resources_and_mediabox",
+          "runner": "static",
+          "query": "pub use manip::{crop_pdf, merge_pdfs, rotate_pdf, split_pdf};",
+          "command": null,
           "expect": "pass"
         }
       ]
@@ -37,15 +37,15 @@
     {
       "id": "C3",
       "criticality": "high",
-      "target_file": "crates/earnest-pdf/src/manip.rs",
+      "target_file": "earnest-core/src/engine/react.rs",
       "dependencies": [],
       "symbols": [],
       "probes": [
         {
           "probe_id": "C3-P1",
           "runner": "cargo_test",
-          "query": "manip::tests::split_pdf_respects_requested_order",
-          "command": "cargo test --manifest-path crates/earnest-pdf/Cargo.toml --lib manip::tests::split_pdf_respects_requested_order",
+          "query": "pdf_merge_split_crop_dispatch_and_paranoid_block",
+          "command": null,
           "expect": "pass"
         }
       ]
@@ -53,15 +53,15 @@
     {
       "id": "C4",
       "criticality": "high",
-      "target_file": "crates/earnest-pdf/src/manip.rs",
+      "target_file": "earnest-core/src/tools/mod.rs",
       "dependencies": [],
       "symbols": [],
       "probes": [
         {
           "probe_id": "C4-P1",
-          "runner": "cargo_test",
-          "query": "manip::tests::rejects_encrypted_objstm_out_of_bounds_and_empty_spec",
-          "command": "cargo test --manifest-path crates/earnest-pdf/Cargo.toml --lib manip::tests::rejects_encrypted_objstm_out_of_bounds_and_empty_spec",
+          "runner": "static",
+          "query": "\"name\": \"pdf_rotate\"",
+          "command": null,
           "expect": "pass"
         }
       ]

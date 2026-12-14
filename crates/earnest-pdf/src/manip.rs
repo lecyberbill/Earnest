@@ -619,18 +619,29 @@ fn write_pdf(bytes: &[u8], output: &Path) -> Result<(), String> {
         .map_err(|e| format!("pdf: ecriture impossible de {} : {e}", output.display()))
 }
 
+/// Options de post-traitementappliquees aux pages lors du graft.
+///
+/// Chaque option porte une valeur scalaire associee a un sous-ensemble de pages
+/// (`None` = toutes les pages). Cela permet d'etaler recadrage et rotation
+/// sans dupliquer la boucle de graft.
+#[derive(Default)]
+struct PageOverrides<'a> {
+    crop: Option<([f64; 4], Option<&'a std::collections::HashSet<usize>>)>,
+    rotate: Option<(i32, Option<&'a std::collections::HashSet<usize>>)>,
+}
+
 fn build(
     docs: &[Doc],
     selection: &[(usize, usize)],
     output: &Path,
 ) -> Result<usize, String> {
-    build_with_crop(docs, selection, None, output)
+    build_with_crop(docs, selection, PageOverrides::default(), output)
 }
 
 fn build_with_crop(
     docs: &[Doc],
     selection: &[(usize, usize)],
-    crop: Option<([f64; 4], Option<&std::collections::HashSet<usize>>)>,
+    overrides: PageOverrides<'_>,
     output: &Path,
 ) -> Result<usize, String> {
     let mut graft = Graft {
@@ -656,7 +667,7 @@ fn build_with_crop(
             .and_then(|raw| match_ref(&raw, 0))
             .map(|(n, _, _)| n)
             .ok_or_else(|| format!("pdf: page {} sans /Contents resolvable", page.num))?;
-        let crop_box_bytes = crop.and_then(|(b, subset)| {
+        let crop_box_bytes = overrides.crop.and_then(|(b, subset)| {
             let apply = match subset {
                 Some(set) => set.contains(page_idx),
                 None => true,
@@ -679,6 +690,15 @@ fn build_with_crop(
         if let Some(ref cb) = crop_box_bytes {
             dict.extend_from_slice(b" /CropBox ");
             dict.extend_from_slice(cb);
+        }
+        if let Some((deg, subset)) = overrides.rotate {
+            let apply = match subset {
+                Some(set) => set.contains(page_idx),
+                None => true,
+            };
+            if apply {
+                dict.extend_from_slice(format!(" /Rotate {deg}").as_bytes());
+            }
         }
         if let Some(res) = &res {
             dict.extend_from_slice(b" /Resources ");
@@ -823,7 +843,54 @@ pub fn crop_pdf(
             Some(nums.into_iter().map(|n| n - 1).collect())
         }
     };
-    build_with_crop(&[doc], &selection, Some((box_pts, subset.as_ref())), output)
+    build_with_crop(
+        &[doc],
+        &selection,
+        PageOverrides {
+            crop: Some((box_pts, subset.as_ref())),
+            ..Default::default()
+        },
+        output,
+    )
+}
+
+/// Pivot (`/Rotate`) de `degrees` degres des pages d'un PDF.
+///
+/// `degrees` doit valoir 90, 180 ou 270 ; toute autre valeur est rejetee
+/// explicitement (aucun fallback silencieux). Si `page_spec` vaut `None`,
+/// `Some("")` ou `Some("all")`, toutes les pages sont pivotées ; sinon seules
+/// les pages demandees (ex: `"1-2,4"`) le sont, l'ensemble du document etant
+/// conserve.
+pub fn rotate_pdf(
+    input: &Path,
+    degrees: i32,
+    page_spec: Option<&str>,
+    output: &Path,
+) -> Result<usize, String> {
+    if !matches!(degrees, 90 | 180 | 270) {
+        return Err(format!(
+            "pdf_rotate: angle invalide {degrees} (valeurs acceptees : 90, 180, 270)"
+        ));
+    }
+    let doc = parse_doc(input)?;
+    let pages = document_pages(&doc)?;
+    let selection: Vec<(usize, usize)> = (0..pages.len()).map(|idx| (0, idx)).collect();
+    let subset: Option<std::collections::HashSet<usize>> = match page_spec.map(str::trim) {
+        None | Some("") | Some("all") => None,
+        Some(spec) => {
+            let nums = parse_page_spec(spec, pages.len())?;
+            Some(nums.into_iter().map(|n| n - 1).collect())
+        }
+    };
+    build_with_crop(
+        &[doc],
+        &selection,
+        PageOverrides {
+            rotate: Some((degrees, subset.as_ref())),
+            ..Default::default()
+        },
+        output,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -1157,5 +1224,41 @@ mod tests {
         assert!(text.contains("/MediaBox [0 0 595 842]"), "page 1 non recadree doit garder son format");
 
         assert!(crop_pdf(&inp, [100.0, 100.0, 50.0, 200.0], None, &tmp_path("bad_crop.pdf")).is_err());
+    }
+
+    /// pdf_rotate : pose `/Rotate 90` sur la page cible, conserve les pages non
+    /// ciblees, rejette explicitement un angle invalide (45).
+    #[test]
+    fn rotate_pdf_sets_rotate_and_rejects_invalid_angle() {
+        let raw = synth_pdf(2, "ROT", false, false);
+        let inp = tmp_path("rot_in.pdf");
+        std::fs::write(&inp, &raw).unwrap();
+        let out = tmp_path("rot_out.pdf");
+
+        let count = rotate_pdf(&inp, 90, Some("1"), &out).unwrap();
+        assert_eq!(count, 2, "toutes les pages du document sont conservees");
+        let bytes = std::fs::read(&out).unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert_eq!(
+            count_occurrences(&bytes, b"/Rotate 90"),
+            1,
+            "seule la page ciblee porte /Rotate 90"
+        );
+        assert!(text.contains("ROT text 1"), "marqueur page 1 present");
+        assert!(text.contains("ROT text 2"), "marqueur page 2 present (non ciblee conservee)");
+        assert!(!text.contains("/Rotate 180"), "la page non ciblee n'est pas tournee");
+
+        // page_spec None => toutes les pages pivotent
+        let out_all = tmp_path("rot_all.pdf");
+        let all_count = rotate_pdf(&inp, 270, None, &out_all).unwrap();
+        assert_eq!(all_count, 2);
+        let all = std::fs::read(&out_all).unwrap();
+        assert_eq!(count_occurrences(&all, b"/Rotate 270"), 2, "les 2 pages portent /Rotate 270");
+
+        // angle invalide rejete explicitement, sans ecrire de fichier
+        let bad = tmp_path("rot_bad.pdf");
+        let err = rotate_pdf(&inp, 45, None, &bad).unwrap_err();
+        assert!(err.contains("45"), "rejet de 45 degres attendu, obtenu : {err}");
+        assert!(!bad.exists(), "aucun fichier ne doit etre produit sur angle invalide");
     }
 }

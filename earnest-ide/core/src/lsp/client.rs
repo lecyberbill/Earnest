@@ -231,6 +231,7 @@ struct LspProcess {
     diagnostics: Mutex<HashMap<String, Vec<Value>>>,
     opened_docs: Mutex<HashMap<String, i64>>,
     next_id: AtomicI64,
+    started_at: std::time::Instant,
     _child: Mutex<Child>,
 }
 
@@ -256,6 +257,7 @@ impl LspProcess {
             diagnostics: Mutex::new(HashMap::new()),
             opened_docs: Mutex::new(HashMap::new()),
             next_id: AtomicI64::new(1),
+            started_at: std::time::Instant::now(),
             _child: Mutex::new(child),
         });
 
@@ -482,12 +484,13 @@ impl LspManager {
         let client = self.get_or_start(lang, root).ok()?;
         let uri = path_to_uri(path);
         client.sync_document(&uri, lang, code);
+        let eff_col = if col <= 1 { infer_identifier_col(code, line) } else { col };
         let resp = client
             .request_raw(
                 "textDocument/hover",
                 json!({
                     "textDocument": { "uri": uri },
-                    "position": { "line": line.saturating_sub(1), "character": col.saturating_sub(1) }
+                    "position": { "line": line.saturating_sub(1), "character": eff_col.saturating_sub(1) }
                 }),
                 Duration::from_secs(2),
             )
@@ -518,12 +521,13 @@ impl LspManager {
         let client = self.get_or_start(lang, root).ok()?;
         let uri = path_to_uri(path);
         client.sync_document(&uri, lang, code);
+        let eff_col = if col <= 1 { infer_identifier_col(code, line) } else { col };
         let resp = client
             .request_raw(
                 "textDocument/definition",
                 json!({
                     "textDocument": { "uri": uri },
-                    "position": { "line": line.saturating_sub(1), "character": col.saturating_sub(1) }
+                    "position": { "line": line.saturating_sub(1), "character": eff_col.saturating_sub(1) }
                 }),
                 Duration::from_secs(2),
             )
@@ -577,16 +581,33 @@ impl LspManager {
         let client = self.get_or_start(lang, root)?;
         let uri = path_to_uri(path);
         client.sync_document(&uri, lang, code);
-        let resp = client.request_raw(
-            "textDocument/references",
-            json!({
-                "textDocument": { "uri": uri },
-                "position": { "line": line.saturating_sub(1), "character": col.saturating_sub(1) },
-                "context": { "includeDeclaration": true }
-            }),
-            Duration::from_secs(6),
-        )?;
-        let arr = resp["result"].as_array().cloned().unwrap_or_default();
+        let eff_col = if col <= 1 {
+            infer_identifier_col(code, line)
+        } else {
+            col
+        };
+        let params = json!({
+            "textDocument": { "uri": uri },
+            "position": { "line": line.saturating_sub(1), "character": eff_col.saturating_sub(1) },
+            "context": { "includeDeclaration": true }
+        });
+        let mut resp = client.request_raw("textDocument/references", params.clone(), Duration::from_secs(6))?;
+        let mut arr = resp["result"].as_array().cloned().unwrap_or_default();
+        // Si le serveur LSP vient tout juste de démarrer (< 6s), il indexe encore le workspace en arrière-plan.
+        if arr.is_empty() && client.started_at.elapsed() < Duration::from_secs(6) {
+            for _ in 0..2 {
+                std::thread::sleep(Duration::from_millis(1500));
+                if let Ok(retry) = client.request_raw("textDocument/references", params.clone(), Duration::from_secs(6)) {
+                    let retry_arr = retry["result"].as_array().cloned().unwrap_or_default();
+                    if !retry_arr.is_empty() {
+                        resp = retry;
+                        arr = retry_arr;
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = &resp;
         let mut out = Vec::new();
         for loc in arr {
             let Some(target_uri) = loc["uri"].as_str().or_else(|| loc["targetUri"].as_str()) else {
@@ -695,6 +716,34 @@ impl LspManager {
     }
 }
 
+pub fn infer_identifier_col(code: &str, line_1based: u64) -> u64 {
+    let Some(line_str) = code.lines().nth(line_1based.saturating_sub(1) as usize) else {
+        return 1;
+    };
+    const KEYWORDS: &[&str] = &[
+        "pub", "crate", "super", "async", "unsafe", "extern", "fn", "struct", "enum",
+        "trait", "impl", "type", "const", "static", "mod", "let", "mut", "ref",
+        "def", "class", "function", "export", "default", "interface", "var",
+    ];
+    let bytes = line_str.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let word = &line_str[start..i];
+            if KEYWORDS.contains(&word) {
+                continue;
+            }
+            return (start + 1) as u64;
+        }
+        i += 1;
+    }
+    1
+}
+
 pub fn detect_lang_for_path(path: &str) -> Option<&'static str> {
     let ext = Path::new(path)
         .extension()
@@ -782,5 +831,12 @@ mod tests {
             let name = bin.file_name().unwrap().to_string_lossy().to_lowercase();
             assert!(name.contains("pylsp") || (name.contains("py") && args == vec!["-m", "pylsp"]));
         }
+    }
+
+    #[test]
+    fn infer_identifier_col_skips_declaration_keywords() {
+        let code = "pub struct IndexStore {\n    pub async fn search(&self) {}\n}\n";
+        assert_eq!(infer_identifier_col(code, 1), 12); // 'IndexStore'
+        assert_eq!(infer_identifier_col(code, 2), 18); // 'search'
     }
 }

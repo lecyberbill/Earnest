@@ -4543,8 +4543,8 @@ document.addEventListener('DOMContentLoaded', () => {
             btnToggleThoughts.style.opacity = hidden ? '0.45' : '1';
             btnToggleThoughts.style.borderColor = hidden ? 'rgba(148, 163, 184, 0.3)' : 'rgba(56, 189, 248, 0.5)';
             btnToggleThoughts.title = hidden
-                ? 'Afficher la réflexion (💭 masquée)'
-                : 'Masquer la réflexion (💭 affichée)';
+                ? (window.t ? window.t('chat.toggle_thoughts_show') : 'Show reasoning (💭 hidden)')
+                : (window.t ? window.t('chat.toggle_thoughts_hide') : 'Hide reasoning (💭 visible)');
         };
         applyThoughtsState(localStorage.getItem('earnest_hide_thoughts') === '1');
         btnToggleThoughts.addEventListener('click', () => {

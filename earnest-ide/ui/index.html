@@ -1406,8 +1406,8 @@
                                 </div>
                                 <div style="display: flex; gap: 0.35rem; align-items: center;">
                                     <input type="file" id="agent-image-file" accept="image/png,image/jpeg,image/gif,image/webp" multiple style="display: none;" />
-                                    <button id="btn-toggle-thoughts" type="button" class="icon-btn"
-                                        style="padding: 0.28rem 0.5rem; font-size: 0.72rem; border-radius: 6px; border: 1px solid var(--border-subtle); color: #cbd5e1;" title="Afficher / masquer la réflexion (💭)">💭</button>
+                                    <button id="btn-toggle-thoughts" type="button" class="icon-btn" data-i18n-title="chat.toggle_thoughts_hide"
+                                        style="padding: 0.28rem 0.5rem; font-size: 0.72rem; border-radius: 6px; border: 1px solid var(--border-subtle); color: #cbd5e1;" title="Hide reasoning (💭 visible)">💭</button>
                                     <button id="btn-agent-attach" type="button" class="icon-btn"
                                         style="padding: 0.28rem 0.5rem; font-size: 0.76rem; border-radius: 6px; border: 1px solid var(--border-subtle); color: #cbd5e1;" title="Joindre une image (ou Ctrl+V / glisser-déposer)">📎</button>
                                     <button id="btn-ide-preview" type="button" class="icon-btn"
@@ -1600,7 +1600,7 @@
 
         <div
             style="padding: 0.6rem 1rem; border-top: 1px solid var(--border-subtle); background: var(--surface-dim); display: flex; flex-direction: column; gap: 0.5rem;">
-            <input id="gov-reject-reason-input" type="text" placeholder="Motif optionnel en cas de refus (transmis à l'agent)…"
+            <input id="gov-reject-reason-input" type="text" data-i18n-placeholder="gov.reject_reason_placeholder" placeholder="Optional rejection reason (sent to agent)…"
                 style="display: none; width: 100%; box-sizing: border-box; padding: 0.4rem 0.6rem; border-radius: 4px; border: 1px solid var(--border-subtle); background: #0b0f19; color: var(--text-main); font-size: 0.74rem; font-family: var(--font-mono);" />
             <div style="display: flex; justify-content: flex-end; gap: 0.5rem;">
                 <button id="btn-gov-reject" class="icon-btn" data-i18n="btn.reject"

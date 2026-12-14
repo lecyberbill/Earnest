@@ -29,9 +29,11 @@ export function updateGovernanceContractsBar(data, rootPath) {
     if (contracts.length === 0) {
         const empty = document.createElement('span');
         empty.style.cssText = 'color:var(--text-muted);font-size:0.68rem;';
-        empty.textContent = 'Aucun contrat scellé';
+        const tr = (k, fb) => (typeof window.t === 'function' ? window.t(k) : fb);
+        empty.textContent = tr('gov.no_sealed_contracts', 'Aucun contrat scellé');
         badgesWrap.appendChild(empty);
     } else {
+        const tr = (k, fb) => (typeof window.t === 'function' ? window.t(k) : fb);
         const pendingContracts = [];
         contracts.forEach(c => {
             const cid = c.id || 'C?';
@@ -41,7 +43,7 @@ export function updateGovernanceContractsBar(data, rootPath) {
             chip.style.cssText = isPassed
                 ? 'background:rgba(74,222,128,0.18);border:1px solid rgba(74,222,128,0.55);color:#86efac;padding:1px 6px;border-radius:4px;font-size:0.66rem;font-family:var(--font-mono);font-weight:700;'
                 : 'background:rgba(56,189,248,0.12);border:1px solid rgba(56,189,248,0.35);color:#e0f2fe;padding:1px 6px;border-radius:4px;font-size:0.66rem;font-family:var(--font-mono);';
-            chip.title = `${c.target_file || ''} (${c.probes_count || 1} sonde(s), ${c.criticality || 'high'})${isPassed ? ' — Validé et fusionné ✅' : ''}`;
+            chip.title = `${c.target_file || ''} (${c.probes_count || 1}, ${c.criticality || 'high'})${isPassed ? ` — ${tr('gov.validated_merged', 'Validé et fusionné ✅')}` : ''}`;
             chip.textContent = isPassed ? `✓ ${cid}` : cid;
             badgesWrap.appendChild(chip);
         });
@@ -49,11 +51,11 @@ export function updateGovernanceContractsBar(data, rootPath) {
         if (mode === 'constrained' && (pendingContracts.length > 0 || shadowPending.length > 0)) {
             const warn = document.createElement('span');
             const parts = [];
-            if (pendingContracts.length > 0) parts.push(`${pendingContracts.length} contrat(s) non fusionné(s) (${pendingContracts.join(', ')})`);
-            if (shadowPending.length > 0) parts.push(`${shadowPending.length} fichier(s) encore en shadow (${shadowPending.slice(0, 4).join(', ')})`);
+            if (pendingContracts.length > 0) parts.push(`${pendingContracts.length} ${tr('gov.contracts_pending', 'contrat(s) non fusionné(s)')} (${pendingContracts.join(', ')})`);
+            if (shadowPending.length > 0) parts.push(`${shadowPending.length} ${tr('gov.shadow_files_pending', 'fichier(s) encore en shadow')} (${shadowPending.slice(0, 4).join(', ')})`);
             warn.style.cssText = 'background:rgba(245,158,11,0.18);border:1px solid rgba(245,158,11,0.55);color:#fcd34d;padding:1px 6px;border-radius:4px;font-size:0.66rem;font-family:var(--font-mono);cursor:help;';
-            warn.textContent = '⚠️ En cours';
-            warn.title = `Travail non terminé : ${parts.join(' · ')}. Tape "poursuis" si l'agent s'est arrêté.`;
+            warn.textContent = tr('gov.in_progress', '⚠️ En cours');
+            warn.title = `${tr('gov.unfinished_prefix', 'Travail non terminé :')} ${parts.join(' · ')}. ${tr('gov.unfinished_hint', 'Tape "poursuis" si l\'agent s\'est arrêté.')}`;
             badgesWrap.appendChild(warn);
         }
     }
@@ -62,7 +64,7 @@ export function updateGovernanceContractsBar(data, rootPath) {
     const diffBtn = document.createElement('button');
     diffBtn.className = 'icon-btn';
     diffBtn.style.cssText = 'font-size:0.68rem;padding:2px 8px;border:1px solid var(--border-subtle);border-radius:4px;color:var(--accent-cyan);flex-shrink:0;';
-    diffBtn.textContent = '🔍 Diff Shadow';
+    diffBtn.textContent = typeof window.t === 'function' ? window.t('gov.diff_shadow') : '🔍 Diff Shadow';
     diffBtn.addEventListener('click', () => openShadowDiffModal(rootPath));
     bar.appendChild(diffBtn);
 }

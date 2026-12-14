@@ -173,6 +173,18 @@
             'review.ai_applied': '⚡ AI modification applied',
             'review.accept': '✓ Accept',
             'review.reject': '✕ Reject (Ctrl+Z)',
+            'gov.no_sealed_contracts': 'No sealed contract',
+            'gov.diff_shadow': '🔍 Shadow Diff',
+            'gov.in_progress': '⚠️ In progress',
+            'gov.validated_merged': 'Validated & merged ✅',
+            'gov.unfinished_prefix': 'Unfinished work:',
+            'gov.unfinished_hint': 'Type "continue" if the agent stopped.',
+            'gov.contracts_pending': 'contract(s) not merged',
+            'gov.shadow_files_pending': 'file(s) still in shadow',
+            'gov.loading': 'Loading...',
+            'gov.reject_reason_placeholder': 'Optional rejection reason (sent to agent)…',
+            'chat.toggle_thoughts_show': 'Show reasoning (💭 hidden)',
+            'chat.toggle_thoughts_hide': 'Hide reasoning (💭 visible)'
         },
         fr: {
             'app.title': 'Earnest IDE',
@@ -344,6 +356,18 @@
             'review.ai_applied': '⚡ Modification IA appliquée',
             'review.accept': '✓ Accepter',
             'review.reject': '✕ Rejeter (Ctrl+Z)',
+            'gov.no_sealed_contracts': 'Aucun contrat scellé',
+            'gov.diff_shadow': '🔍 Diff Shadow',
+            'gov.in_progress': '⚠️ En cours',
+            'gov.validated_merged': 'Validé et fusionné ✅',
+            'gov.unfinished_prefix': 'Travail non terminé :',
+            'gov.unfinished_hint': 'Tape "poursuis" si l\'agent s\'est arrêté.',
+            'gov.contracts_pending': 'contrat(s) non fusionné(s)',
+            'gov.shadow_files_pending': 'fichier(s) encore en shadow',
+            'gov.loading': 'Chargement...',
+            'gov.reject_reason_placeholder': 'Motif optionnel en cas de refus (transmis à l\'agent)…',
+            'chat.toggle_thoughts_show': 'Afficher la réflexion (💭 masquée)',
+            'chat.toggle_thoughts_hide': 'Masquer la réflexion (💭 affichée)'
         }
     };
 

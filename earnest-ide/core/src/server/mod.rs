@@ -848,6 +848,29 @@ fn handle_request(mut req: tiny_http::Request) {
                 Vec::new()
             };
 
+            let (pending_approval, active_run) = get_connection(None)
+                .ok()
+                .and_then(|conn| {
+                    conn.query_row(
+                        "SELECT id, status, COALESCE(final_answer, ''), prompt FROM runs WHERE project_id = ?1 ORDER BY rowid DESC LIMIT 1",
+                        rusqlite::params![root_str],
+                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)),
+                    ).ok()
+                })
+                .map(|(rid, st, ans, pr)| {
+                    if st == "awaiting_approval" {
+                        let parsed = serde_json::from_str::<serde_json::Value>(&ans)
+                            .ok()
+                            .filter(|v| v["status"].as_str() == Some("awaiting_approval"));
+                        (parsed, None)
+                    } else if st == "running" {
+                        (None, Some(serde_json::json!({ "id": rid, "prompt": pr })))
+                    } else {
+                        (None, None)
+                    }
+                })
+                .unwrap_or((None, None));
+
             let out = serde_json::json!({
                 "mode": policy.mode,
                 "version": policy.version,
@@ -858,6 +881,9 @@ fn handle_request(mut req: tiny_http::Request) {
                 "contracts": contracts_summary,
                 "passed_contracts": passed_contracts,
                 "shadow_pending_files": shadow_pending_files,
+                "active_shadow_path": active_shadow_rel,
+                "pending_approval": pending_approval,
+                "active_run": active_run,
                 "audit_entries_count": audit_entries.len(),
                 "shadow_env": policy.shadow_env,
                 "guardrails": policy.guardrails,
@@ -2715,20 +2741,6 @@ Garde l'indentation appropriée.";
                     req.respond(resp).ok();
                 }
             }
-            return;
-        }
-
-        // --- GOUVERNANCE PAR INVARIANTS : AUTORISATION ESSAI #4 (Point de Contrôle Réflexif) ---
-        if path == "/api/ide/governance/retry_authorize" {
-            let failed_probe_id = payload["failed_probe_id"].as_str().unwrap_or("");
-            ReActEngine::authorize_retry(failed_probe_id);
-            // Débloque pour une tentative supplémentaire
-            let resp = Response::from_string(serde_json::json!({
-                "status": "RETRY_AUTHORIZED",
-                "probe_id": failed_probe_id,
-                "message": format!("Tentative supplémentaire autorisée pour la sonde '{}'.", failed_probe_id)
-            }).to_string()).with_header(json_header).with_header(cors_header);
-            req.respond(resp).ok();
             return;
         }
 

@@ -8,7 +8,6 @@ static CANCEL_RUN: AtomicBool = AtomicBool::new(false);
 static ESCALATE_ARCHITECT_NOW: AtomicBool = AtomicBool::new(false);
 static THINK_EFFORT: OnceLock<Mutex<String>> = OnceLock::new();
 static LIVE_LOGS: OnceLock<Mutex<(u64, VecDeque<LiveLogEntry>)>> = OnceLock::new();
-static RETRY_AUTHORIZED_PROBES: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
 
 #[derive(Clone, serde::Serialize)]
 pub struct LiveLogEntry {
@@ -98,24 +97,88 @@ pub struct ReActResult {
     pub backend_used: String,
 }
 
-fn record_passed_contract(workspace_root: &Path, contract_id: &str) {
-    let cid = contract_id.trim();
-    if cid.is_empty() {
-        return;
-    }
+fn record_passed_contracts(workspace_root: &Path, inv_file: &InvariantsFile, primary_contract_id: &str) {
     let path = workspace_root.join(".ide").join("passed_contracts.json");
     let mut list: Vec<String> = std::fs::read_to_string(&path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
-    if !list.iter().any(|x| x == cid) {
-        list.push(cid.to_string());
+    let primary = primary_contract_id.trim();
+    if !primary.is_empty() && !list.iter().any(|x| x == primary) {
+        list.push(primary.to_string());
+    }
+    for c in &inv_file.contracts {
+        let tf = c.target_file.trim();
+        let exists = tf.is_empty() || workspace_root.join(tf).is_file();
+        if exists && !list.iter().any(|x| x == &c.id) {
+            list.push(c.id.clone());
+        }
     }
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
     if let Ok(json) = serde_json::to_string_pretty(&list) {
         let _ = std::fs::write(&path, json);
+    }
+}
+
+fn strip_shadow_prefix(rel: &str, active_shadow: &str) -> String {
+    let norm = rel.trim().replace('\\', "/");
+    let active_norm = active_shadow.trim().trim_end_matches('/').replace('\\', "/");
+    for prefix in [active_norm.as_str(), ".ide/shadow_worktree"] {
+        if !prefix.is_empty() {
+            let with_slash = format!("{}/", prefix);
+            if let Some(rest) = norm.strip_prefix(&with_slash) {
+                return rest.to_string();
+            }
+        }
+    }
+    norm
+}
+
+fn rewrite_shadow_worktree_alias(workspace_root: &Path, raw: &str) -> String {
+    let active_shadow = match std::fs::read_to_string(workspace_root.join(".ide").join("active_shadow")) {
+        Ok(s) => {
+            let trimmed = s.trim().replace('\\', "/");
+            if trimmed.starts_with(".ide/shadows/") && !trimmed.contains("..") {
+                trimmed
+            } else {
+                return raw.to_string();
+            }
+        }
+        Err(_) => return raw.to_string(),
+    };
+
+    let raw_trimmed = raw.trim();
+    let raw_norm = raw_trimmed.replace('\\', "/");
+    let ws_norm = workspace_root
+        .to_string_lossy()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_string();
+
+    let (was_abs, rel) = if !ws_norm.is_empty()
+        && raw_norm
+            .to_ascii_lowercase()
+            .starts_with(&format!("{}/", ws_norm.to_ascii_lowercase()))
+    {
+        (true, raw_norm[ws_norm.len() + 1..].to_string())
+    } else {
+        (false, raw_norm)
+    };
+
+    let rewritten = if rel == ".ide/shadow_worktree" {
+        active_shadow
+    } else if let Some(rest) = rel.strip_prefix(".ide/shadow_worktree/") {
+        format!("{}/{}", active_shadow, rest)
+    } else {
+        return raw.to_string();
+    };
+
+    if was_abs {
+        format!("{}/{}", ws_norm, rewritten)
+    } else {
+        rewritten
     }
 }
 
@@ -528,7 +591,7 @@ impl<'a> ReActEngine<'a> {
                     let _ = runner.cleanup_shadow_worktree();
                     let _ = std::fs::remove_file(self.workspace_root.join(".ide").join("active_shadow"));
                     let _ = std::fs::remove_file(self.workspace_root.join(".ide").join("SESSION_HANDOFF.md"));
-                    record_passed_contract(&self.workspace_root, &target_contract_id);
+                    record_passed_contracts(&self.workspace_root, &inv_file, &target_contract_id);
                     self.run_ide_hooks("post_write_code");
                     (serde_json::json!({
                         "status": "SUCCESS",
@@ -555,7 +618,7 @@ impl<'a> ReActEngine<'a> {
 
                     if cur_count >= policy.guardrails.max_consecutive_failures {
                         let alert_msg = format!(
-                            "SEUIL CRITIQUE ATTEINT : {} échecs consécutifs sur la sonde '{}'. L'outil write_code est maintenant BLOQUÉ. Appelle d'abord 'ask_architect' (escalade vers le modèle Architecte) pour obtenir un plan de déblocage, ou 'report_checkpoint_status' pour fournir un diagnostic de cause racine.",
+                            "SEUIL CRITIQUE ATTEINT : {} échecs consécutifs sur la sonde '{}'. Appelle 'ask_architect' pour obtenir un plan de déblocage, ou 'ask_user_question' pour demander explicitement à l'utilisateur dans le chat comment poursuivre.",
                             cur_count, failed_probe_id
                         );
                         (serde_json::json!({
@@ -899,24 +962,6 @@ impl<'a> ReActEngine<'a> {
                 }
             }
 
-            // 6. report_checkpoint_status (Interruption pour checkpoint réflexif)
-            "report_checkpoint_status" => {
-                let probe_id = args["failed_probe_id"].as_str().unwrap_or("");
-                let autopsy = args["root_cause_analysis"].as_str().or_else(|| args["error_autopsy"].as_str()).unwrap_or("");
-                let next_strat = args["next_attempt_strategy"].as_str().or_else(|| args["countermeasure"].as_str()).unwrap_or("");
-                let req_type = args["request_type"].as_str().unwrap_or("authorize_retry_4");
-
-                (serde_json::json!({
-                    "status": "awaiting_approval",
-                    "action": "checkpoint_status",
-                    "failed_probe_id": probe_id,
-                    "root_cause_analysis": autopsy,
-                    "next_attempt_strategy": next_strat,
-                    "request_type": req_type,
-                    "message": "Rapport réflexif d'autopsie soumis. En attente d'autorisation de reprise dans l'UI..."
-                }).to_string(), Some("AwaitingCheckpointAuthorization".to_string()))
-            }
-
             // === OUTILS STANDARDS ===
             "ask_user_question" => {
                 let question = args["question"].as_str().unwrap_or("").trim();
@@ -1029,22 +1074,36 @@ impl<'a> ReActEngine<'a> {
                     return (serde_json::json!({"status": "error", "error": e}).to_string(), None);
                 }
                 let shadow_root = self.workspace_root.join(&shadow_rel);
-                let src_shadow = shadow_root.join(&from_rel);
-                let src_path = if src_shadow.is_file() { src_shadow } else { self.workspace_root.join(&from_rel) };
+                let clean_from = strip_shadow_prefix(&from_rel, &shadow_rel);
+                let clean_to = strip_shadow_prefix(&to_rel, &shadow_rel);
+                let src_shadow = shadow_root.join(&clean_from);
+                let src_path = if src_shadow.is_file() { src_shadow } else { self.workspace_root.join(&clean_from) };
                 if !src_path.is_file() {
                     return (serde_json::json!({"status": "error", "error": format!("Fichier source introuvable: {}", from_rel)}).to_string(), None);
                 }
-                let dst_path = shadow_root.join(&to_rel);
+                let dst_path = shadow_root.join(&clean_to);
                 if let Some(parent) = dst_path.parent() {
                     std::fs::create_dir_all(parent).ok();
+                }
+                let same_file = src_path == dst_path
+                    || (src_path.canonicalize().ok().zip(dst_path.canonicalize().ok()).map_or(false, |(a, b)| a == b));
+                if same_file {
+                    let bytes = std::fs::metadata(&src_path).map(|m| m.len()).unwrap_or(0);
+                    return (serde_json::json!({
+                        "status": "STAGED",
+                        "from": clean_from,
+                        "to": clean_to,
+                        "bytes": bytes,
+                        "message": "Fichier déjà présent dans le shadow actif (aucune copie nécessaire)."
+                    }).to_string(), None);
                 }
                 match std::fs::copy(&src_path, &dst_path) {
                     Ok(bytes) => (serde_json::json!({
                         "status": "STAGED",
-                        "from": from_rel,
-                        "to": to_rel,
+                        "from": clean_from,
+                        "to": clean_to,
                         "bytes": bytes,
-                        "message": "Fichier copié dans shadow_worktree sans consommer de tokens. Vous pouvez l'éditer avec write_code (target/replacement) ou le valider."
+                        "message": "Fichier copié dans le shadow actif sans consommer de tokens. Vous pouvez l'éditer avec write_code (target/replacement) ou le valider."
                     }).to_string(), None),
                     Err(e) => (serde_json::json!({"status": "error", "error": e.to_string()}).to_string(), None),
                 }
@@ -1088,7 +1147,7 @@ impl<'a> ReActEngine<'a> {
                     let _ = runner.cleanup_shadow_worktree();
                     let _ = std::fs::remove_file(self.workspace_root.join(".ide").join("active_shadow"));
                     let _ = std::fs::remove_file(self.workspace_root.join(".ide").join("SESSION_HANDOFF.md"));
-                    record_passed_contract(&self.workspace_root, &target_contract_id);
+                    record_passed_contracts(&self.workspace_root, &inv_file, &target_contract_id);
                     self.run_ide_hooks("post_write_code");
                     (serde_json::json!({
                         "status": "SUCCESS",
@@ -1485,10 +1544,11 @@ impl<'a> ReActEngine<'a> {
                 }
             }
             "find_files" => {
-                let path = args["path"].as_str().unwrap_or(".");
+                let raw_path = args["path"].as_str().unwrap_or(".");
+                let aliased = rewrite_shadow_worktree_alias(&self.workspace_root, raw_path);
                 let pattern = args["pattern"].as_str().unwrap_or("**/*");
                 let max_results = args["max_results"].as_u64().unwrap_or(100) as usize;
-                let s = match crate::tools::fs::find_files_tool(path, pattern, max_results) {
+                let s = match crate::tools::fs::find_files_tool(&aliased, pattern, max_results) {
                     Ok(v) => v.to_string(),
                     Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
                 };
@@ -1640,12 +1700,14 @@ impl<'a> ReActEngine<'a> {
     fn exec_readonly_tool(workspace_root: &Path, name: &str, args: &Value, policy: &PolicyConfig) -> String {
         match name {
             "read_file" => {
-                let path = args["path"]
+                let raw_input_path = args["path"]
                     .as_str()
                     .or_else(|| args["file_path"].as_str())
                     .or_else(|| args["target_file"].as_str())
                     .unwrap_or("")
                     .trim();
+                let aliased_path = rewrite_shadow_worktree_alias(workspace_root, raw_input_path);
+                let path = aliased_path.as_str();
                 if path.is_empty() {
                     let err = tool_guard::error::GuardError::EmptyPath;
                     return serde_json::json!({"status": "error", "error": err.to_string()}).to_string();
@@ -1711,12 +1773,13 @@ impl<'a> ReActEngine<'a> {
             "grep_search" => {
                 let query = args["query"].as_str().unwrap_or("");
                 let raw_root = args["root_path"].as_str().unwrap_or(".");
-                let resolved_root = if Path::new(raw_root).is_absolute() {
-                    PathBuf::from(raw_root)
+                let aliased_root = rewrite_shadow_worktree_alias(workspace_root, raw_root);
+                let resolved_root = if Path::new(&aliased_root).is_absolute() {
+                    PathBuf::from(&aliased_root)
                 } else {
-                    workspace_root.join(raw_root)
+                    workspace_root.join(&aliased_root)
                 };
-                let root = resolved_root.to_str().unwrap_or(raw_root);
+                let root = resolved_root.to_str().unwrap_or(&aliased_root);
                 let max = args["max_results"].as_u64().map(|v| v as usize);
                 match grep_search(root, query, max) {
                     Ok(res) => res.to_string(),
@@ -1725,12 +1788,13 @@ impl<'a> ReActEngine<'a> {
             }
             "list_files" => {
                 let raw_root = args["root_path"].as_str().unwrap_or(".");
-                let resolved_root = if Path::new(raw_root).is_absolute() {
-                    PathBuf::from(raw_root)
+                let aliased_root = rewrite_shadow_worktree_alias(workspace_root, raw_root);
+                let resolved_root = if Path::new(&aliased_root).is_absolute() {
+                    PathBuf::from(&aliased_root)
                 } else {
-                    workspace_root.join(raw_root)
+                    workspace_root.join(&aliased_root)
                 };
-                let root = resolved_root.to_str().unwrap_or(raw_root);
+                let root = resolved_root.to_str().unwrap_or(&aliased_root);
                 let depth = args["max_depth"].as_u64().map(|v| v as usize);
                 match list_files(root, depth) {
                     Ok(res) => res.to_string(),
@@ -1816,7 +1880,7 @@ impl<'a> ReActEngine<'a> {
             // Mode 2 (Contraint / Invariants & Shadow Sandbox)
             GovernanceMode::Constrained => {
                 let allowed_std = ["read_file", "list_files", "find_files", "grep_search", "workspace_map", "web_search", "fact_check", "web_fetch", "read_pdf", "read_docx", "read_image", "eval_expr", "browser_open", "browser_click", "browser_type", "browser_scroll", "browser_wait", "browser_eval", "browser_screenshot", "browser_close", "update_plan", "ask_user", "ask_user_question", "store_memory", "recall_memory", "recall_recent_runs", "kb_list_products", "kb_search", "kb_propose", "register_hook", "list_hooks", "remove_hook", "register_slash_command", "list_slash_commands", "remove_slash_command", "spawn_subagent", "spawn_subagents_batch", "delegate_worker_batch"];
-                let allowed_gov = ["write_code", "shadow_check", "shadow_copy", "shadow_validate_and_merge", "query_invariants", "request_contract_mutation", "report_checkpoint_status", "ask_architect", "symbol_search"];
+                let allowed_gov = ["write_code", "shadow_check", "shadow_copy", "shadow_validate_and_merge", "query_invariants", "request_contract_mutation", "ask_architect", "symbol_search"];
 
                 let mut tools: Vec<Value> = std_tools.into_iter()
                     .filter(|t| allowed_std.contains(&t["function"]["name"].as_str().unwrap_or("")))
@@ -1850,23 +1914,6 @@ impl<'a> ReActEngine<'a> {
 
     pub fn request_architect_escalation() {
         ESCALATE_ARCHITECT_NOW.store(true, Ordering::SeqCst);
-    }
-
-    pub fn authorize_retry(probe_id: &str) {
-        let lock = RETRY_AUTHORIZED_PROBES.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
-        if let Ok(mut set) = lock.lock() {
-            let key = if probe_id.trim().is_empty() { "*" } else { probe_id.trim() };
-            set.insert(key.to_string());
-        }
-    }
-
-    fn drain_authorized_retries() -> Vec<String> {
-        let lock = RETRY_AUTHORIZED_PROBES.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
-        if let Ok(mut set) = lock.lock() {
-            set.drain().collect()
-        } else {
-            Vec::new()
-        }
     }
 
     pub fn run_with_callback<F>(&self, prompt: &str, on_trace: F) -> Result<ReActResult, String>
@@ -2237,13 +2284,6 @@ impl<'a> ReActEngine<'a> {
         let mut last_terminal_summary = String::new();
 
         'react_loop: for _ in 0..self.max_steps {
-            for probe in Self::drain_authorized_retries() {
-                if probe == "*" {
-                    failure_counts.clear();
-                } else {
-                    failure_counts.remove(&probe);
-                }
-            }
             if CANCEL_RUN.load(Ordering::SeqCst) {
                 final_answer = "⏹️ Run annulé par l'utilisateur.".to_string();
                 self.record_trace(&run_id, step_order, "answer", None, &final_answer);

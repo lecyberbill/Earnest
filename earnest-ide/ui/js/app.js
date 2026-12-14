@@ -2840,6 +2840,7 @@ document.addEventListener('DOMContentLoaded', () => {
                                 }
                                 if (outObj.status === 'awaiting_approval') {
                                     if (outObj.action === 'architecture_review') {
+                                        if (typeof loadTree === 'function') loadTree();
                                         openGovernanceApproval({
                                             type: 'architecture_review',
                                             summary: outObj.summary,
@@ -2852,13 +2853,6 @@ document.addEventListener('DOMContentLoaded', () => {
                                             reason: outObj.reason,
                                             diff: outObj.diff,
                                             updated_probes: outObj.updated_probes
-                                        });
-                                    } else if (outObj.action === 'checkpoint_status') {
-                                        openGovernanceApproval({
-                                            type: 'checkpoint_status',
-                                            failed_probe_id: outObj.failed_probe_id,
-                                            root_cause_analysis: outObj.root_cause_analysis,
-                                            next_attempt_strategy: outObj.next_attempt_strategy
                                         });
                                     } else if (outObj.action === 'shell_guard_blocked') {
                                         openGovernanceApproval({
@@ -4161,6 +4155,17 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
             }
             updateGovernanceContractsBar(data, state.currentRoot);
+            if (data.pending_approval && data.pending_approval.action && !currentPendingApproval && !(govApprovalModal && govApprovalModal.classList.contains('open'))) {
+                const sig = JSON.stringify(data.pending_approval);
+                if (window.__restoredApprovalSig !== sig) {
+                    window.__restoredApprovalSig = sig;
+                    openGovernanceApproval({ ...data.pending_approval, type: data.pending_approval.action });
+                }
+            }
+            if (data.active_run && data.active_run.id && !currentRunAbortController && window.__notifiedActiveRunId !== data.active_run.id) {
+                window.__notifiedActiveRunId = data.active_run.id;
+                showGovNotice(`Run actif en arrière-plan (${data.active_run.id})…`);
+            }
         } catch (e) {
             console.error('Erreur refresh gouvernance:', e);
         }
@@ -4172,6 +4177,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (btnGovApprove) {
             btnGovApprove.style.display = '';
             btnGovApprove.disabled = false;
+            btnGovApprove.style.pointerEvents = 'auto';
         }
         if (btnGovReject) {
             btnGovReject.disabled = false;
@@ -4210,20 +4216,6 @@ document.addEventListener('DOMContentLoaded', () => {
                 <div>
                     <label style="color: var(--text-muted); font-size: 0.7rem; font-weight: 700;">${window.t ? window.t('gov.diff_label') : 'Proposed diff on invariants.json:'}</label>
                     <pre style="background: #0b0f19; padding: 0.5rem; border-radius: 4px; border: 1px solid var(--border-subtle); color: #4ade80; overflow-x: auto; max-height: 200px;">${escapeHtml(approvalData.diff || 'Diff unifié')}</pre>
-                </div>
-            `;
-        } else if (approvalData.type === 'checkpoint_status') {
-            govModalTitle.textContent = '🛑 POINT DE CONTRÔLE RÉFLEXIF (AUTOPSIE)';
-            govModalBadge.textContent = '3 Échecs Consécutifs';
-            govModalBadge.style.background = 'rgba(239, 68, 68, 0.2)';
-            govModalBadge.style.color = '#f87171';
-            btnGovApprove.textContent = 'Autoriser Essai #4';
-
-            govModalBody.innerHTML = `
-                <div style="background: rgba(15, 23, 42, 0.6); padding: 0.75rem; border-radius: 4px; border-left: 3px solid #f87171;">
-                    <div style="color: #f87171; font-weight: 700; margin-bottom: 0.25rem;">Sonde bloquante : ${escapeHtml(approvalData.failed_probe_id)}</div>
-                    <div style="margin-bottom: 0.4rem;"><strong>Autopsie de cause racine :</strong> ${escapeHtml(approvalData.root_cause_analysis)}</div>
-                    <div><strong>Stratégie pour la reprise :</strong> ${escapeHtml(approvalData.next_attempt_strategy)}</div>
                 </div>
             `;
         } else if (approvalData.type === 'mode1_delegate') {
@@ -4330,7 +4322,19 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (btnGovApprove) {
         btnGovApprove.addEventListener('click', async () => {
-            if (!currentPendingApproval) return;
+            if (!currentPendingApproval) {
+                try {
+                    const r = await fetch(`/api/ide/governance/status?root=${encodeURIComponent(state.currentRoot || '.')}`);
+                    const d = await r.json();
+                    if (d && d.pending_approval && d.pending_approval.action) {
+                        currentPendingApproval = { ...d.pending_approval, type: d.pending_approval.action };
+                    }
+                } catch (_) {}
+            }
+            if (!currentPendingApproval) {
+                showGovNotice('Aucune approbation en attente active.', true);
+                return;
+            }
             const pending = currentPendingApproval;
             const root = state.currentRoot || '.';
             let resumePrompt = "Approbation validée et scellée. Poursuis l'exécution.";
@@ -4375,18 +4379,6 @@ document.addEventListener('DOMContentLoaded', () => {
                     if (d.status === 'MUTATION_SEALED') {
                         showGovNotice(`Mutation scellée (hash : ${d.new_hash.substring(0, 12)}…).`);
                     }
-                } else if (pending.type === 'checkpoint_status') {
-                    await fetchWithTimeout('/api/ide/governance/retry_authorize', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                            failed_probe_id: pending.failed_probe_id
-                        })
-                    });
-                    const pid = pending.failed_probe_id || '';
-                    const strat = pending.next_attempt_strategy || '';
-                    showGovNotice(`Tentative #4 autorisée pour ${pid || 'la sonde'}. Reprise en cours…`);
-                    resumePrompt = `Tentative #4 autorisée par l'utilisateur pour la sonde '${pid}'. Applique ta stratégie de reprise sans réécrire ce qui est déjà valide : ${strat}`;
                 } else if (pending.type === 'mode1_delegate') {
                     const res = await fetchWithTimeout('/api/ide/governance/mode1_delegate_approve', {
                         method: 'POST',

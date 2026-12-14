@@ -94,11 +94,8 @@ fn match_ref(d: &[u8], i: usize) -> Option<(u32, u16, usize)> {
         return None;
     }
     let after = k + 1;
-    if after < d.len() {
-        let c = d[after];
-        if c.is_ascii_digit() || is_delim(c) {
-            return None;
-        }
+    if after < d.len() && d[after].is_ascii_alphanumeric() {
+        return None;
     }
     Some((n as u32, g as u16, after))
 }
@@ -111,11 +108,7 @@ fn match_obj_header(d: &[u8], i: usize) -> Option<(u32, u16, usize)> {
     let k = skip_ws(d, k);
     if k + 3 <= d.len() && &d[k..k + 3] == b"obj" {
         let after = k + 3;
-        if after >= d.len() {
-            return None;
-        }
-        let c = d[after];
-        if c.is_ascii_digit() || is_delim(c) {
+        if after >= d.len() || d[after].is_ascii_alphanumeric() {
             return None;
         }
         return Some((n as u32, g as u16, after));
@@ -496,14 +489,17 @@ impl Graft {
         let mut out = Vec::with_capacity(raw.len());
         let mut i = 0usize;
         while i < raw.len() {
-            if let Some((n, _, after)) = match_ref(raw, i) {
-                let id = self.slot(doc, n);
-                let _ = write!(out, "{id} 0 R");
-                i = after;
-            } else {
-                out.push(raw[i]);
-                i += 1;
+            let at_boundary = i == 0 || matches!(raw[i - 1], b' ' | b'\t' | b'\r' | b'\n' | b'\x0c' | 0) || is_delim(raw[i - 1]);
+            if at_boundary {
+                if let Some((n, _, after)) = match_ref(raw, i) {
+                    let id = self.slot(doc, n);
+                    let _ = write!(out, "{id} 0 R");
+                    i = after;
+                    continue;
+                }
             }
+            out.push(raw[i]);
+            i += 1;
         }
         out
     }

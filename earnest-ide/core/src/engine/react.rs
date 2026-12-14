@@ -435,11 +435,13 @@ impl<'a> ReActEngine<'a> {
 
                 let resolve_patch = |file_rel: &str, raw_patch: &str, item: &Value| -> Result<String, String> {
                     if let Some(edits_arr) = item["edits"].as_array().filter(|a| !a.is_empty()) {
-                        let mut cur = read_existing_file(file_rel)?;
+                        let initial = read_existing_file(file_rel)?;
+                        let mut cur = initial.clone();
                         for (idx, ed) in edits_arr.iter().enumerate() {
                             cur = apply_single_edit(&cur, file_rel, ed)
                                 .map_err(|e| format!("Édition #{}: {}", idx + 1, e))?;
                         }
+                        check_rust_delimiters_if_previously_balanced(file_rel, &initial, &cur)?;
                         return Ok(cur);
                     }
                     if (item["start_line"].as_u64().is_some() && item["end_line"].as_u64().is_some())
@@ -447,7 +449,9 @@ impl<'a> ReActEngine<'a> {
                             && item["replacement"].as_str().is_some())
                     {
                         let cur = read_existing_file(file_rel)?;
-                        return apply_single_edit(&cur, file_rel, item);
+                        let next = apply_single_edit(&cur, file_rel, item)?;
+                        check_rust_delimiters_if_previously_balanced(file_rel, &cur, &next)?;
+                        return Ok(next);
                     }
                     if !raw_patch.is_empty() {
                         let trimmed = raw_patch.trim();
@@ -500,6 +504,11 @@ impl<'a> ReActEngine<'a> {
                 let shadow_root = self.workspace_root.join(&shadow_rel);
                 let stage_into_shadow = || -> Result<Vec<String>, String> {
                     runner.prepare_shadow_worktree()?;
+                    if shadow_rel.starts_with(".ide/shadows/") {
+                        let active_file = self.workspace_root.join(".ide").join("active_shadow");
+                        if let Some(p) = active_file.parent() { let _ = std::fs::create_dir_all(p); }
+                        let _ = std::fs::write(&active_file, &shadow_rel);
+                    }
                     let mut staged = Vec::new();
                     if let Some(files_arr) = files_slice {
                         for item in files_arr {
@@ -530,10 +539,19 @@ impl<'a> ReActEngine<'a> {
                         Ok(s) => s,
                         Err(e) => return (serde_json::json!({"status": "error", "error": e}).to_string(), None),
                     };
+                    let staged_line_counts: serde_json::Map<String, Value> = staged
+                        .iter()
+                        .filter_map(|f| {
+                            std::fs::read_to_string(shadow_root.join(f))
+                                .ok()
+                                .map(|c| (f.clone(), Value::from(c.lines().count())))
+                        })
+                        .collect();
                     return (serde_json::json!({
                         "status": "STAGED",
                         "staged_files": staged,
-                        "message": "Fichier(s) écrit(s) dans le shadow worktree sans exécution des sondes. Utilise `shadow_check` pour tester ou `shadow_validate_and_merge` / `write_code` (sans `stage_only`) pour valider et fusionner."
+                        "staged_total_lines": staged_line_counts,
+                        "message": "Fichier(s) écrit(s) dans le shadow actif sans exécution des sondes. Utilise `shadow_check` pour tester ou `shadow_validate_and_merge` / `write_code` (sans `stage_only`) pour valider et fusionner."
                     }).to_string(), None);
                 }
 
@@ -1093,6 +1111,11 @@ impl<'a> ReActEngine<'a> {
                 let runner = ShadowRunner::new(&self.workspace_root, &shadow_rel, policy.shadow_env.timeout_ms);
                 if let Err(e) = runner.prepare_shadow_worktree() {
                     return (serde_json::json!({"status": "error", "error": e}).to_string(), None);
+                }
+                if shadow_rel.starts_with(".ide/shadows/") {
+                    let active_file = self.workspace_root.join(".ide").join("active_shadow");
+                    if let Some(p) = active_file.parent() { let _ = std::fs::create_dir_all(p); }
+                    let _ = std::fs::write(&active_file, &shadow_rel);
                 }
                 let shadow_root = self.workspace_root.join(&shadow_rel);
                 let clean_from = strip_shadow_prefix(&from_rel, &shadow_rel);
@@ -1751,7 +1774,7 @@ impl<'a> ReActEngine<'a> {
                 } else {
                     Some(raw_p)
                 };
-                let resolved = if let Some(rel) = rel_for_shadow {
+                let (resolved, read_source) = if let Some(rel) = rel_for_shadow {
                     let active_shadow = std::fs::read_to_string(workspace_root.join(".ide").join("active_shadow"))
                         .ok()
                         .map(|s| s.trim().replace('\\', "/"))
@@ -1759,14 +1782,16 @@ impl<'a> ReActEngine<'a> {
                         .unwrap_or_else(|| policy.shadow_env.path.clone());
                     let shadow_candidate = workspace_root.join(&active_shadow).join(rel);
                     if policy.mode == GovernanceMode::Constrained && shadow_candidate.is_file() {
-                        shadow_candidate
+                        (shadow_candidate, "shadow")
                     } else if raw_p.is_absolute() {
-                        PathBuf::from(path)
+                        let src = if path.contains(".ide/shadows/") || path.contains(".ide\\shadows\\") { "shadow" } else { "workspace" };
+                        (PathBuf::from(path), src)
                     } else {
-                        workspace_root.join(rel)
+                        let src = if aliased_path.starts_with(".ide/shadows/") { "shadow" } else { "workspace" };
+                        (workspace_root.join(rel), src)
                     }
                 } else {
-                    PathBuf::from(path)
+                    (PathBuf::from(path), "workspace")
                 };
                 if let Ok(meta) = std::fs::metadata(&resolved) {
                     if let Err(err) = tool_guard::file::enforce_size_bound(meta.len()) {
@@ -1788,7 +1813,12 @@ impl<'a> ReActEngine<'a> {
                 let start_line = args["start_line"].as_u64().map(|v| v as usize);
                 let end_line = args["end_line"].as_u64().map(|v| v as usize);
                 match read_file(resolved.to_str().unwrap_or(path), start_line, end_line) {
-                    Ok(res) => res.to_string(),
+                    Ok(mut res) => {
+                        if let Some(obj) = res.as_object_mut() {
+                            obj.insert("source".to_string(), Value::String(read_source.to_string()));
+                        }
+                        res.to_string()
+                    }
                     Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
                 }
             }
@@ -4602,6 +4632,115 @@ fn check_write_code_clobber(existing: &str, raw_patch: &str, file_rel: &str) -> 
     Ok(())
 }
 
+fn rust_delimiter_balance(src: &str) -> (isize, isize, isize) {
+    let bytes = src.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+    let (mut braces, mut parens, mut brackets) = (0isize, 0isize, 0isize);
+    let mut in_line_comment = false;
+    let mut block_comment_depth: usize = 0;
+    let mut in_string = false;
+
+    while i < len {
+        let b = bytes[i];
+        if in_line_comment {
+            if b == b'\n' {
+                in_line_comment = false;
+            }
+            i += 1;
+            continue;
+        }
+        if block_comment_depth > 0 {
+            if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+                block_comment_depth += 1;
+                i += 2;
+                continue;
+            }
+            if b == b'*' && i + 1 < len && bytes[i + 1] == b'/' {
+                block_comment_depth -= 1;
+                i += 2;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if in_string {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_string = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < len {
+            if bytes[i + 1] == b'/' {
+                in_line_comment = true;
+                i += 2;
+                continue;
+            }
+            if bytes[i + 1] == b'*' {
+                block_comment_depth = 1;
+                i += 2;
+                continue;
+            }
+        }
+        if b == b'"' {
+            in_string = true;
+            i += 1;
+            continue;
+        }
+        if b == b'\'' {
+            if i + 2 < len && bytes[i + 1] == b'\\' {
+                if let Some(end_rel) = bytes[i + 2..].iter().position(|&c| c == b'\'') {
+                    if end_rel <= 4 {
+                        i += 3 + end_rel;
+                        continue;
+                    }
+                }
+            } else if i + 2 < len && bytes[i + 2] == b'\'' {
+                i += 3;
+                continue;
+            }
+        }
+        match b {
+            b'{' => braces += 1,
+            b'}' => braces -= 1,
+            b'(' => parens += 1,
+            b')' => parens -= 1,
+            b'[' => brackets += 1,
+            b']' => brackets -= 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    (braces, parens, brackets)
+}
+
+fn check_rust_delimiters_if_previously_balanced(
+    file_rel: &str,
+    before: &str,
+    after: &str,
+) -> Result<(), String> {
+    if !file_rel.ends_with(".rs") {
+        return Ok(());
+    }
+    let b = rust_delimiter_balance(before);
+    if b != (0, 0, 0) {
+        return Ok(());
+    }
+    let a = rust_delimiter_balance(after);
+    if a != (0, 0, 0) {
+        return Err(format!(
+            "Édition refusée sur '{}' avant écriture : délimiteurs Rust déséquilibrés après patch ({{}}: {}, (): {}, []: {}). Vérifie tes lignes ou utilise `target`/`replacement` (ou réécriture complète sans `start_line`/`end_line`).",
+            file_rel, a.0, a.1, a.2
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4623,6 +4762,15 @@ mod tests {
         let err = check_write_code_clobber(&existing, short_patch, "src/engine.rs").unwrap_err();
         assert!(err.contains("Refus d'écraser"));
         assert!(check_write_code_clobber(&existing, &existing, "src/engine.rs").is_ok());
+    }
+
+    #[test]
+    fn rust_delimiter_guard_rejects_unbalanced_edit() {
+        let before = "pub fn ok() {\n    let x = \"{\";\n    let y = 1;\n}\n";
+        let bad_after = "pub fn ok() {\n    let x = \"{\";\n    let y = 1;\n}\n}\n";
+        let err = check_rust_delimiters_if_previously_balanced("src/lib.rs", before, bad_after).unwrap_err();
+        assert!(err.contains("déséquilibrés"));
+        assert!(check_rust_delimiters_if_previously_balanced("src/lib.rs", before, before).is_ok());
     }
 
     #[test]

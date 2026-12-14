@@ -4,6 +4,7 @@ import { registerLspProviders, refreshLspDiagnostics } from './features/monaco-l
 import { startFileWatcher } from './features/file-watcher.js';
 import { updateGovernanceContractsBar } from './features/governance-bar.js';
 import { initChatFileLinks } from './features/chat-links.js';
+import { createRunStateController } from './features/run-state.js';
 
 function renderMermaidInContainer(container) {
     if (!container || typeof mermaid === 'undefined') return;
@@ -312,8 +313,7 @@ document.addEventListener('DOMContentLoaded', () => {
             try { currentEventSource.close(); } catch (e) {}
             currentEventSource = null;
         }
-        if (btnAgentSend) btnAgentSend.disabled = false;
-        if (btnAgentStop) btnAgentStop.style.display = 'none';
+        runStateCtrl.setPhase('idle');
     }
 
     const btnAgentStop = document.getElementById('btn-agent-stop');
@@ -467,6 +467,24 @@ document.addEventListener('DOMContentLoaded', () => {
     // DOM Elements - Agent Copilote
     const agentPrompt = document.getElementById('agent-prompt');
     const btnAgentSend = document.getElementById('btn-agent-send');
+    const runStateCtrl = createRunStateController({
+        btnAgentSend,
+        btnAgentStop: document.getElementById('btn-agent-stop'),
+        btnEscalateArch: document.getElementById('btn-agent-escalate-arch'),
+        showNotice: (msg, isErr) => { if (typeof showGovNotice === 'function') showGovNotice(msg, isErr); },
+        onRecoveredFinish: async (govData) => {
+            if (typeof loadTree === 'function') loadTree();
+            if (typeof refreshGitStatus === 'function') refreshGitStatus();
+            if (chatStream) {
+                chatStream.innerHTML = '';
+                await restoreRecentChatHistory();
+            }
+            updateGovernanceContractsBar(govData, state.currentRoot);
+            if (govData && govData.pending_approval && govData.pending_approval.action && !currentPendingApproval) {
+                openGovernanceApproval({ ...govData.pending_approval, type: govData.pending_approval.action });
+            }
+        },
+    });
     const chatStream = document.getElementById('agent-chat-stream');
     if (chatStream) {
         chatStream.addEventListener('scroll', () => {
@@ -2458,9 +2476,8 @@ document.addEventListener('DOMContentLoaded', () => {
         agentPrompt.value = '';
         pendingAgentImages = [];
         renderAgentImagePreview();
-        btnAgentSend.disabled = true;
-        const stopBtn = document.getElementById('btn-agent-stop');
-        if (stopBtn) stopBtn.style.display = 'inline-block';
+        runStateCtrl.stopMonitor();
+        runStateCtrl.setPhase('running');
         const escArchBtn = document.getElementById('btn-agent-escalate-arch');
         const activePair = getGovLlmPair();
         if (escArchBtn && activePair && activePair.arch_model && activePair.real_model && activePair.arch_model !== activePair.real_model) {
@@ -2985,11 +3002,7 @@ document.addEventListener('DOMContentLoaded', () => {
             currentRunAbortController = null;
             clearInterval(hbTimer);
             hbEl.remove();
-            btnAgentSend.disabled = false;
-            const stopBtnEnd = document.getElementById('btn-agent-stop');
-            if (stopBtnEnd) stopBtnEnd.style.display = 'none';
-            const escArchEnd = document.getElementById('btn-agent-escalate-arch');
-            if (escArchEnd) escArchEnd.style.display = 'none';
+            runStateCtrl.setPhase('idle');
         }
     }
 
@@ -4163,9 +4176,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     openGovernanceApproval({ ...data.pending_approval, type: data.pending_approval.action });
                 }
             }
-            if (data.active_run && data.active_run.id && !currentRunAbortController && window.__notifiedActiveRunId !== data.active_run.id) {
-                window.__notifiedActiveRunId = data.active_run.id;
-                showGovNotice(`Run actif en arrière-plan (${data.active_run.id})…`);
+            if (data.active_run && data.active_run.id && !currentRunAbortController) {
+                runStateCtrl.attachBackgroundMonitor(data.active_run.id, () => state.currentRoot);
             }
         } catch (e) {
             console.error('Erreur refresh gouvernance:', e);

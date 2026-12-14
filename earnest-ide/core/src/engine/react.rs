@@ -988,6 +988,7 @@ impl<'a> ReActEngine<'a> {
                         } else {
                             format!("{}\n\n[Escalade Architecte] {}", reason, escalate_note)
                         };
+                        let architect_opinion = self.review_mutation_for_human(contract_id, reason, diff);
                         (serde_json::json!({
                             "status": "awaiting_approval",
                             "action": "contract_mutation",
@@ -995,6 +996,7 @@ impl<'a> ReActEngine<'a> {
                             "reason": combined_reason,
                             "diff": diff,
                             "updated_probes": updated_probes,
+                            "architect_opinion": architect_opinion,
                             "message": "Demande de mutation de contrat soumise. En attente de confirmation humaine dans l'UI..."
                         }).to_string(), Some("AwaitingContractMutation".to_string()))
                     }
@@ -4191,6 +4193,53 @@ impl<'a> ReActEngine<'a> {
             })
             .to_string(),
         }
+    }
+
+    fn review_mutation_for_human(&self, contract_id: &str, reason: &str, diff: &str) -> Option<Value> {
+        let (target_model, _) = self.resolve_architect_pair()?;
+        let backends = if !self.router.backends.is_empty() {
+            self.router.backends.clone()
+        } else {
+            LLMRouter::from_db(self.conn).backends
+        };
+        let base_backend = backends
+            .iter()
+            .find(|b| b.id == target_model || b.model == target_model || b.name == target_model)
+            .or_else(|| backends.first())?;
+        let inv_raw = std::fs::read_to_string(self.workspace_root.join(".ide/invariants.json")).unwrap_or_default();
+        let prompt = format!(
+            "Le Worker demande une mutation sur le contrat `{}`.\n\nJustification du Worker :\n{}\n\nDiff proposé :\n{}\n\nExtrait invariants.json :\n{}\n\nRéponds UNIQUEMENT en JSON valide sans texte autour :\n{{\"recommendation\":\"approve\"|\"reject\",\"summary\":\"2 phrases max pour l'utilisateur : est-ce légitime ou un contournement d'un bug de code ?\",\"suggested_reject_reason\":\"motif court et direct si reject, sinon vide\"}}",
+            contract_id,
+            reason.chars().take(1_200).collect::<String>(),
+            diff.chars().take(1_500).collect::<String>(),
+            inv_raw.chars().take(2_500).collect::<String>()
+        );
+        let msgs = vec![
+            crate::llm::client::ChatMessage {
+                role: "system".to_string(),
+                content: "Tu es l'Architecte superviseur. Protège la rigueur des contrats contre les affaiblissements inutiles, tout en validant les corrections de sondes légitimes.".to_string(),
+                images: None,
+            },
+            crate::llm::client::ChatMessage { role: "user".to_string(), content: prompt, images: None },
+        ];
+        let client = crate::llm::client::LLMClient::new(
+            &base_backend.provider_type,
+            &base_backend.base_url,
+            &base_backend.model,
+            base_backend.api_key.clone(),
+        );
+        let res = client.chat_completion(&msgs, None).ok()?;
+        let trimmed = res.content.trim();
+        let cleaned = trimmed
+            .strip_prefix("```json")
+            .or_else(|| trimmed.strip_prefix("```"))
+            .map(|s| s.trim().trim_end_matches("```").trim())
+            .unwrap_or(trimmed);
+        let mut parsed: Value = serde_json::from_str(cleaned).ok()?;
+        if let Some(obj) = parsed.as_object_mut() {
+            obj.insert("model".to_string(), Value::String(base_backend.model.clone()));
+        }
+        Some(parsed)
     }
 }
 

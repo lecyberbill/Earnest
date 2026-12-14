@@ -2852,7 +2852,8 @@ document.addEventListener('DOMContentLoaded', () => {
                                             target_contract_id: outObj.target_contract_id,
                                             reason: outObj.reason,
                                             diff: outObj.diff,
-                                            updated_probes: outObj.updated_probes
+                                            updated_probes: outObj.updated_probes,
+                                            architect_opinion: outObj.architect_opinion || null
                                         });
                                     } else if (outObj.action === 'shell_guard_blocked') {
                                         openGovernanceApproval({
@@ -4208,7 +4209,23 @@ document.addEventListener('DOMContentLoaded', () => {
             govModalBadge.style.color = '#fbbf24';
             btnGovApprove.textContent = window.t ? window.t('gov.btn_validate_mutation') : 'Validate Mutation & Recompute Hash';
 
+            const op = approvalData.architect_opinion;
+            const opRec = op && op.recommendation === 'approve' ? 'approve' : (op ? 'reject' : '');
+            const opBorder = opRec === 'approve' ? '#4ade80' : '#f87171';
+            const opBadge = opRec === 'approve' ? '✅ Approuver recommandé' : '⛔ Refus recommandé';
+            const opHtml = op && op.summary ? `
+                <div style="background: rgba(15, 23, 42, 0.75); padding: 0.75rem; border-radius: 4px; border-left: 3px solid ${opBorder};">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:0.3rem;">
+                        <span style="color:${opBorder}; font-weight:700;">🏛️ Avis de l'Architecte (${escapeHtml(op.model || 'Architecte')})</span>
+                        <span style="font-size:0.68rem; color:${opBorder}; font-weight:700;">${opBadge}</span>
+                    </div>
+                    <div style="margin-bottom:0.35rem;">${escapeHtml(op.summary)}</div>
+                    ${op.suggested_reject_reason ? `<button type="button" id="btn-fill-arch-reject" style="background:rgba(248,113,113,0.15); border:1px solid rgba(248,113,113,0.45); color:#fca5a5; border-radius:4px; padding:2px 8px; font-size:0.7rem; cursor:pointer;">📋 Remplir le motif de refus suggéré</button>` : ''}
+                </div>
+            ` : '';
+
             govModalBody.innerHTML = `
+                ${opHtml}
                 <div style="background: rgba(15, 23, 42, 0.6); padding: 0.75rem; border-radius: 4px; border-left: 3px solid #fbbf24;">
                     <div style="color: #fbbf24; font-weight: 700; margin-bottom: 0.25rem;">${window.t ? window.t('gov.target_contract') : 'Target contract:'} ${escapeHtml(approvalData.target_contract_id)}</div>
                     <div><strong>${window.t ? window.t('gov.reason_label') : 'Justification:'}</strong> ${escapeHtml(approvalData.reason)}</div>
@@ -4218,6 +4235,19 @@ document.addEventListener('DOMContentLoaded', () => {
                     <pre style="background: #0b0f19; padding: 0.5rem; border-radius: 4px; border: 1px solid var(--border-subtle); color: #4ade80; overflow-x: auto; max-height: 200px;">${escapeHtml(approvalData.diff || 'Diff unifié')}</pre>
                 </div>
             `;
+            if (op && op.suggested_reject_reason) {
+                const fillBtn = govModalBody.querySelector('#btn-fill-arch-reject');
+                if (fillBtn) {
+                    fillBtn.addEventListener('click', () => {
+                        const rInput = document.getElementById('gov-reject-reason-input');
+                        if (rInput) {
+                            rInput.style.display = '';
+                            rInput.value = op.suggested_reject_reason;
+                            rInput.focus();
+                        }
+                    });
+                }
+            }
         } else if (approvalData.type === 'mode1_delegate') {
             govModalTitle.textContent = '🚀 DÉLÉGATION AUTONOME (MODE 1 BICÉPHALE)';
             govModalBadge.textContent = 'Architecte → Worker';

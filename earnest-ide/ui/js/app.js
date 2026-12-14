@@ -5,6 +5,7 @@ import { startFileWatcher } from './features/file-watcher.js';
 import { updateGovernanceContractsBar } from './features/governance-bar.js';
 import { initChatFileLinks } from './features/chat-links.js';
 import { createRunStateController } from './features/run-state.js';
+import { createAtlasPanel } from './features/atlas-panel.js';
 
 function renderMermaidInContainer(container) {
     if (!container || typeof mermaid === 'undefined') return;
@@ -186,6 +187,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const actBtnSearch = document.getElementById('act-btn-search');
     const actBtnGit = document.getElementById('act-btn-git');
     const actBtnDiagnostics = document.getElementById('act-btn-diagnostics');
+    const actBtnAtlas = document.getElementById('act-btn-atlas');
     const actBtnKb = document.getElementById('act-btn-kb');
     const actBtnSettings = document.getElementById('act-btn-settings');
     const btnOpenSettings = document.getElementById('btn-open-settings');
@@ -393,6 +395,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const viewSearch = document.getElementById('view-search');
     const viewGit = document.getElementById('view-git');
     const viewDiagnostics = document.getElementById('view-diagnostics');
+    const viewAtlas = document.getElementById('view-atlas');
     const viewKb = document.getElementById('view-kb');
     const viewSettings = document.getElementById('view-settings');
 
@@ -1039,10 +1042,23 @@ document.addEventListener('DOMContentLoaded', () => {
     // ====================================================
     // 4. ACTIVITY BAR & COMMUTATION DES VUES LATÉRALES
     // ====================================================
+    const atlasPanel = createAtlasPanel({
+        getRoot: () => state.currentRoot || '.',
+        getActiveTab: () => state.openTabs.find(t => t.path === state.activeTabPath) || null,
+        openAt: async (filePath, line, col) => {
+            await openFile(filePath, false, line);
+            if (editorInstance && line) {
+                editorInstance.revealLineInCenter(line);
+                editorInstance.setPosition({ lineNumber: line, column: col || 1 });
+                editorInstance.focus();
+            }
+        },
+    });
+
     function switchSidebarView(viewName) {
         state.activeSidebarTab = viewName;
-        [actBtnExplorer, actBtnSearch, actBtnGit, actBtnDiagnostics, actBtnKb, actBtnSettings].forEach(btn => btn && btn.classList.remove('active'));
-        [viewExplorer, viewSearch, viewGit, viewDiagnostics, viewKb, viewSettings].forEach(v => v && v.classList.remove('active'));
+        [actBtnExplorer, actBtnSearch, actBtnGit, actBtnDiagnostics, actBtnAtlas, actBtnKb, actBtnSettings].forEach(btn => btn && btn.classList.remove('active'));
+        [viewExplorer, viewSearch, viewGit, viewDiagnostics, viewAtlas, viewKb, viewSettings].forEach(v => v && v.classList.remove('active'));
 
         if (viewName === 'explorer') {
             closeCentralOverlays();
@@ -1060,6 +1076,10 @@ document.addEventListener('DOMContentLoaded', () => {
             actBtnDiagnostics.classList.add('active');
             viewDiagnostics.classList.add('active');
             refreshDiagnostics();
+        } else if (viewName === 'atlas') {
+            if (actBtnAtlas) actBtnAtlas.classList.add('active');
+            if (viewAtlas) viewAtlas.classList.add('active');
+            atlasPanel.refresh();
         } else if (viewName === 'kb') {
             if (actBtnKb) actBtnKb.classList.add('active');
             if (viewKb) {
@@ -1082,6 +1102,7 @@ document.addEventListener('DOMContentLoaded', () => {
     actBtnSearch.addEventListener('click', () => switchSidebarView('search'));
     actBtnGit.addEventListener('click', () => switchSidebarView('git'));
     actBtnDiagnostics.addEventListener('click', () => switchSidebarView('diagnostics'));
+    if (actBtnAtlas) actBtnAtlas.addEventListener('click', () => switchSidebarView('atlas'));
     const btnOpenKbTab = document.getElementById('btn-open-kb-tab');
     const centralKbView = document.getElementById('central-kb-view');
     const centralGovView = document.getElementById('central-gov-view');

@@ -953,6 +953,9 @@
                         <line x1="12" y1="17" x2="12.01" y2="17"></line>
                     </svg>
                 </button>
+                <button class="activity-btn" id="act-btn-atlas" title="Atlas Code LSP (Symboles & Références)">
+                    <span style="font-size: 1.15rem; line-height: 1;">🗺️</span>
+                </button>
                 <button class="activity-btn" id="act-btn-kb" title="Base d'Expérience & Vérités (BCPE)">
                     <span style="font-size: 1.15rem; line-height: 1;">🧠</span>
                 </button>
@@ -1042,6 +1045,28 @@
                                 style="color: var(--text-muted); font-size: 0.75rem; text-align: center; padding: 1rem;">
                                 Aucune erreur détectée</div>
                         </div>
+                    </div>
+
+                    <!-- Vue : Atlas Code LSP -->
+                    <div class="sidebar-view" id="view-atlas">
+                        <div class="tree-header">
+                            <span>ATLAS CODE LSP</span>
+                            <button class="icon-btn" id="btn-refresh-atlas" title="Rafraîchir l'Atlas du fichier actif">
+                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                    stroke-width="2">
+                                    <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67" />
+                                </svg>
+                            </button>
+                        </div>
+                        <div style="padding: 0.4rem 0.5rem; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 0.35rem;">
+                            <div id="atlas-active-file" style="font-size: 0.7rem; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">Aucun fichier ouvert</div>
+                            <input type="text" id="atlas-filter-input" placeholder="Filtrer symboles..." style="width: 100%; box-sizing: border-box; background: var(--bg-app); color: var(--text-main); border: 1px solid var(--border); border-radius: 4px; padding: 0.25rem 0.45rem; font-size: 0.75rem;" />
+                        </div>
+                        <div class="sidebar-body" id="atlas-symbols-list" style="padding: 0.35rem; overflow-y: auto; flex: 1;">
+                            <div style="color: var(--text-muted); font-size: 0.75rem; text-align: center; padding: 1rem;">
+                                Ouvrez un fichier pour explorer ses symboles</div>
+                        </div>
+                        <div id="atlas-detail-box" style="border-top: 1px solid var(--border); padding: 0.45rem 0.5rem; max-height: 36%; overflow-y: auto; font-size: 0.73rem; background: var(--bg-app); display: none;"></div>
                     </div>
 
                     <!-- Vue KB : Base d'Expérience Interactive -->

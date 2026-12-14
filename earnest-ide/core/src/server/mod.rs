@@ -459,6 +459,41 @@ fn handle_request(mut req: tiny_http::Request) {
             return;
         }
 
+        if path == "/api/ide/atlas/file" {
+            let root = query.get("root").map(|s| s.as_str()).unwrap_or(".");
+            let file_path = query.get("path").map(|s| s.as_str()).unwrap_or("");
+            let Some(lang) = crate::lsp::client::detect_lang_for_path(file_path) else {
+                let resp = Response::from_string(serde_json::json!({
+                    "file": file_path,
+                    "symbols": [],
+                    "error": "Langage non supporté par l'atlas LSP pour ce fichier."
+                }).to_string()).with_header(json_header).with_header(cors_header);
+                req.respond(resp).ok();
+                return;
+            };
+            let code = match fs::read_to_string(file_path) {
+                Ok(c) => c,
+                Err(e) => {
+                    let resp = Response::from_string(serde_json::json!({
+                        "file": file_path,
+                        "symbols": [],
+                        "error": format!("Lecture fichier impossible: {}", e)
+                    }).to_string()).with_status_code(404).with_header(json_header).with_header(cors_header);
+                    req.respond(resp).ok();
+                    return;
+                }
+            };
+            let out = match crate::lsp::client::LspManager::global().document_symbols(lang, root, file_path, &code) {
+                Ok(symbols) => serde_json::json!({ "file": file_path, "language": lang, "symbols": symbols }),
+                Err(err) => serde_json::json!({ "file": file_path, "language": lang, "symbols": [], "error": err }),
+            };
+            let resp = Response::from_string(out.to_string())
+                .with_header(json_header)
+                .with_header(cors_header);
+            req.respond(resp).ok();
+            return;
+        }
+
         if path == "/api/ide/checkpoints" {
             let ws_root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
             let mut ids = Vec::new();
@@ -1718,6 +1753,34 @@ Garde l'indentation appropriée.";
                 Err(err) => serde_json::json!({"error": err, "contents": []})
             };
 
+            let resp = Response::from_string(out.to_string())
+                .with_header(json_header)
+                .with_header(cors_header);
+            req.respond(resp).ok();
+            return;
+        }
+
+        if path == "/api/ide/atlas/refs" {
+            let root = payload["root"].as_str().unwrap_or(".");
+            let file_path = payload["path"].as_str().unwrap_or("");
+            let line = payload["line"].as_u64().unwrap_or(1);
+            let col = payload["column"].as_u64().unwrap_or(1);
+            let Some(lang) = crate::lsp::client::detect_lang_for_path(file_path) else {
+                let resp = Response::from_string(serde_json::json!({
+                    "references": [],
+                    "error": "Langage non supporté par l'atlas LSP."
+                }).to_string()).with_header(json_header).with_header(cors_header);
+                req.respond(resp).ok();
+                return;
+            };
+            let code = payload["code"]
+                .as_str()
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| fs::read_to_string(file_path).unwrap_or_default());
+            let out = match crate::lsp::client::LspManager::global().references(lang, root, file_path, &code, line, col) {
+                Ok(refs) => serde_json::json!({ "references": refs }),
+                Err(err) => serde_json::json!({ "references": [], "error": err }),
+            };
             let resp = Response::from_string(out.to_string())
                 .with_header(json_header)
                 .with_header(cors_header);

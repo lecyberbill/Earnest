@@ -319,6 +319,7 @@ impl LspProcess {
                 "textDocument": {
                     "completion": { "completionItem": { "snippetSupport": false } },
                     "hover": { "contentFormat": ["markdown", "plaintext"] },
+                    "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
                     "publishDiagnostics": {}
                 }
             }
@@ -551,6 +552,63 @@ impl LspManager {
         })])
     }
 
+    pub fn document_symbols(&self, lang: &str, root: &str, path: &str, code: &str) -> Result<Vec<Value>, String> {
+        let client = self.get_or_start(lang, root)?;
+        let uri = path_to_uri(path);
+        client.sync_document(&uri, lang, code);
+        let resp = client.request_raw(
+            "textDocument/documentSymbol",
+            json!({ "textDocument": { "uri": uri } }),
+            Duration::from_secs(6),
+        )?;
+        let raw = resp["result"].as_array().cloned().unwrap_or_default();
+        Ok(normalize_lsp_symbols(&raw, path))
+    }
+
+    pub fn references(
+        &self,
+        lang: &str,
+        root: &str,
+        path: &str,
+        code: &str,
+        line: u64,
+        col: u64,
+    ) -> Result<Vec<Value>, String> {
+        let client = self.get_or_start(lang, root)?;
+        let uri = path_to_uri(path);
+        client.sync_document(&uri, lang, code);
+        let resp = client.request_raw(
+            "textDocument/references",
+            json!({
+                "textDocument": { "uri": uri },
+                "position": { "line": line.saturating_sub(1), "character": col.saturating_sub(1) },
+                "context": { "includeDeclaration": true }
+            }),
+            Duration::from_secs(6),
+        )?;
+        let arr = resp["result"].as_array().cloned().unwrap_or_default();
+        let mut out = Vec::new();
+        for loc in arr {
+            let Some(target_uri) = loc["uri"].as_str().or_else(|| loc["targetUri"].as_str()) else {
+                continue;
+            };
+            let target_path = target_uri
+                .strip_prefix("file:///")
+                .or_else(|| target_uri.strip_prefix("file://"))
+                .unwrap_or(target_uri)
+                .replace('\\', "/");
+            let start = &loc["range"]["start"];
+            let ln = start["line"].as_u64().unwrap_or(0) + 1;
+            let ch = start["character"].as_u64().unwrap_or(0) + 1;
+            out.push(json!({
+                "file": target_path,
+                "line": ln,
+                "column": ch
+            }));
+        }
+        Ok(out)
+    }
+
     pub fn diagnostics_for(&self, lang: &str, root: &str, path: &str, code: &str) -> Vec<Value> {
         let Ok(client) = self.get_or_start(lang, root) else {
             return Vec::new();
@@ -635,6 +693,72 @@ impl LspManager {
             Err(format!("Échec installation {} (code {:?}):\n{}\n{}", entry.binary, out.status.code(), stdout.trim(), stderr.trim()))
         }
     }
+}
+
+pub fn detect_lang_for_path(path: &str) -> Option<&'static str> {
+    let ext = Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())?;
+    match ext.as_str() {
+        "rs" => Some("rust"),
+        "py" => Some("python"),
+        "ts" | "tsx" => Some("typescript"),
+        "js" | "jsx" | "mjs" | "cjs" => Some("javascript"),
+        "go" => Some("go"),
+        "c" | "cpp" | "cc" | "h" | "hpp" => Some("cpp"),
+        _ => None,
+    }
+}
+
+fn lsp_kind_label(raw: u64) -> &'static str {
+    match raw {
+        9 | 12 => "function",
+        6 => "method",
+        11 | 23 => "struct",
+        5 => "class",
+        10 | 22 => "enum",
+        14 => "constant",
+        7 | 8 | 13 => "variable",
+        1..=4 => "module",
+        _ => "other",
+    }
+}
+
+fn normalize_lsp_symbols(raw: &[Value], file: &str) -> Vec<Value> {
+    fn convert_item(v: &Value, file: &str, container: Option<&str>) -> Option<Value> {
+        let name = v.get("name")?.as_str()?.to_string();
+        let kind_num = v.get("kind").and_then(|k| k.as_u64()).unwrap_or(0);
+        let detail = v.get("detail").and_then(|d| d.as_str()).filter(|s| !s.is_empty());
+        let range = if v.get("range").is_some() {
+            &v["range"]
+        } else {
+            &v["location"]["range"]
+        };
+        let start_line = range["start"]["line"].as_u64().unwrap_or(0) + 1;
+        let end_line = (range["end"]["line"].as_u64().unwrap_or(0) + 1).max(start_line);
+        let sel = if v.get("selectionRange").is_some() { &v["selectionRange"] } else { range };
+        let sel_line = sel["start"]["line"].as_u64().unwrap_or(start_line.saturating_sub(1)) + 1;
+        let sel_col = sel["start"]["character"].as_u64().unwrap_or(0) + 1;
+        let children: Vec<Value> = v
+            .get("children")
+            .and_then(|c| c.as_array())
+            .map(|arr| arr.iter().filter_map(|ch| convert_item(ch, file, Some(&name))).collect())
+            .unwrap_or_default();
+        Some(json!({
+            "name": name,
+            "kind": lsp_kind_label(kind_num),
+            "detail": detail,
+            "container": container.or_else(|| v.get("containerName").and_then(|c| c.as_str())),
+            "file": file,
+            "start_line": start_line,
+            "end_line": end_line,
+            "sel_line": sel_line,
+            "sel_col": sel_col,
+            "children": children
+        }))
+    }
+    raw.iter().filter_map(|v| convert_item(v, file, None)).collect()
 }
 
 #[cfg(test)]

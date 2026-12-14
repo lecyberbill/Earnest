@@ -31,7 +31,7 @@ mod layout;
 mod manip;
 mod writer;
 
-pub use manip::{merge_pdfs, split_pdf};
+pub use manip::{crop_pdf, merge_pdfs, split_pdf};
 
 /// Tableau de donnees : une ligne d'en-tete et des lignes de cellules.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

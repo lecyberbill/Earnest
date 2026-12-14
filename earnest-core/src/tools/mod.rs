@@ -1141,6 +1141,57 @@ pub fn get_primitive_tools_schemas() -> Vec<Value> {
                     "required": ["action"]
                 }
             }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "pdf_merge",
+                "description": "Fusionne plusieurs fichiers PDF existants en un seul document dans l'ordre fourni (zéro dépendance).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "inputs": { "type": "array", "items": { "type": "string" }, "description": "Chemins des PDF sources à fusionner dans l'ordre" },
+                        "output": { "type": "string", "description": "Chemin du PDF fusionné à créer" }
+                    },
+                    "required": ["inputs", "output"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "pdf_split",
+                "description": "Extrait et réordonne une sélection de pages (1-based, ex: '1-3,5') depuis un PDF vers un nouveau PDF.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "input": { "type": "string", "description": "Chemin du PDF source" },
+                        "page_spec": { "type": "string", "description": "Pages 1-based à extraire, ex: '1-2,4' ou '3,1'" },
+                        "output": { "type": "string", "description": "Chemin du PDF extrait à créer" }
+                    },
+                    "required": ["input", "page_spec", "output"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
+                "name": "pdf_crop",
+                "description": "Recadre les pages d'un PDF au rectangle [x0, y0, x1, y1] en points PDF (72 pt = 1 pouce, origine en bas à gauche). Met à jour /MediaBox et /CropBox.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "input": { "type": "string", "description": "Chemin du PDF source" },
+                        "x0": { "type": "number", "description": "Bord gauche en points PDF (>= 0)" },
+                        "y0": { "type": "number", "description": "Bord bas en points PDF (>= 0)" },
+                        "x1": { "type": "number", "description": "Bord droit en points PDF (> x0)" },
+                        "y1": { "type": "number", "description": "Bord haut en points PDF (> y0)" },
+                        "page_spec": { "type": "string", "description": "Optionnel : pages à recadrer (ex: '1-2' ou 'all', défaut: toutes)" },
+                        "output": { "type": "string", "description": "Chemin du PDF recadré à créer" }
+                    },
+                    "required": ["input", "x0", "y0", "x1", "y1", "output"]
+                }
+            }
         })
     ]
 }

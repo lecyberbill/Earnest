@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-fn guard_path(raw: &str, must_exist: bool) -> Result<PathBuf, String> {
+pub(crate) fn guard_path(raw: &str, must_exist: bool) -> Result<PathBuf, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("Chemin vide refusé".to_string());

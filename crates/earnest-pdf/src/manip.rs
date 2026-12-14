@@ -619,7 +619,20 @@ fn write_pdf(bytes: &[u8], output: &Path) -> Result<(), String> {
         .map_err(|e| format!("pdf: ecriture impossible de {} : {e}", output.display()))
 }
 
-fn build(docs: &[Doc], selection: &[(usize, usize)], output: &Path) -> Result<usize, String> {
+fn build(
+    docs: &[Doc],
+    selection: &[(usize, usize)],
+    output: &Path,
+) -> Result<usize, String> {
+    build_with_crop(docs, selection, None, output)
+}
+
+fn build_with_crop(
+    docs: &[Doc],
+    selection: &[(usize, usize)],
+    crop: Option<([f64; 4], Option<&std::collections::HashSet<usize>>)>,
+    output: &Path,
+) -> Result<usize, String> {
     let mut graft = Graft {
         next_id: 3,
         map: HashMap::new(),
@@ -627,7 +640,7 @@ fn build(docs: &[Doc], selection: &[(usize, usize)], output: &Path) -> Result<us
         out: BTreeMap::new(),
     };
     let mut kids: Vec<u32> = Vec::new();
-    for (doc_idx, page_idx) in selection {
+    for (out_idx, (doc_idx, page_idx)) in selection.iter().enumerate() {
         let pages = document_pages(&docs[*doc_idx])?;
         let page = pages
             .get(*page_idx)
@@ -643,13 +656,29 @@ fn build(docs: &[Doc], selection: &[(usize, usize)], output: &Path) -> Result<us
             .and_then(|raw| match_ref(&raw, 0))
             .map(|(n, _, _)| n)
             .ok_or_else(|| format!("pdf: page {} sans /Contents resolvable", page.num))?;
-        let mb = page.mediabox.as_ref().map(|raw| graft.rewrite(*doc_idx, raw));
+        let crop_box_bytes = crop.and_then(|(b, subset)| {
+            let apply = match subset {
+                Some(set) => set.contains(page_idx),
+                None => true,
+            };
+            let _ = out_idx;
+            apply.then(|| format!("[{:.2} {:.2} {:.2} {:.2}]", b[0], b[1], b[2], b[3]).into_bytes())
+        });
+        let mb = if let Some(ref cb) = crop_box_bytes {
+            Some(cb.clone())
+        } else {
+            page.mediabox.as_ref().map(|raw| graft.rewrite(*doc_idx, raw))
+        };
         let res = page.resources.as_ref().map(|raw| graft.rewrite(*doc_idx, raw));
         let mut dict: Vec<u8> = Vec::new();
         dict.extend_from_slice(b"<< /Type /Page /Parent 2 0 R");
         if let Some(mb) = &mb {
             dict.extend_from_slice(b" /MediaBox ");
             dict.extend_from_slice(mb);
+        }
+        if let Some(ref cb) = crop_box_bytes {
+            dict.extend_from_slice(b" /CropBox ");
+            dict.extend_from_slice(cb);
         }
         if let Some(res) = &res {
             dict.extend_from_slice(b" /Resources ");
@@ -762,6 +791,39 @@ pub fn split_pdf(input: &Path, page_spec: &str, output: &Path) -> Result<usize, 
     let wanted = parse_page_spec(page_spec, pages.len())?;
     let selection: Vec<(usize, usize)> = wanted.iter().map(|p| (0usize, p - 1)).collect();
     build(&[doc], &selection, output)
+}
+
+/// Recadre (crop) les pages d'un PDF au rectangle `[x0, y0, x1, y1]` en points PDF (origine en bas a gauche).
+/// Si `page_spec` est `None` ou `"all"`, toutes les pages sont recadrees ; sinon seules les pages
+/// demandees (ex: `"1-2,4"`) sont recadrees tout en conservant l'ensemble du document.
+pub fn crop_pdf(
+    input: &Path,
+    box_pts: [f64; 4],
+    page_spec: Option<&str>,
+    output: &Path,
+) -> Result<usize, String> {
+    if box_pts.iter().any(|v| !v.is_finite())
+        || box_pts[0] < 0.0
+        || box_pts[1] < 0.0
+        || box_pts[2] <= box_pts[0]
+        || box_pts[3] <= box_pts[1]
+    {
+        return Err(format!(
+            "pdf_crop: rectangle invalide {:?} (requis: valeurs finies >= 0 avec x1 > x0 et y1 > y0)",
+            box_pts
+        ));
+    }
+    let doc = parse_doc(input)?;
+    let pages = document_pages(&doc)?;
+    let selection: Vec<(usize, usize)> = (0..pages.len()).map(|idx| (0, idx)).collect();
+    let subset: Option<std::collections::HashSet<usize>> = match page_spec.map(str::trim) {
+        None | Some("") | Some("all") => None,
+        Some(spec) => {
+            let nums = parse_page_spec(spec, pages.len())?;
+            Some(nums.into_iter().map(|n| n - 1).collect())
+        }
+    };
+    build_with_crop(&[doc], &selection, Some((box_pts, subset.as_ref())), output)
 }
 
 // ---------------------------------------------------------------------------
@@ -1077,5 +1139,23 @@ mod tests {
         // inputs vides.
         let err = merge_pdfs(&[], &out);
         assert!(err.is_err(), "inputs vides doit etre rejete");
+    }
+
+    #[test]
+    fn crop_pdf_sets_mediabox_and_cropbox_and_rejects_invalid_box() {
+        let raw = synth_pdf(2, "CRP", false, false);
+        let inp = tmp_path("crop_in.pdf");
+        std::fs::write(&inp, &raw).unwrap();
+        let out = tmp_path("crop_out.pdf");
+
+        let count = crop_pdf(&inp, [40.0, 50.0, 500.0, 750.0], Some("2"), &out).unwrap();
+        assert_eq!(count, 2);
+        let bytes = std::fs::read(&out).unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("/MediaBox [40.00 50.00 500.00 750.00]"), "MediaBox recadree attendue");
+        assert!(text.contains("/CropBox [40.00 50.00 500.00 750.00]"), "CropBox recadree attendue");
+        assert!(text.contains("/MediaBox [0 0 595 842]"), "page 1 non recadree doit garder son format");
+
+        assert!(crop_pdf(&inp, [100.0, 100.0, 50.0, 200.0], None, &tmp_path("bad_crop.pdf")).is_err());
     }
 }

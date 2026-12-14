@@ -200,6 +200,9 @@ impl<'a> ReActEngine<'a> {
                     | "zip_create"
                     | "zip_extract"
                     | "create_pdf"
+                    | "pdf_merge"
+                    | "pdf_split"
+                    | "pdf_crop"
                     | "create_svg"
                     | "transcribe_media"
                     | "send_email"
@@ -650,6 +653,78 @@ impl<'a> ReActEngine<'a> {
                         "bytes": bytes
                     })
                     .to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                }
+            }
+            "pdf_merge" => {
+                let inputs_raw: Vec<String> = args["inputs"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                    .unwrap_or_default();
+                let output_raw = args["output"].as_str().unwrap_or("merged.pdf");
+                let res = (|| -> Result<Value, String> {
+                    let mut paths = Vec::with_capacity(inputs_raw.len());
+                    for raw in &inputs_raw {
+                        paths.push(crate::tools::archive::guard_path(raw, true)?);
+                    }
+                    let out_path = crate::tools::archive::guard_path(output_raw, false)?;
+                    let refs: Vec<&std::path::Path> = paths.iter().map(|p| p.as_path()).collect();
+                    let pages = earnest_pdf::merge_pdfs(&refs, &out_path)?;
+                    Ok(serde_json::json!({
+                        "status": "ok",
+                        "output": out_path.to_string_lossy(),
+                        "pages": pages,
+                        "inputs_count": paths.len()
+                    }))
+                })();
+                match res {
+                    Ok(v) => v.to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                }
+            }
+            "pdf_split" => {
+                let input_raw = args["input"].as_str().unwrap_or("");
+                let page_spec = args["page_spec"].as_str().unwrap_or("");
+                let output_raw = args["output"].as_str().unwrap_or("split.pdf");
+                let res = (|| -> Result<Value, String> {
+                    let in_path = crate::tools::archive::guard_path(input_raw, true)?;
+                    let out_path = crate::tools::archive::guard_path(output_raw, false)?;
+                    let pages = earnest_pdf::split_pdf(&in_path, page_spec, &out_path)?;
+                    Ok(serde_json::json!({
+                        "status": "ok",
+                        "output": out_path.to_string_lossy(),
+                        "pages": pages
+                    }))
+                })();
+                match res {
+                    Ok(v) => v.to_string(),
+                    Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
+                }
+            }
+            "pdf_crop" => {
+                let input_raw = args["input"].as_str().unwrap_or("");
+                let output_raw = args["output"].as_str().unwrap_or("cropped.pdf");
+                let page_spec = args["page_spec"].as_str();
+                let x0 = args["x0"].as_f64();
+                let y0 = args["y0"].as_f64();
+                let x1 = args["x1"].as_f64();
+                let y1 = args["y1"].as_f64();
+                let res = (|| -> Result<Value, String> {
+                    let (Some(x0), Some(y0), Some(x1), Some(y1)) = (x0, y0, x1, y1) else {
+                        return Err("pdf_crop: paramètres numériques 'x0', 'y0', 'x1', 'y1' (en points PDF) requis.".to_string());
+                    };
+                    let in_path = crate::tools::archive::guard_path(input_raw, true)?;
+                    let out_path = crate::tools::archive::guard_path(output_raw, false)?;
+                    let pages = earnest_pdf::crop_pdf(&in_path, [x0, y0, x1, y1], page_spec, &out_path)?;
+                    Ok(serde_json::json!({
+                        "status": "ok",
+                        "output": out_path.to_string_lossy(),
+                        "pages": pages,
+                        "box": [x0, y0, x1, y1]
+                    }))
+                })();
+                match res {
+                    Ok(v) => v.to_string(),
                     Err(e) => serde_json::json!({"status": "error", "error": e}).to_string(),
                 }
             }
@@ -1264,11 +1339,11 @@ Quand ta mission est entièrement accomplie et vérifiée sur disque, fournis di
                     if let Ok(mut c) = cache_mutex.lock() {
                         c.insert(fn_name, &args_key, tool_output.clone(), path_hint);
                     }
-                } else if matches!(fn_name.as_str(), "store_memory" | "create_artifact" | "create_pdf" | "create_svg" | "create_docx" | "create_xlsx" | "create_pptx" | "zip_create" | "zip_extract" | "edit_file" | "write_file" | "schedule_task" | "git_rollback" | "restore_snapshot" | "verify_tests" | "sandbox_exec" | "terminal_exec" | "execute_terminal") {
+                } else if matches!(fn_name.as_str(), "store_memory" | "create_artifact" | "create_pdf" | "pdf_merge" | "pdf_split" | "pdf_crop" | "create_svg" | "create_docx" | "create_xlsx" | "create_pptx" | "zip_create" | "zip_extract" | "edit_file" | "write_file" | "schedule_task" | "git_rollback" | "restore_snapshot" | "verify_tests" | "sandbox_exec" | "terminal_exec" | "execute_terminal") {
                     loop_detector.reset_progress();
                     if !is_tool_error {
-                        if let Some(p) = fn_args["path"].as_str().or_else(|| fn_args["file_path"].as_str()) {
-                            if matches!(fn_name.as_str(), "edit_file" | "write_file" | "create_artifact" | "create_pdf" | "create_svg" | "create_docx" | "create_xlsx" | "create_pptx") {
+                        if let Some(p) = fn_args["path"].as_str().or_else(|| fn_args["file_path"].as_str()).or_else(|| fn_args["output"].as_str()) {
+                            if matches!(fn_name.as_str(), "edit_file" | "write_file" | "create_artifact" | "create_pdf" | "pdf_merge" | "pdf_split" | "pdf_crop" | "create_svg" | "create_docx" | "create_xlsx" | "create_pptx") {
                                 receipt.record_file(p);
                             }
                         }
@@ -2065,6 +2140,108 @@ mod tests {
         assert_eq!(blk_pdf["status"], "blocked");
         assert_eq!(blk_svg["status"], "blocked");
 
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn pdf_merge_split_crop_dispatch_and_paranoid_block() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let router = LLMRouter::from_db(&conn);
+        let tmp = std::env::temp_dir().join(format!("earnest_pdf_ops_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let engine = ReActEngine {
+            conn: &conn,
+            router: &router,
+            project_id: "test".to_string(),
+            max_steps: 2,
+            think_effort: "low".to_string(),
+            output_dir: Some(tmp.display().to_string()),
+            paranoid_mode: false,
+            goal_mode: false,
+            preferred_provider_id: None,
+            max_context_chars: None,
+        };
+
+        let a = tmp.join("a.pdf");
+        let b = tmp.join("b.pdf");
+        earnest_pdf::create_pdf(
+            &a,
+            &earnest_pdf::PdfSpec {
+                title: "Doc A".to_string(),
+                subtitle: None,
+                author: None,
+                sections: vec![earnest_pdf::PdfSection {
+                    heading: None,
+                    level: 1,
+                    paragraphs: vec!["Alpha".to_string()],
+                    bullets: vec![],
+                    table: None,
+                }],
+            },
+        )
+        .unwrap();
+        earnest_pdf::create_pdf(
+            &b,
+            &earnest_pdf::PdfSpec {
+                title: "Doc B".to_string(),
+                subtitle: None,
+                author: None,
+                sections: vec![earnest_pdf::PdfSection {
+                    heading: None,
+                    level: 1,
+                    paragraphs: vec!["Bravo".to_string()],
+                    bullets: vec![],
+                    table: None,
+                }],
+            },
+        )
+        .unwrap();
+
+        let merged = tmp.join("merged.pdf");
+        let m_res: serde_json::Value = serde_json::from_str(&engine.dispatch_tool(
+            "pdf_merge",
+            &serde_json::json!({ "inputs": [a, b], "output": merged }),
+            "run_test",
+        ))
+        .unwrap();
+        assert_eq!(m_res["status"], "ok");
+        assert_eq!(m_res["pages"], 2);
+
+        let split = tmp.join("split.pdf");
+        let s_res: serde_json::Value = serde_json::from_str(&engine.dispatch_tool(
+            "pdf_split",
+            &serde_json::json!({ "input": merged, "page_spec": "2", "output": split }),
+            "run_test",
+        ))
+        .unwrap();
+        assert_eq!(s_res["status"], "ok");
+        assert_eq!(s_res["pages"], 1);
+
+        let cropped = tmp.join("cropped.pdf");
+        let c_res: serde_json::Value = serde_json::from_str(&engine.dispatch_tool(
+            "pdf_crop",
+            &serde_json::json!({
+                "input": merged,
+                "x0": 30.0,
+                "y0": 40.0,
+                "x1": 520.0,
+                "y1": 780.0,
+                "page_spec": "1",
+                "output": cropped
+            }),
+            "run_test",
+        ))
+        .unwrap();
+        assert_eq!(c_res["status"], "ok");
+        assert_eq!(c_res["pages"], 2);
+
+        let paranoid = ReActEngine { paranoid_mode: true, ..engine };
+        for tool in ["pdf_merge", "pdf_split", "pdf_crop"] {
+            let blk: serde_json::Value = serde_json::from_str(&paranoid.dispatch_tool(tool, &serde_json::json!({}), "run_test")).unwrap();
+            assert_eq!(blk["status"], "blocked", "{tool} doit etre bloque en paranoid_mode");
+        }
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

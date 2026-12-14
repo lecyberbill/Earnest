@@ -1645,7 +1645,12 @@ impl<'a> ReActEngine<'a> {
                     Some(raw_p)
                 };
                 let resolved = if let Some(rel) = rel_for_shadow {
-                    let shadow_candidate = workspace_root.join(&policy.shadow_env.path).join(rel);
+                    let active_shadow = std::fs::read_to_string(workspace_root.join(".ide").join("active_shadow"))
+                        .ok()
+                        .map(|s| s.trim().replace('\\', "/"))
+                        .filter(|s| s.starts_with(".ide/shadows/") && !s.contains(".."))
+                        .unwrap_or_else(|| policy.shadow_env.path.clone());
+                    let shadow_candidate = workspace_root.join(&active_shadow).join(rel);
                     if policy.mode == GovernanceMode::Constrained && shadow_candidate.is_file() {
                         shadow_candidate
                     } else if raw_p.is_absolute() {
@@ -2656,7 +2661,8 @@ impl<'a> ReActEngine<'a> {
                             .unwrap_or(&clean);
                         tool_cache.invalidate_path(path);
                         tool_cache.invalidate_path(rel);
-                        let shadow_prefixed = format!("{}/{}", policy.shadow_env.path.trim_end_matches('/'), rel.trim_start_matches('/'));
+                        let active_sh = self.effective_shadow_path(&policy);
+                        let shadow_prefixed = format!("{}/{}", active_sh.trim_end_matches('/'), rel.trim_start_matches('/'));
                         tool_cache.invalidate_path(&shadow_prefixed);
                     }
                     if let Some(files_arr) = fn_args["files"].as_array() {
@@ -2669,7 +2675,8 @@ impl<'a> ReActEngine<'a> {
                                     .unwrap_or(&clean);
                                 tool_cache.invalidate_path(p);
                                 tool_cache.invalidate_path(rel);
-                                let shadow_prefixed = format!("{}/{}", policy.shadow_env.path.trim_end_matches('/'), rel.trim_start_matches('/'));
+                                let active_sh = self.effective_shadow_path(&policy);
+                                let shadow_prefixed = format!("{}/{}", active_sh.trim_end_matches('/'), rel.trim_start_matches('/'));
                                 tool_cache.invalidate_path(&shadow_prefixed);
                             }
                         }
@@ -3709,7 +3716,8 @@ impl<'a> ReActEngine<'a> {
             .or_else(|| backends.first())
             .ok_or_else(|| "Backend Architecte introuvable".to_string())?;
 
-        let shadow_root = self.workspace_root.join(&policy.shadow_env.path);
+        let shadow_rel = self.effective_shadow_path(policy);
+        let shadow_root = self.workspace_root.join(&shadow_rel);
         let mut shadow_files: Vec<String> = Vec::new();
         fn collect_files(dir: &Path, base: &Path, out: &mut Vec<String>) {
             if out.len() >= 40 {

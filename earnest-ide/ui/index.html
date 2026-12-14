@@ -1599,10 +1599,14 @@
         </div>
 
         <div
-            style="padding: 0.6rem 1rem; border-top: 1px solid var(--border-subtle); background: var(--surface-dim); display: flex; justify-content: flex-end; gap: 0.5rem;">
-            <button id="btn-gov-reject" class="icon-btn" data-i18n="btn.reject"
-                style="border: 1px solid var(--border-subtle); padding: 4px 12px; font-size: 0.75rem;">Reject</button>
-            <button id="btn-gov-approve" class="btn-primary" data-i18n="gov.btn_approve_short" style="padding: 4px 14px; font-size: 0.75rem;">Approve &amp; Seal</button>
+            style="padding: 0.6rem 1rem; border-top: 1px solid var(--border-subtle); background: var(--surface-dim); display: flex; flex-direction: column; gap: 0.5rem;">
+            <input id="gov-reject-reason-input" type="text" placeholder="Motif optionnel en cas de refus (transmis à l'agent)…"
+                style="display: none; width: 100%; box-sizing: border-box; padding: 0.4rem 0.6rem; border-radius: 4px; border: 1px solid var(--border-subtle); background: #0b0f19; color: var(--text-main); font-size: 0.74rem; font-family: var(--font-mono);" />
+            <div style="display: flex; justify-content: flex-end; gap: 0.5rem;">
+                <button id="btn-gov-reject" class="icon-btn" data-i18n="btn.reject"
+                    style="border: 1px solid var(--border-subtle); padding: 4px 12px; font-size: 0.75rem;">Reject</button>
+                <button id="btn-gov-approve" class="btn-primary" data-i18n="gov.btn_approve_short" style="padding: 4px 14px; font-size: 0.75rem;">Approve &amp; Seal</button>
+            </div>
         </div>
     </div>
 

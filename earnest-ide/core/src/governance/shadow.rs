@@ -326,7 +326,16 @@ impl ShadowRunner {
             }
             "cli_exec" | "cargo_test" | "cli" => {
                 let fallback_cmds = if probe.command.as_deref().map(str::trim).unwrap_or("").is_empty() {
-                    self.detect_project_verification_commands()
+                    let targeted = self.detect_target_verification_commands(
+                        target_file,
+                        &probe.runner,
+                        probe.query.as_deref(),
+                    );
+                    if targeted.is_empty() {
+                        self.detect_project_verification_commands()
+                    } else {
+                        targeted
+                    }
                 } else {
                     Vec::new()
                 };
@@ -599,6 +608,93 @@ impl ShadowRunner {
     }
 
     /// Auto-détecte les commandes de vérification globales adaptées au langage du projet dans `shadow_path`.
+    /// Auto-détecte le sous-projet parent le plus proche de `target_file` (Rust, Node/JS/TS, Python, Go)
+    /// pour éviter qu'une sonde sans `command` explicite ne balaie tout un monorepo.
+    pub fn detect_target_verification_commands(
+        &self,
+        target_file: &str,
+        runner: &str,
+        query: Option<&str>,
+    ) -> Vec<(&'static str, String)> {
+        let trimmed = target_file.trim();
+        if trimmed.is_empty() {
+            return Vec::new();
+        }
+        let mut cur = self.shadow_path.join(trimmed);
+        if cur.is_file() || !cur.is_dir() {
+            cur.pop();
+        }
+        let clean_query = query
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':' | '.')));
+
+        while cur.starts_with(&self.shadow_path) {
+            if cur.join("Cargo.toml").is_file() {
+                let mut cmd = if let Ok(rel) = cur.strip_prefix(&self.shadow_path) {
+                    let rel_s = rel.to_string_lossy().replace('\\', "/");
+                    if rel_s.is_empty() {
+                        "cargo test".to_string()
+                    } else {
+                        format!("cargo test --manifest-path {}/Cargo.toml", rel_s)
+                    }
+                } else {
+                    "cargo test".to_string()
+                };
+                if runner == "cargo_test" {
+                    if let Some(q) = clean_query {
+                        cmd.push(' ');
+                        cmd.push_str(q);
+                    }
+                }
+                return vec![("rust", cmd)];
+            }
+            if cur.join("package.json").is_file() {
+                let rel_s = cur
+                    .strip_prefix(&self.shadow_path)
+                    .ok()
+                    .map(|r| r.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                let cmd = if rel_s.is_empty() {
+                    "node --test".to_string()
+                } else {
+                    format!("npm --prefix {} test", rel_s)
+                };
+                return vec![("node", cmd)];
+            }
+            if cur.join("pyproject.toml").is_file() || cur.join("pytest.ini").is_file() {
+                let rel_s = cur
+                    .strip_prefix(&self.shadow_path)
+                    .ok()
+                    .map(|r| r.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                let cmd = if rel_s.is_empty() {
+                    "python -m pytest -q".to_string()
+                } else {
+                    format!("python -m pytest -q {}", rel_s)
+                };
+                return vec![("python", cmd)];
+            }
+            if cur.join("go.mod").is_file() {
+                let rel_s = cur
+                    .strip_prefix(&self.shadow_path)
+                    .ok()
+                    .map(|r| r.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                let cmd = if rel_s.is_empty() {
+                    "go test ./...".to_string()
+                } else {
+                    format!("go -C {} test ./...", rel_s)
+                };
+                return vec![("go", cmd)];
+            }
+            if cur == self.shadow_path {
+                break;
+            }
+            cur.pop();
+        }
+        Vec::new()
+    }
+
     pub fn detect_project_verification_commands(&self) -> Vec<(&'static str, String)> {
         let mut cmds = Vec::new();
 

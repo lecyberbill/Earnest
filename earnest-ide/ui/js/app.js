@@ -4267,11 +4267,11 @@ document.addEventListener('DOMContentLoaded', () => {
             `;
         }
 
-        if (govModalBody && currentPendingApproval && currentPendingApproval.type !== 'mode1_delegate' && currentPendingApproval.type !== 'shell_guard_blocked') {
-            const reasonWrap = document.createElement('div');
-            reasonWrap.style.cssText = 'margin-top:0.35rem;';
-            reasonWrap.innerHTML = '<input id="gov-reject-reason-input" type="text" placeholder="Motif optionnel en cas de refus…" style="width:100%;padding:0.4rem 0.55rem;border-radius:4px;border:1px solid var(--border-subtle);background:#0b0f19;color:var(--text-main);font-size:0.74rem;" />';
-            govModalBody.appendChild(reasonWrap);
+        const reasonInput = document.getElementById('gov-reject-reason-input');
+        if (reasonInput) {
+            const showReason = !!(currentPendingApproval && currentPendingApproval.type !== 'mode1_delegate' && currentPendingApproval.type !== 'shell_guard_blocked');
+            reasonInput.style.display = showReason ? '' : 'none';
+            reasonInput.value = '';
         }
         govApprovalModal.classList.add('open');
     }
@@ -4300,7 +4300,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
                 return;
             }
-            const reasonInput = govModalBody ? govModalBody.querySelector('#gov-reject-reason-input') : null;
+            const reasonInput = document.getElementById('gov-reject-reason-input');
             const reason = reasonInput ? reasonInput.value.trim() : '';
             govApprovalModal.classList.remove('open');
             currentPendingApproval = null;
@@ -4445,6 +4445,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 govModalBadge.style.background = 'rgba(56, 189, 248, 0.2)';
                 govModalBadge.style.color = '#38bdf8';
                 btnGovApprove.style.display = 'none';
+                const reasonInput = document.getElementById('gov-reject-reason-input');
+                if (reasonInput) reasonInput.style.display = 'none';
 
                 govModalBody.innerHTML = `
                     <div style="display:flex; flex-direction:column; gap:0.75rem;">

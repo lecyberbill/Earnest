@@ -1241,6 +1241,17 @@ impl<'a> ReActEngine<'a> {
             "read_file" | "grep_search" | "list_files" | "atlas_query" => {
                 (Self::exec_readonly_tool(&self.workspace_root, name, args, policy), None)
             }
+            "finish_task" => {
+                let summary = args["summary"].as_str().unwrap_or("").trim();
+                if summary.is_empty() {
+                    (serde_json::json!({
+                        "status": "error",
+                        "error": "champ 'summary' requis pour finish_task"
+                    }).to_string(), None)
+                } else {
+                    (summary.to_string(), Some("finish_task".to_string()))
+                }
+            }
             "register_hook" => (self.tool_register_hook(args), None),
             "list_hooks" => (self.tool_list_hooks(), None),
             "remove_hook" => (self.tool_remove_hook(args), None),
@@ -2049,7 +2060,7 @@ impl<'a> ReActEngine<'a> {
 
             // Mode 2 (Contraint / Invariants & Shadow Sandbox)
             GovernanceMode::Constrained => {
-                let allowed_std = ["read_file", "list_files", "find_files", "grep_search", "workspace_map", "atlas_query", "web_search", "fact_check", "web_fetch", "read_pdf", "read_docx", "read_image", "eval_expr", "browser_open", "browser_click", "browser_type", "browser_scroll", "browser_wait", "browser_eval", "browser_screenshot", "browser_close", "update_plan", "ask_user", "ask_user_question", "store_memory", "recall_memory", "recall_recent_runs", "kb_list_products", "kb_search", "kb_propose", "register_hook", "list_hooks", "remove_hook", "register_slash_command", "list_slash_commands", "remove_slash_command", "spawn_subagent", "spawn_subagents_batch", "delegate_worker_batch"];
+                let allowed_std = ["read_file", "list_files", "find_files", "grep_search", "workspace_map", "atlas_query", "finish_task", "web_search", "fact_check", "web_fetch", "read_pdf", "read_docx", "read_image", "eval_expr", "browser_open", "browser_click", "browser_type", "browser_scroll", "browser_wait", "browser_eval", "browser_screenshot", "browser_close", "update_plan", "ask_user", "ask_user_question", "store_memory", "recall_memory", "recall_recent_runs", "kb_list_products", "kb_search", "kb_propose", "register_hook", "list_hooks", "remove_hook", "register_slash_command", "list_slash_commands", "remove_slash_command", "spawn_subagent", "spawn_subagents_batch", "delegate_worker_batch"];
                 let allowed_gov = ["write_code", "shadow_check", "shadow_copy", "shadow_validate_and_merge", "query_invariants", "request_contract_mutation", "ask_architect", "symbol_search"];
 
                 let mut tools: Vec<Value> = std_tools.into_iter()
@@ -2368,7 +2379,8 @@ impl<'a> ReActEngine<'a> {
             3. En cas de bug, découverte ou piège résolu, transmets-le dans la base d'expérience via 'kb_propose'.\n\
             4. Respecte strictement les règles du mode de gouvernance actif.\n\
             5. Mémoire projet : consulte '.ide/atlas.md' avec 'read_file' s'il existe (en Mode 1 Normal, tu peux le mettre à jour aux jalons ; en Mode 2 Contraint, utilise plutôt 'store_memory' sans détourner 'write_code' pour de la documentation hors contrat).\n\
-            6. En cas d'ambiguïté fonctionnelle majeure dans la demande utilisateur (plusieurs interprétations contradictoires possibles), ne boucle pas dans ta réflexion pour deviner : appelle 'ask_user_question' avec une question courte et directe.{}{}{}{}\n",
+            6. En cas d'ambiguïté fonctionnelle majeure dans la demande utilisateur (plusieurs interprétations contradictoires possibles), ne boucle pas dans ta réflexion pour deviner : appelle 'ask_user_question' avec une question courte et directe.\n\
+            7. Discipline de boucle : chaque tour de travail DOIT appeler un outil. Les réponses texte sans appel d'outil sont strictement réservées aux échanges ou questions directes à l'utilisateur. Dès que ta tâche est terminée et vérifiée, appelle obligatoirement 'finish_task(summary)'.{}{}{}{}\n",
             mode_desc,
             memory_context,
             format!("{}{}", runtime_env_context, workspace_map_context),
@@ -2448,6 +2460,7 @@ impl<'a> ReActEngine<'a> {
         let mut arch_supervisions: usize = 0;
         let mut merged_successfully = false;
         let mut staged_in_run = false;
+        let mut used_any_tool_in_run = false;
         let mut has_failed_gate = false;
         let mut last_probe_summary = String::new();
         let mut wrote_files_mode1: Vec<String> = Vec::new();
@@ -2567,7 +2580,8 @@ impl<'a> ReActEngine<'a> {
                 && empty_tool_nudges < max_stalls
                 && (chat_res.content.matches("```").count() % 2 == 1
                     || truncated_in_thought
-                    || unfinished_announcement);
+                    || unfinished_announcement
+                    || (used_any_tool_in_run && !chat_res.content.trim().ends_with('?')));
             let arch_stalled = chat_res.tool_calls.is_empty()
                 && policy.mode == GovernanceMode::Architecture
                 && empty_tool_nudges < max_stalls;
@@ -2604,7 +2618,7 @@ impl<'a> ReActEngine<'a> {
                     let msg = if has_unclosed_fence || truncated_in_thought {
                         "Ta réponse précédente a été tronquée avant d'appeler un outil. N'écris pas le code en texte libre : appelle immédiatement `write_file` (avec `append: true` si tu écris un gros fichier en plusieurs morceaux) ou `edit_file`."
                     } else {
-                        "Poursuis : si tu as fini ta réflexion intermédiaire, appelle immédiatement l'outil suivant (`terminal_exec`, `edit_file`, `write_file`, `read_file`...). Si toute la mission est réellement terminée et vérifiée, fournis ton bilan complet final."
+                        "Aucun outil appelé. Les tours sans appel d'outil sont réservés aux échanges ou questions directes à l'utilisateur. Appelle immédiatement ton prochain outil d'action (`atlas_query`, `read_file`, `edit_file`, `terminal_exec`...), ou appelle `finish_task(summary)` si toute la mission est terminée et vérifiée."
                     };
                     messages.push(ChatMessage {
                         role: "user".to_string(),
@@ -2678,6 +2692,7 @@ impl<'a> ReActEngine<'a> {
                             if arch_local { local_tokens += arch_toks; } else { cloud_tokens += arch_toks; }
                             arch_supervisions += 1;
                             empty_tool_nudges = 0;
+            used_any_tool_in_run = true;
                             let log_msg = format!(
                                 "🏛️ [SUPERVISEUR ARCHITECTE {}/3 ({}) → CONTINUE] {}",
                                 arch_supervisions, arch_name, instruction
@@ -2744,6 +2759,7 @@ impl<'a> ReActEngine<'a> {
                 break;
             }
             empty_tool_nudges = 0;
+            used_any_tool_in_run = true;
 
             // Exécution des outils demandés (parallèle si plusieurs appels read-only)
             let all_readonly_batch = chat_res.tool_calls.len() > 1
@@ -2916,7 +2932,26 @@ impl<'a> ReActEngine<'a> {
                     }
                 }
 
-                if interrupt_action.as_deref() == Some("user_question") {
+                if matches!(interrupt_action.as_deref(), Some("user_question") | Some("finish_task")) {
+                    if interrupt_action.as_deref() == Some("finish_task")
+                        && policy.mode == GovernanceMode::Constrained
+                        && staged_in_run
+                        && !merged_successfully
+                    {
+                        let blocked_msg = serde_json::json!({
+                            "status": "error",
+                            "error": "Impossible d'appeler finish_task : des modifications sont encore dans .ide/shadow_worktree et non fusionnées. Appelle d'abord shadow_validate_and_merge."
+                        }).to_string();
+                        self.record_trace(&run_id, step_order, "tool_output", Some(fn_name), &blocked_msg);
+                        on_trace(&run_id, step_order, "tool_output", Some(fn_name), &blocked_msg, &active_backend_name);
+                        step_order += 1;
+                        messages.push(ChatMessage {
+                            role: "user".to_string(),
+                            content: format_tool_observation(fn_name, fn_args, &blocked_msg),
+                            images: None,
+                        });
+                        continue;
+                    }
                     final_answer = raw_output;
                     self.record_trace(&run_id, step_order, "answer", None, &final_answer);
                     on_trace(&run_id, step_order, "answer", None, &final_answer, &active_backend_name);
@@ -5572,5 +5607,42 @@ mod extended_autonomy_tests {
         .unwrap();
         let _ = std::fs::remove_file(&tmp_path);
         assert_eq!(unknown_action["status"], "error");
+    }
+
+    #[test]
+    fn finish_task_schema_and_dispatch() {
+        let conn = crate::db::connection::init_db(None).unwrap();
+        let router = crate::llm::router::LLMRouter::from_db(&conn);
+        let engine = ReActEngine::new(&conn, &router, ".");
+
+        for mode in [GovernanceMode::Normal, GovernanceMode::Constrained] {
+            let policy = PolicyConfig { mode: mode.clone(), ..PolicyConfig::default() };
+            let tools = engine.get_tools_for_policy(&policy);
+            assert!(
+                tools.iter().any(|t| t["function"]["name"].as_str() == Some("finish_task")),
+                "finish_task doit être exposé dans le mode {:?}",
+                mode
+            );
+        }
+
+        let policy = PolicyConfig::default();
+        let mut fc = HashMap::new();
+        let (err_resp, err_int) = engine.dispatch_tool(
+            "finish_task",
+            &serde_json::json!({"summary": "   "}),
+            &policy,
+            &mut fc,
+        );
+        assert!(err_int.is_none());
+        assert!(err_resp.contains("requis"));
+
+        let (ok_resp, ok_int) = engine.dispatch_tool(
+            "finish_task",
+            &serde_json::json!({"summary": "Tout est vert."}),
+            &policy,
+            &mut fc,
+        );
+        assert_eq!(ok_resp, "Tout est vert.");
+        assert_eq!(ok_int.as_deref(), Some("finish_task"));
     }
 }

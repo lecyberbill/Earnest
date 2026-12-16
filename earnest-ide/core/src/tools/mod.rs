@@ -211,6 +211,20 @@ pub fn get_ide_tools_schemas() -> Vec<Value> {
         serde_json::json!({
             "type": "function",
             "function": {
+                "name": "finish_task",
+                "description": "Clôture officiellement la tâche en cours et livre le bilan final à l'utilisateur. Appelle cet outil UNIQUEMENT quand tout le travail demandé est terminé et vérifié. Les réponses sans appel d'outil sont réservées aux échanges ou questions à l'utilisateur.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "summary": { "type": "string", "description": "Bilan final complet et factuel (fichiers modifiés, commandes exécutées, résultats observés)." }
+                    },
+                    "required": ["summary"]
+                }
+            }
+        }),
+        serde_json::json!({
+            "type": "function",
+            "function": {
                 "name": "terminal_exec",
                 "description": "Exécute une commande terminal (cargo, git, python, npm, tests) sur la machine hôte.",
                 "parameters": {

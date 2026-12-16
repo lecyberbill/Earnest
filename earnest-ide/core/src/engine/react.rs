@@ -2461,6 +2461,7 @@ impl<'a> ReActEngine<'a> {
         let mut merged_successfully = false;
         let mut staged_in_run = false;
         let mut used_any_tool_in_run = false;
+        let mut stalled_out = false;
         let mut has_failed_gate = false;
         let mut last_probe_summary = String::new();
         let mut wrote_files_mode1: Vec<String> = Vec::new();
@@ -2606,7 +2607,9 @@ impl<'a> ReActEngine<'a> {
                     on_trace(&run_id, step_order, "thought", None, &chat_res.content, &active_backend_name);
                     step_order += 1;
                 }
-                messages.push(ChatMessage { role: "assistant".to_string(), content: chat_res.content.clone(), images: None });
+                if is_final_answer || empty_tool_nudges == 0 {
+                    messages.push(ChatMessage { role: "assistant".to_string(), content: chat_res.content.clone(), images: None });
+                }
             }
 
             // S'il n'y a aucun appel d'outil, conclusion (tolérance 5 tours de réflexion/transition avant arrêt)
@@ -2618,7 +2621,7 @@ impl<'a> ReActEngine<'a> {
                     let msg = if has_unclosed_fence || truncated_in_thought {
                         "Ta réponse précédente a été tronquée avant d'appeler un outil. N'écris pas le code en texte libre : appelle immédiatement `write_file` (avec `append: true` si tu écris un gros fichier en plusieurs morceaux) ou `edit_file`."
                     } else {
-                        "Aucun outil appelé. Les tours sans appel d'outil sont réservés aux échanges ou questions directes à l'utilisateur. Appelle immédiatement ton prochain outil d'action (`atlas_query`, `read_file`, `edit_file`, `terminal_exec`...), ou appelle `finish_task(summary)` si toute la mission est terminée et vérifiée."
+                        "ERREUR PROTOCOLE : tu n'as appelé aucun outil (les réponses texte sans outil sont réservées aux questions à l'utilisateur). N'écris pas de phrase d'annonce : émets IMMEDIATEMENT un appel d'outil JSON (`terminal_exec`, `grep_search`, `read_file`, `edit_file`...), ou appelle `finish_task(summary)` si tout est terminé."
                     };
                     messages.push(ChatMessage {
                         role: "user".to_string(),
@@ -2656,6 +2659,17 @@ impl<'a> ReActEngine<'a> {
                         images: None,
                     });
                     continue;
+                }
+                if empty_tool_nudges >= max_stalls {
+                    stalled_out = true;
+                    let preview: String = chat_res.content.trim().chars().take(160).collect();
+                    final_answer = format!(
+                        "⚠️ Arrêt : le modèle a répondu {} fois de suite sans appel d'outil ni `finish_task` (dernier message : « {} »). Tu peux demander « Continue ».",
+                        empty_tool_nudges, preview
+                    );
+                    self.record_trace(&run_id, step_order, "answer", None, &final_answer);
+                    on_trace(&run_id, step_order, "answer", None, &final_answer, &active_backend_name);
+                    break;
                 }
                 let supervisor_res = if policy.mode == GovernanceMode::Constrained
                     && arch_supervisions < 3
@@ -3026,15 +3040,16 @@ impl<'a> ReActEngine<'a> {
 
         self.run_ide_hooks("on_run_complete");
 
+        let final_status = if stalled_out { "failed" } else { "success" };
         let saved_answer = context_trimmer::truncate_tool_output(&final_answer, 4_000);
         self.conn.execute(
-            "UPDATE runs SET status = 'success', completed_at = CURRENT_TIMESTAMP, duration_ms = ?1, total_tokens = ?2, final_answer = ?4, model = CASE WHEN ?5 != '' THEN ?5 ELSE model END WHERE id = ?3",
-            params![duration_ms as i64, total_tokens as i64, run_id, saved_answer, active_backend_name],
+            "UPDATE runs SET status = ?6, completed_at = CURRENT_TIMESTAMP, duration_ms = ?1, total_tokens = ?2, final_answer = ?4, model = CASE WHEN ?5 != '' THEN ?5 ELSE model END WHERE id = ?3",
+            params![duration_ms as i64, total_tokens as i64, run_id, saved_answer, active_backend_name, final_status],
         ).ok();
 
         Ok(ReActResult {
             run_id,
-            status: "success".to_string(),
+            status: final_status.to_string(),
             answer: final_answer,
             steps_count: step_order,
             total_tokens,

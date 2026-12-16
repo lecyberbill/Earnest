@@ -235,6 +235,24 @@ pub fn looks_like_unfinished_thought(content: &str) -> bool {
         "je corrige",
         "j'ajoute",
         "je modifie",
+        "je lis ",
+        "j'examine ",
+        "j'inspecte ",
+        "je consulte ",
+        "je cherche ",
+        "je recherche ",
+        "je regarde ",
+        "je mets à jour ",
+        "je compile ",
+        "j'écris ",
+        "je génère ",
+        "je réessaie ",
+        "i'm reading ",
+        "reading ",
+        "checking ",
+        "inspecting ",
+        "searching ",
+        "compiling ",
         "séparateur powershell",
     ]
     .iter()
@@ -373,6 +391,9 @@ mod tests {
         ));
         assert!(looks_like_unfinished_thought(
             "Je corrige le dernier invariant avant de lancer cargo test."
+        ));
+        assert!(looks_like_unfinished_thought(
+            "Je lis les vraies signatures wgpu 31 dans le registre cargo local."
         ));
         assert!(!looks_like_unfinished_thought(
             "Tous les contrats et tests unitaires sont au vert (30/30). Le README a été généré."

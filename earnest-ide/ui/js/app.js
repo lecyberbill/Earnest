@@ -2489,6 +2489,10 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     async function executeAgentPrompt() {
+        if (runStateCtrl.getPhase() === 'running' || currentRunAbortController) {
+            showToast("⏳ Un run est déjà en cours — clique sur Stop pour l'interrompre.", 'warning');
+            return;
+        }
         const rawText = agentPrompt.value.trim();
         const attachedImages = pendingAgentImages.slice();
         if (!rawText && attachedImages.length === 0) return;
@@ -2614,7 +2618,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 const attachedContexts = [];
                 for (const mPath of uniqueMentions) {
                     try {
-                        const fRes = await fetch(`/api/ide/file?path=${encodeURIComponent(mPath)}`);
+                        const fRes = await fetch(`/api/ide/file?path=${encodeURIComponent(mPath)}`, {
+                            signal: (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) ? AbortSignal.timeout(4000) : undefined
+                        });
                         if (fRes.ok) {
                             const fData = await fRes.json();
                             if (fData.content !== undefined) {
@@ -2660,16 +2666,34 @@ document.addEventListener('DOMContentLoaded', () => {
             const decoder = new TextDecoder('utf-8');
             let buffer = '';
             let streamEnded = false;
+            const SSE_READ_TIMEOUT_MS = 25000;
 
             while (true) {
-                const { done, value } = await reader.read();
-                if (done) break;
-                buffer += decoder.decode(value, { stream: true });
+                let readTimer = null;
+                const readResult = await Promise.race([
+                    reader.read(),
+                    new Promise((_, reject) => {
+                        readTimer = setTimeout(() => reject(new Error('SSE_STALLED_TIMEOUT')), SSE_READ_TIMEOUT_MS);
+                    })
+                ]).finally(() => {
+                    if (readTimer) clearTimeout(readTimer);
+                });
+                const { done, value } = readResult;
+                if (value) {
+                    buffer += decoder.decode(value, { stream: !done });
+                } else if (done) {
+                    buffer += decoder.decode();
+                }
 
                 const lines = buffer.split('\n\n');
-                buffer = lines.pop(); // Conserver le reliquat
+                if (done) {
+                    buffer = '';
+                } else {
+                    buffer = lines.pop(); // Conserver le reliquat
+                }
 
                 for (const chunk of lines) {
+                    if (!chunk || !chunk.trim()) continue;
                     const eventLine = chunk.split('\n').find(l => l.startsWith('event: '));
                     const eventType = eventLine ? eventLine.replace('event: ', '').trim() : '';
                     const dataLine = chunk.split('\n').find(l => l.startsWith('data: '));
@@ -2687,8 +2711,10 @@ document.addEventListener('DOMContentLoaded', () => {
                             const stepTxt = payload.step ? `étape ${payload.step}` : 'démarrage';
                             const elapsedTxt = typeof payload.elapsed_s === 'number' ? `${payload.elapsed_s}s` : '';
                             hb.textContent = `${phaseTxt} (${stepTxt}${elapsedTxt ? ` · ${elapsedTxt}` : ''})`;
-                            assistantBubble.appendChild(hb);
-                            chatStream.scrollTop = chatStream.scrollHeight;
+                            if (hb.parentElement !== assistantBubble || assistantBubble.lastElementChild !== hb) {
+                                assistantBubble.appendChild(hb);
+                            }
+                            scheduleChatScroll();
                             continue;
                         }
                         if (eventType === 'plan_update') {
@@ -3001,10 +3027,21 @@ document.addEventListener('DOMContentLoaded', () => {
                     } catch (e) { }
                     scheduleChatScroll();
                 }
-                if (streamEnded) break;
+                if (streamEnded || done) break;
             }
         } catch (err) {
-            if (err && err.name === 'AbortError') {
+            if (err && err.message === 'SSE_STALLED_TIMEOUT') {
+                if (currentRunAbortController) {
+                    try { currentRunAbortController.abort(); } catch (_) {}
+                }
+                const oldHb = assistantBubble.querySelector('.ide-live-heartbeat');
+                if (oldHb) oldHb.remove();
+                const stallDiv = document.createElement('div');
+                stallDiv.style.cssText = 'color:#fbbf24; font-size:0.78rem; margin-top:0.4rem;';
+                stallDiv.textContent = '⚠️ Flux SSE interrompu (aucun signal depuis 25s). Vérification en arrière-plan activée — tu peux relancer sans rafraîchir.';
+                assistantBubble.appendChild(stallDiv);
+                refreshGovernanceStatus();
+            } else if (err && err.name === 'AbortError') {
                 if (stepNodeCount > 4) stepsDetails.open = false;
                 const abortDiv = document.createElement('div');
                 abortDiv.style.cssText = 'color:#fbbf24; font-size:0.78rem; margin-top:0.4rem;';

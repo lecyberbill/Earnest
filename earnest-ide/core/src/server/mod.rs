@@ -2171,7 +2171,16 @@ Garde l'indentation appropriée.";
             thread::spawn(move || {
                 let conn = match get_connection(None) {
                     Ok(c) => c,
-                    Err(_) => return,
+                    Err(e) => {
+                        let _ = tx.send(
+                            format!(
+                                "event: error\ndata: {}\n\n",
+                                serde_json::json!({"error": format!("Base SQLite inaccessible: {}", e)})
+                            )
+                            .into_bytes(),
+                        );
+                        return;
+                    }
                 };
                 let project_path = PathBuf::from(&project);
                 if let Ok(policy) = crate::governance::PolicyManager::new(&project_path).load_or_init(None) {

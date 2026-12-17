@@ -2588,14 +2588,17 @@ impl<'a> ReActEngine<'a> {
                 && empty_tool_nudges < max_stalls;
             let constrained_stalled = chat_res.tool_calls.is_empty()
                 && policy.mode == GovernanceMode::Constrained
-                && !merged_successfully
                 && empty_tool_nudges < max_stalls
-                && (truncated_in_thought
-                    || has_code_fence
-                    || staged_in_run
-                    || unfinished_announcement
-                    || has_failed_gate
-                    || chat_res.content.chars().count() < 500);
+                && ((used_any_tool_in_run
+                    && !chat_res.content.trim().ends_with('?')
+                    && chat_res.content.chars().count() < 200)
+                    || (!merged_successfully
+                        && (truncated_in_thought
+                            || has_code_fence
+                            || staged_in_run
+                            || unfinished_announcement
+                            || has_failed_gate
+                            || chat_res.content.chars().count() < 500)));
             let is_final_answer = chat_res.tool_calls.is_empty()
                 && !normal_stalled
                 && !arch_stalled
@@ -2650,6 +2653,8 @@ impl<'a> ReActEngine<'a> {
                     println!("  🔄 [ANTI-STALL] Transition/réflexion sans outil en Mode 2 ({}/5 consécutifs), relance automatique...", empty_tool_nudges);
                     let msg = if truncated_in_thought {
                         "Ta réflexion a été interrompue avant d'appeler un outil. Garde ta réflexion très brève (1 phrase) et n'écris PAS un gros fichier d'un seul bloc : appelle immédiatement `write_code` (`stage_only: true`, max ~35 lignes) pour écrire uniquement le premier bloc (ou un seul test), puis utilise `append: true` pour ajouter la suite morceau par morceau."
+                    } else if merged_successfully {
+                        "Poursuis : si tous les contrats sont fusionnés et vérifiés, appelle `finish_task(summary)` avec le bilan complet (fichiers, contrats, résultats des tests). Sinon appelle ton prochain outil (`write_code`, `shadow_check`, `shadow_validate_and_merge`)."
                     } else {
                         "Poursuis : appelle l'outil suivant (`write_code`, `shadow_check`, ou `shadow_validate_and_merge` si les fichiers sont déjà stagés dans le shadow worktree, ou `ask_user_question` en cas d'ambiguïté)."
                     };

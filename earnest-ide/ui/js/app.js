@@ -1290,7 +1290,10 @@ document.addEventListener('DOMContentLoaded', () => {
             if (prefLspEnabled) prefLspEnabled.checked = data.lsp_enabled !== 'false';
             if (prefLspAutoPrompt) prefLspAutoPrompt.checked = data.lsp_auto_prompt !== 'false';
             loadLspCatalog();
-        } catch (e) { }
+        } catch (e) { } finally {
+            clearTimeout(timer);
+            if (diagnosticsAbortController === ctrl) diagnosticsAbortController = null;
+        }
     }
 
     function renderModelsList() {
@@ -1543,7 +1546,10 @@ document.addEventListener('DOMContentLoaded', () => {
             const res = await fetch(`/api/ide/all_files?root=${encodeURIComponent(state.currentRoot)}`);
             const data = await res.json();
             state.allProjectFiles = (data.files || []).filter(f => !f.is_dir);
-        } catch (e) { }
+        } catch (e) { } finally {
+            clearTimeout(timer);
+            if (diagnosticsAbortController === ctrl) diagnosticsAbortController = null;
+        }
     }
 
     function openQuickOpenPalette() {
@@ -1698,7 +1704,10 @@ document.addEventListener('DOMContentLoaded', () => {
                     }));
                 monaco.editor.setModelMarkers(model, 'earnest-linter', fileMarkers);
             }
-        } catch (e) { }
+        } catch (e) { } finally {
+            clearTimeout(timer);
+            if (diagnosticsAbortController === ctrl) diagnosticsAbortController = null;
+        }
     }
 
     btnGitCommit.addEventListener('click', async () => {
@@ -1729,9 +1738,19 @@ document.addEventListener('DOMContentLoaded', () => {
     // ====================================================
     // 8. DIAGNOSTICS & LINTER RUST/PYTHON
     // ====================================================
+    let diagnosticsAbortController = null;
+
     async function refreshDiagnostics() {
+        if (diagnosticsAbortController) {
+            try { diagnosticsAbortController.abort(); } catch (_) {}
+        }
+        diagnosticsAbortController = new AbortController();
+        const ctrl = diagnosticsAbortController;
+        const timer = setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, 8000);
         try {
-            const res = await fetch(`/api/ide/diagnostics?root=${encodeURIComponent(state.currentRoot)}`);
+            const res = await fetch(`/api/ide/diagnostics?root=${encodeURIComponent(state.currentRoot)}`, {
+                signal: ctrl.signal
+            });
             const data = await res.json();
             state.diagnosticsList = data.diagnostics || [];
             statusProblemsCount.textContent = `${state.diagnosticsList.length} Problèmes`;
@@ -1812,7 +1831,10 @@ document.addEventListener('DOMContentLoaded', () => {
                     }));
                 monaco.editor.setModelMarkers(model, 'earnest-linter', fileMarkers);
             }
-        } catch (e) { }
+        } catch (e) { } finally {
+            clearTimeout(timer);
+            if (diagnosticsAbortController === ctrl) diagnosticsAbortController = null;
+        }
     }
 
     btnRefreshDiagnostics.addEventListener('click', refreshDiagnostics);
@@ -2681,6 +2703,10 @@ document.addEventListener('DOMContentLoaded', () => {
             prevTurns.push({ role: 'user', text });
             state.copilotHistoryByRoot[projKey] = prevTurns.slice(-8);
 
+            if (diagnosticsAbortController) {
+                try { diagnosticsAbortController.abort(); } catch (_) {}
+                diagnosticsAbortController = null;
+            }
             currentRunAbortController = new AbortController();
             const probeEl = document.createElement('div');
             probeEl.className = 'ide-probe-status';
@@ -2689,9 +2715,16 @@ document.addEventListener('DOMContentLoaded', () => {
             assistantBubble.appendChild(probeEl);
             scheduleChatScroll();
 
+            const streamOrigin = (window.location.hostname === '127.0.0.1')
+                ? `${window.location.protocol}//localhost:${window.location.port || '8090'}`
+                : (window.location.hostname === 'localhost')
+                    ? `${window.location.protocol}//127.0.0.1:${window.location.port || '8090'}`
+                    : '';
+            const streamUrl = `${streamOrigin}/api/ide/run/stream`;
+
             let fetchTimer = null;
             const res = await Promise.race([
-                fetch('/api/ide/run/stream', {
+                fetch(streamUrl, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     signal: currentRunAbortController.signal,
@@ -3663,7 +3696,10 @@ document.addEventListener('DOMContentLoaded', () => {
                     await switchProject(saved);
                 }
             }
-        } catch (e) { }
+        } catch (e) { } finally {
+            clearTimeout(timer);
+            if (diagnosticsAbortController === ctrl) diagnosticsAbortController = null;
+        }
     }
 
     function stackBadgeHtml(stack) {

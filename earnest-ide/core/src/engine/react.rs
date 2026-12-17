@@ -2219,18 +2219,19 @@ impl<'a> ReActEngine<'a> {
         };
         self.active_shadow_path.replace(Some(shadow_rel));
         push_live_log("INFO", &format!("🚀 Run {} démarré (projet={})", run_id, self.project_id));
+
+        // Initialisation du run en base avant les hooks/git pour garantir la traçabilité
+        self.conn.execute(
+            "INSERT INTO runs (id, project_id, prompt, provider, model, status, created_at) VALUES (?1, ?2, ?3, 'rust-native', 'earnest-ide-engine', 'running', CURRENT_TIMESTAMP)",
+            params![run_id, self.project_id, prompt],
+        ).map_err(|e| e.to_string())?;
+
         self.run_ide_hooks("pre_run");
         self.create_checkpoint(&run_id);
 
         // Charger ou initialiser la politique du projet (avec garde-fou Contrainte 4)
         let pm = PolicyManager::new(&self.workspace_root);
         let policy = pm.load_or_init(None).unwrap_or_default();
-
-        // Initialisation du run
-        self.conn.execute(
-            "INSERT INTO runs (id, project_id, prompt, provider, model, status, created_at) VALUES (?1, ?2, ?3, 'rust-native', 'earnest-ide-engine', 'running', CURRENT_TIMESTAMP)",
-            params![run_id, self.project_id, prompt],
-        ).map_err(|e| e.to_string())?;
 
         // Rappel automatique des mémoires du projet pour enrichir le contexte
         let mem = MemoryService::new(self.conn);

@@ -2682,17 +2682,35 @@ document.addEventListener('DOMContentLoaded', () => {
             state.copilotHistoryByRoot[projKey] = prevTurns.slice(-8);
 
             currentRunAbortController = new AbortController();
-            const res = await fetch('/api/ide/run/stream', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                signal: currentRunAbortController.signal,
-                body: JSON.stringify({
-                    prompt: enrichedPrompt,
-                    project: state.currentRoot || 'earnest_ide_workspace',
-                    effort: chatEffortSel ? chatEffortSel.value : 'medium',
-                    images: attachedImages.map(i => i.b64)
+            const probeEl = document.createElement('div');
+            probeEl.className = 'ide-probe-status';
+            probeEl.style.cssText = 'font-size:0.71rem; color:var(--text-muted); font-family:var(--font-mono, monospace);';
+            probeEl.textContent = '[SONDE] Envoi POST /api/ide/run/stream…';
+            assistantBubble.appendChild(probeEl);
+            scheduleChatScroll();
+
+            let fetchTimer = null;
+            const res = await Promise.race([
+                fetch('/api/ide/run/stream', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    signal: currentRunAbortController.signal,
+                    body: JSON.stringify({
+                        prompt: enrichedPrompt,
+                        project: state.currentRoot || 'earnest_ide_workspace',
+                        effort: chatEffortSel ? chatEffortSel.value : 'medium',
+                        images: attachedImages.map(i => i.b64)
+                    })
+                }),
+                new Promise((_, reject) => {
+                    fetchTimer = setTimeout(() => reject(new Error('FETCH_CONNECT_TIMEOUT')), 10000);
                 })
+            ]).finally(() => {
+                if (fetchTimer) clearTimeout(fetchTimer);
             });
+            if (probeEl.isConnected) {
+                probeEl.textContent = `[SONDE] Flux SSE ouvert (HTTP ${res.status}), attente du moteur…`;
+            }
 
             if (!res.ok) {
                 throw new Error(`HTTP ${res.status}`);
@@ -2737,6 +2755,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     if (!dataLine) continue;
                     try {
                         const payload = JSON.parse(dataLine.replace('data: ', ''));
+                        const pEl = assistantBubble.querySelector('.ide-probe-status');
+                        if (pEl && eventType !== 'init') pEl.remove();
                         if (eventType === 'heartbeat') {
                             let hb = assistantBubble.querySelector('.ide-live-heartbeat');
                             if (!hb) {
@@ -2987,7 +3007,8 @@ document.addEventListener('DOMContentLoaded', () => {
                             finalAnswer.className = 'markdown-body';
                             finalAnswer.style.color = 'var(--text-primary)';
                             const ansText = payload.answer || 'Tâche terminée avec succès.';
-                            if (state.copilotHistoryByRoot && state.copilotHistoryByRoot[projKey]) {
+                            const isRawGovJson = ansText.trim().startsWith('{"action":');
+                            if (!isRawGovJson && state.copilotHistoryByRoot && state.copilotHistoryByRoot[projKey]) {
                                 state.copilotHistoryByRoot[projKey].push({ role: 'assistant', text: ansText });
                                 state.copilotHistoryByRoot[projKey] = state.copilotHistoryByRoot[projKey].slice(-8);
                             }
@@ -3067,7 +3088,17 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (streamEnded || done) break;
             }
         } catch (err) {
-            if (err && err.message === 'SSE_STALLED_TIMEOUT') {
+            if (err && err.message === 'FETCH_CONNECT_TIMEOUT') {
+                if (currentRunAbortController) {
+                    try { currentRunAbortController.abort(); } catch (_) {}
+                }
+                const pEl = assistantBubble.querySelector('.ide-probe-status');
+                if (pEl) pEl.remove();
+                const timeoutDiv = document.createElement('div');
+                timeoutDiv.style.cssText = 'color:var(--accent-rose); font-size:0.78rem; margin-top:0.4rem;';
+                timeoutDiv.textContent = '❌ Timeout connexion /api/ide/run/stream (10s) — le serveur ou le pool HTTP WebView2 ne répond pas.';
+                assistantBubble.appendChild(timeoutDiv);
+            } else if (err && err.message === 'SSE_STALLED_TIMEOUT') {
                 if (currentRunAbortController) {
                     try { currentRunAbortController.abort(); } catch (_) {}
                 }

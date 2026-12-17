@@ -2169,6 +2169,8 @@ Garde l'indentation appropriée.";
             let phase_state_cb = std::sync::Arc::clone(&phase_state);
 
             thread::spawn(move || {
+                let tx_panic = tx.clone();
+                let res_outer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
                 let conn = match get_connection(None) {
                     Ok(c) => c,
                     Err(e) => {
@@ -2233,6 +2235,21 @@ Garde l'indentation appropriée.";
                     Err(e) => {
                         let _ = tx.send(format!("event: error\ndata: {}\n\n", serde_json::json!({"error": e})).into_bytes());
                     }
+                }
+                }));
+                if let Err(panic_err) = res_outer {
+                    let msg = panic_err
+                        .downcast_ref::<&str>()
+                        .map(|s| (*s).to_string())
+                        .or_else(|| panic_err.downcast_ref::<String>().cloned())
+                        .unwrap_or_else(|| "Panic interne du moteur ReAct".to_string());
+                    let _ = tx_panic.send(
+                        format!(
+                            "event: error\ndata: {}\n\n",
+                            serde_json::json!({"error": format!("Crash thread moteur: {}", msg)})
+                        )
+                        .into_bytes(),
+                    );
                 }
             });
 

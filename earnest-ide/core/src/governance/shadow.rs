@@ -217,8 +217,21 @@ impl ShadowRunner {
             raw_norm.clone()
         };
 
-        let rel = rel.trim_start_matches("./");
-        let rel = rel.strip_prefix(".ide/shadow_worktree/").unwrap_or(rel).to_string();
+        let mut rel_str = rel.trim_start_matches("./");
+        loop {
+            if let Some(rest) = rel_str.strip_prefix(".ide/shadow_worktree/") {
+                rel_str = rest;
+                continue;
+            }
+            if let Some(after_shadows) = rel_str.strip_prefix(".ide/shadows/") {
+                if let Some((_, rest)) = after_shadows.split_once('/') {
+                    rel_str = rest;
+                    continue;
+                }
+            }
+            break;
+        }
+        let rel = rel_str.to_string();
 
         if Path::new(&rel).is_absolute() || rel.split('/').any(|seg| seg == "..") {
             return Err(format!(
@@ -1342,6 +1355,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
         assert_eq!(warns.len(), 1);
         assert!(warns[0].contains("file-tree-body"));
+    }
+
+    #[test]
+    fn normalize_rel_path_strips_shadow_prefixes() {
+        let ws = std::path::Path::new("D:/Projet/idml_yaml");
+        assert_eq!(
+            super::ShadowRunner::normalize_rel_path(ws, ".ide/shadow_worktree/src/xml.rs").unwrap(),
+            "src/xml.rs"
+        );
+        assert_eq!(
+            super::ShadowRunner::normalize_rel_path(ws, ".ide/shadows/run_6bc5d6c87199/src/xml.rs").unwrap(),
+            "src/xml.rs"
+        );
+        assert_eq!(
+            super::ShadowRunner::normalize_rel_path(ws, "D:\\Projet\\idml_yaml\\.ide\\shadows\\run_6bc5d6c87199\\src\\xml.rs").unwrap(),
+            "src/xml.rs"
+        );
     }
 }
 

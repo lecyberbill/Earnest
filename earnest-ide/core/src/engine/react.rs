@@ -2652,7 +2652,9 @@ impl<'a> ReActEngine<'a> {
                 if constrained_stalled {
                     empty_tool_nudges += 1;
                     println!("  🔄 [ANTI-STALL] Transition/réflexion sans outil en Mode 2 ({}/5 consécutifs), relance automatique...", empty_tool_nudges);
-                    let msg = if truncated_in_thought {
+                    let msg = if chat_res.content.contains("architecture_review") {
+                        "Tu es déjà en Mode 2 Contraint (l'architecture est scellée) : `architecture_review` n'existe pas ici et ne doit pas être écrit en texte libre. Appelle un outil réel : `write_code`, `shadow_check`, `shadow_validate_and_merge` ou `ask_architect`."
+                    } else if truncated_in_thought {
                         "Ta réflexion a été interrompue avant d'appeler un outil. Garde ta réflexion très brève (1 phrase) et n'écris PAS un gros fichier d'un seul bloc : appelle immédiatement `write_code` (`stage_only: true`, max ~35 lignes) pour écrire uniquement le premier bloc (ou un seul test), puis utilise `append: true` pour ajouter la suite morceau par morceau."
                     } else if merged_successfully {
                         "Poursuis : si tous les contrats sont fusionnés et vérifiés, appelle `finish_task(summary)` avec le bilan complet (fichiers, contrats, résultats des tests). Sinon appelle ton prochain outil (`write_code`, `shadow_check`, `shadow_validate_and_merge`)."

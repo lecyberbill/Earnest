@@ -2955,6 +2955,14 @@ document.addEventListener('DOMContentLoaded', () => {
                             // Interception des interruptions d'approbation asynchrone (Contrainte 5)
                             try {
                                 const outObj = JSON.parse(payload.payload);
+                                if (outObj.architect_advice && typeof outObj.architect_advice === 'string' && outObj.architect_advice.trim()) {
+                                    const archBox = document.createElement('div');
+                                    archBox.className = 'ide-architect-advice';
+                                    archBox.style.cssText = 'margin:6px 0; padding:8px 10px; background:rgba(56,189,248,0.08); border-left:3px solid #38bdf8; border-radius:4px; font-size:0.78rem;';
+                                    archBox.innerHTML = `<div style="color:#38bdf8; font-weight:700; margin-bottom:4px;">🏛️ Avis Architecte (${escapeHtml(payload.tool_name || 'outil')})</div><div class="markdown-body">${renderSafeMarkdown(outObj.architect_advice)}</div>`;
+                                    stepsDetails.insertAdjacentElement('beforebegin', archBox);
+                                    scheduleChatScroll();
+                                }
                                 if (outObj.merged_to_workspace) {
                                     if (typeof loadTree === 'function') loadTree();
                                     refreshGovernanceStatus().catch(() => {});

@@ -103,6 +103,12 @@ impl ShadowRunner {
             }
         }
 
+        // Empêche toute présence récursive de `.ide/shadows` dans le worktree shadow (ex: si HEAD l'a commité)
+        let nested_shadows = self.shadow_path.join(".ide").join("shadows");
+        if nested_shadows.exists() {
+            let _ = fs::remove_dir_all(&nested_shadows);
+        }
+
         // Synchronisation des modifications non commitées du workspace actif vers le shadow worktree (Contrainte 1)
         self.sync_active_changes_to_shadow()?;
 

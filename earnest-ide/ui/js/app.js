@@ -301,6 +301,22 @@ document.addEventListener('DOMContentLoaded', () => {
             chatStream.scrollTop = chatStream.scrollHeight;
         });
     }
+    function showGovNotice(msg, isError = false) {
+        console[isError ? 'error' : 'info']('[GOV]', msg);
+        const toast = document.createElement('div');
+        toast.textContent = msg;
+        toast.style.cssText = `
+            position: fixed; bottom: 28px; right: 20px; z-index: 99999;
+            padding: 0.65rem 1rem; border-radius: 6px; font-size: 0.8rem;
+            max-width: 420px; box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+            background: ${isError ? '#3f151b' : '#0f2922'};
+            border: 1px solid ${isError ? '#f87171' : '#34d399'};
+            color: ${isError ? '#fecaca' : '#d1fae5'};
+        `;
+        document.body.appendChild(toast);
+        setTimeout(() => toast.remove(), 4500);
+    }
+
     function stopCurrentRun() {
         fetch('/api/ide/run/cancel', { method: 'POST' }).catch(() => {});
         if (currentStreamReader) {
@@ -2490,8 +2506,29 @@ document.addEventListener('DOMContentLoaded', () => {
 
     async function executeAgentPrompt() {
         if (runStateCtrl.getPhase() === 'running' || currentRunAbortController) {
-            showToast("⏳ Un run est déjà en cours — clique sur Stop pour l'interrompre.", 'warning');
-            return;
+            let backendActive = false;
+            try {
+                const stRes = await fetch(`/api/ide/governance/status?root=${encodeURIComponent(state.currentRoot || '.')}`, {
+                    signal: (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) ? AbortSignal.timeout(2000) : undefined
+                });
+                if (stRes.ok) {
+                    const stData = await stRes.json();
+                    backendActive = Boolean(stData && stData.active_run && stData.active_run.id);
+                }
+            } catch (_) {}
+            if (backendActive) {
+                showGovNotice("⏳ Un run est déjà en cours — clique sur Stop pour l'interrompre.", true);
+                return;
+            }
+            if (currentStreamReader) {
+                try { currentStreamReader.cancel().catch(() => {}); } catch (_) {}
+                currentStreamReader = null;
+            }
+            if (currentRunAbortController) {
+                try { currentRunAbortController.abort(); } catch (_) {}
+                currentRunAbortController = null;
+            }
+            runStateCtrl.setPhase('idle');
         }
         const rawText = agentPrompt.value.trim();
         const attachedImages = pendingAgentImages.slice();
@@ -4236,6 +4273,8 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             if (data.active_run && data.active_run.id && !currentRunAbortController) {
                 runStateCtrl.attachBackgroundMonitor(data.active_run.id, () => state.currentRoot);
+            } else if (!data.active_run && !currentRunAbortController && runStateCtrl.getPhase() === 'running') {
+                runStateCtrl.setPhase(data.pending_approval ? 'awaiting_approval' : 'idle');
             }
         } catch (e) {
             console.error('Erreur refresh gouvernance:', e);
@@ -4403,22 +4442,6 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         });
     }
-
-    const showGovNotice = (msg, isError = false) => {
-        console[isError ? 'error' : 'info']('[GOV]', msg);
-        const toast = document.createElement('div');
-        toast.textContent = msg;
-        toast.style.cssText = `
-            position: fixed; bottom: 28px; right: 20px; z-index: 99999;
-            padding: 0.65rem 1rem; border-radius: 6px; font-size: 0.8rem;
-            max-width: 420px; box-shadow: 0 8px 24px rgba(0,0,0,0.45);
-            background: ${isError ? '#3f151b' : '#0f2922'};
-            border: 1px solid ${isError ? '#f87171' : '#34d399'};
-            color: ${isError ? '#fecaca' : '#d1fae5'};
-        `;
-        document.body.appendChild(toast);
-        setTimeout(() => toast.remove(), 4500);
-    };
 
     if (btnGovApprove) {
         btnGovApprove.addEventListener('click', async () => {

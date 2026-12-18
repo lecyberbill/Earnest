@@ -18,6 +18,14 @@
   <img src="https://img.shields.io/badge/Security-SHA--256%20Sealed%20Invariants-green" alt="Security">
   <img src="https://img.shields.io/badge/UI-Vanilla%20%2B%20Tauri-informational?logo=tauri" alt="Tauri">
   <img src="https://img.shields.io/badge/License-MIT%2FApache--2.0-lightgrey" alt="License">
+
+## 🚀 What's New in v0.2.0
+
+- **LSP Code Atlas (`🗺️` + `atlas_query`)**: Real-time LSP symbol tree, hover docs, definitions, and cross-file references in the IDE sidebar and as a read-only agent tool.
+- **Project Deliveries Stats (`📊 Stats`)**: Full-screen deliveries dashboard with clickable KPI tiles, model filters, and per-project run history.
+- **Dual-Head Badge (Modes 2 & 3)**: Clear clickable `⚙️ Worker • 🏛️ Archi` badge replacing the raw model dropdown when Dual-Head governance is active.
+- **Engine & UI Hardening**: Strict `finish_task` tool discipline, fake tool-JSON detection, `grep_search` directory/timeout guards, WebView2 SSE pool isolation, and non-blocking startup auto-updater.
+- **Bundled CLIs**: `earnest-env` and `earnest-diff-check` included in `Earnest-Suite-Setup.zip`.
 </p>
 
 ---

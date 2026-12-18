@@ -4270,6 +4270,10 @@ document.addEventListener('DOMContentLoaded', () => {
             currentGovMode = mode;
 
             if (btnLlmChoose) {
+            const chatDualHeadBadge = document.getElementById('chat-dual-head-badge');
+            if (chatDualHeadBadge) {
+                chatDualHeadBadge.addEventListener('click', () => btnLlmChoose.click());
+            }
                 btnLlmChoose.style.display = 'inline-block';
                 updateLlmChooseTooltip();
             }
@@ -4278,6 +4282,20 @@ document.addEventListener('DOMContentLoaded', () => {
                 btnMode1Delegate.style.display = showDelegate ? 'inline-block' : 'none';
             }
 
+            const chatDualHeadBadge = document.getElementById('chat-dual-head-badge');
+            if (mode === 'normal') {
+                if (chatModelSel) chatModelSel.style.display = '';
+                if (chatDualHeadBadge) chatDualHeadBadge.style.display = 'none';
+            } else if (chatModelSel && chatDualHeadBadge) {
+                chatModelSel.style.display = 'none';
+                const pair = (await hydrateGovLlmPair()) || {};
+                const arch = pair.arch_model || chatModelSel.value || 'auto';
+                const real = pair.real_model || chatModelSel.value || 'auto';
+                chatDualHeadBadge.textContent = mode === 'architecture'
+                    ? `🏛️ ${arch} (Archi)`
+                    : `⚙️ ${real} (Worker) • 🏛️ ${arch}`;
+                chatDualHeadBadge.style.display = 'inline-block';
+            }
             if (mode === 'normal') {
                 const pair = await hydrateGovLlmPair();
                 const mode1Bi = Boolean(data.mode1_bicephale || (pair && pair.mode1_bicephale && pair.arch_model && pair.real_model && pair.arch_model !== pair.real_model));

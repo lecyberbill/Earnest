@@ -6,13 +6,23 @@ pub fn grep_search(root_path: &str, query: &str, max_results: Option<usize>) -> 
     let re = Regex::new(query).map_err(|e| format!("Regex invalide '{}': {}", query, e))?;
     let limit = max_results.unwrap_or(50);
     let mut matches = Vec::new();
+    let started = std::time::Instant::now();
+    let mut timed_out = false;
 
     let walker = WalkBuilder::new(root_path)
         .hidden(true)
         .git_ignore(true)
+        .filter_entry(|e| {
+            let name = e.file_name().to_string_lossy();
+            !matches!(name.as_ref(), "target" | "node_modules" | ".git" | ".ide" | "dist")
+        })
         .build();
 
     for result in walker {
+        if started.elapsed().as_secs() >= 10 {
+            timed_out = true;
+            break;
+        }
         let entry = match result {
             Ok(e) => e,
             Err(_) => continue,
@@ -20,6 +30,9 @@ pub fn grep_search(root_path: &str, query: &str, max_results: Option<usize>) -> 
 
         if entry.file_type().map_or(false, |ft| ft.is_file()) {
             let path = entry.path();
+            if entry.metadata().map_or(false, |m| m.len() > 2_000_000) {
+                continue;
+            }
             if let Ok(content) = std::fs::read_to_string(path) {
                 for (line_idx, line) in content.lines().enumerate() {
                     if re.is_match(line) {
@@ -43,6 +56,7 @@ pub fn grep_search(root_path: &str, query: &str, max_results: Option<usize>) -> 
     Ok(serde_json::json!({
         "query": query,
         "count": matches.len(),
+        "timed_out": timed_out,
         "matches": matches
     }))
 }

@@ -956,6 +956,9 @@
                 <button class="activity-btn" id="act-btn-atlas" title="Atlas Code LSP (Symboles & Références)">
                     <span style="font-size: 1.15rem; line-height: 1;">🗺️</span>
                 </button>
+                <button class="activity-btn" id="act-btn-stats" title="Statistiques & Livraisons par projet">
+                    <span style="font-size: 1.15rem; line-height: 1;">📊</span>
+                </button>
                 <button class="activity-btn" id="act-btn-kb" title="Base d'Expérience & Vérités (BCPE)">
                     <span style="font-size: 1.15rem; line-height: 1;">🧠</span>
                 </button>
@@ -1067,6 +1070,27 @@
                                 Ouvrez un fichier pour explorer ses symboles</div>
                         </div>
                         <div id="atlas-detail-box" style="border-top: 1px solid var(--border); padding: 0.45rem 0.5rem; max-height: 36%; overflow-y: auto; font-size: 0.73rem; background: var(--bg-app); display: none;"></div>
+                    </div>
+
+                    <!-- Vue : Statistiques Livraisons -->
+                    <div class="sidebar-view" id="view-stats">
+                        <div class="tree-header">
+                            <span>LIVRAISONS & STATS</span>
+                            <button class="icon-btn" id="btn-refresh-stats" title="Rafraîchir les statistiques">
+                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                    stroke-width="2">
+                                    <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67" />
+                                </svg>
+                            </button>
+                        </div>
+                        <div style="padding: 0.35rem 0.5rem; border-bottom: 1px solid var(--border); font-size: 0.7rem; color: var(--text-muted);">
+                            <label style="display:flex; align-items:center; gap:0.35rem; cursor:pointer;">
+                                <input type="checkbox" id="stats-exclude-default" checked />
+                                <span>Exclure default_workspace</span>
+                            </label>
+                        </div>
+                        <div id="stats-summary-box" style="padding: 0.45rem 0.5rem; border-bottom: 1px solid var(--border);"></div>
+                        <div class="sidebar-body" id="stats-projects-list" style="padding: 0.25rem 0.35rem; overflow-y: auto; flex: 1;"></div>
                     </div>
 
                     <!-- Vue KB : Base d'Expérience Interactive -->

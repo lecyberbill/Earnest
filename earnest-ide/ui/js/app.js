@@ -6,6 +6,7 @@ import { updateGovernanceContractsBar } from './features/governance-bar.js';
 import { initChatFileLinks } from './features/chat-links.js';
 import { createRunStateController } from './features/run-state.js';
 import { createAtlasPanel } from './features/atlas-panel.js';
+import { createStatsPanel } from './features/stats-panel.js';
 
 function renderMermaidInContainer(container) {
     if (!container || typeof mermaid === 'undefined') return;
@@ -188,6 +189,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const actBtnGit = document.getElementById('act-btn-git');
     const actBtnDiagnostics = document.getElementById('act-btn-diagnostics');
     const actBtnAtlas = document.getElementById('act-btn-atlas');
+    const actBtnStats = document.getElementById('act-btn-stats');
     const actBtnKb = document.getElementById('act-btn-kb');
     const actBtnSettings = document.getElementById('act-btn-settings');
     const btnOpenSettings = document.getElementById('btn-open-settings');
@@ -412,6 +414,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const viewGit = document.getElementById('view-git');
     const viewDiagnostics = document.getElementById('view-diagnostics');
     const viewAtlas = document.getElementById('view-atlas');
+    const viewStats = document.getElementById('view-stats');
     const viewKb = document.getElementById('view-kb');
     const viewSettings = document.getElementById('view-settings');
 
@@ -1071,10 +1074,17 @@ document.addEventListener('DOMContentLoaded', () => {
         },
     });
 
+    const statsPanel = createStatsPanel({
+        summaryEl: document.getElementById('stats-summary-box'),
+        listEl: document.getElementById('stats-projects-list'),
+        btnRefresh: document.getElementById('btn-refresh-stats'),
+        excludeDefaultChk: document.getElementById('stats-exclude-default'),
+    });
+
     function switchSidebarView(viewName) {
         state.activeSidebarTab = viewName;
-        [actBtnExplorer, actBtnSearch, actBtnGit, actBtnDiagnostics, actBtnAtlas, actBtnKb, actBtnSettings].forEach(btn => btn && btn.classList.remove('active'));
-        [viewExplorer, viewSearch, viewGit, viewDiagnostics, viewAtlas, viewKb, viewSettings].forEach(v => v && v.classList.remove('active'));
+        [actBtnExplorer, actBtnSearch, actBtnGit, actBtnDiagnostics, actBtnAtlas, actBtnStats, actBtnKb, actBtnSettings].forEach(btn => btn && btn.classList.remove('active'));
+        [viewExplorer, viewSearch, viewGit, viewDiagnostics, viewAtlas, viewStats, viewKb, viewSettings].forEach(v => v && v.classList.remove('active'));
 
         if (viewName === 'explorer') {
             closeCentralOverlays();
@@ -1096,6 +1106,10 @@ document.addEventListener('DOMContentLoaded', () => {
             if (actBtnAtlas) actBtnAtlas.classList.add('active');
             if (viewAtlas) viewAtlas.classList.add('active');
             atlasPanel.refresh();
+        } else if (viewName === 'stats') {
+            if (actBtnStats) actBtnStats.classList.add('active');
+            if (viewStats) viewStats.classList.add('active');
+            statsPanel.refresh();
         } else if (viewName === 'kb') {
             if (actBtnKb) actBtnKb.classList.add('active');
             if (viewKb) {
@@ -1119,6 +1133,7 @@ document.addEventListener('DOMContentLoaded', () => {
     actBtnGit.addEventListener('click', () => switchSidebarView('git'));
     actBtnDiagnostics.addEventListener('click', () => switchSidebarView('diagnostics'));
     if (actBtnAtlas) actBtnAtlas.addEventListener('click', () => switchSidebarView('atlas'));
+    if (actBtnStats) actBtnStats.addEventListener('click', () => switchSidebarView('stats'));
     const btnOpenKbTab = document.getElementById('btn-open-kb-tab');
     const centralKbView = document.getElementById('central-kb-view');
     const centralGovView = document.getElementById('central-gov-view');

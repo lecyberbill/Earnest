@@ -459,6 +459,119 @@ fn handle_request(mut req: tiny_http::Request) {
             return;
         }
 
+        if path == "/api/ide/stats/deliveries" {
+            let exclude_default = query.get("exclude_default").map(|v| v == "true" || v == "1").unwrap_or(true);
+            let conn = match get_connection(None) {
+                Ok(c) => c,
+                Err(e) => {
+                    let resp = Response::from_string(serde_json::json!({"error": e.to_string()}).to_string())
+                        .with_status_code(500).with_header(json_header).with_header(cors_header);
+                    req.respond(resp).ok();
+                    return;
+                }
+            };
+            let sql = if exclude_default {
+                "SELECT project_id, COALESCE(status,''), COALESCE(model,''), COALESCE(total_tokens,0), COALESCE(duration_ms,0), COALESCE(created_at,'') FROM runs WHERE project_id <> 'default_workspace'"
+            } else {
+                "SELECT project_id, COALESCE(status,''), COALESCE(model,''), COALESCE(total_tokens,0), COALESCE(duration_ms,0), COALESCE(created_at,'') FROM runs"
+            };
+            #[derive(Default)]
+            struct Acc {
+                runs: usize,
+                success: usize,
+                failed: usize,
+                awaiting: usize,
+                running: usize,
+                tokens: i64,
+                duration_ms: i64,
+                models: std::collections::BTreeMap<String, usize>,
+                first_run: String,
+                last_run: String,
+            }
+            let mut by_proj: std::collections::BTreeMap<String, Acc> = std::collections::BTreeMap::new();
+            let mut global_models: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+            if let Ok(mut stmt) = conn.prepare(sql) {
+                if let Ok(rows) = stmt.query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, i64>(4)?,
+                        r.get::<_, String>(5)?,
+                    ))
+                }) {
+                    for row in rows.flatten() {
+                        let (pid, status, model, tok, dur, created) = row;
+                        let acc = by_proj.entry(pid).or_default();
+                        acc.runs += 1;
+                        match status.as_str() {
+                            "success" => acc.success += 1,
+                            "failed" => acc.failed += 1,
+                            "awaiting_approval" => acc.awaiting += 1,
+                            "running" => acc.running += 1,
+                            _ => {}
+                        }
+                        acc.tokens += tok;
+                        acc.duration_ms += dur;
+                        if !model.is_empty() && model != "earnest-ide-engine" && model != "rust-react-engine" {
+                            *acc.models.entry(model.clone()).or_insert(0) += 1;
+                            *global_models.entry(model).or_insert(0) += 1;
+                        }
+                        if !created.is_empty() {
+                            if acc.first_run.is_empty() || created < acc.first_run { acc.first_run = created.clone(); }
+                            if acc.last_run.is_empty() || created > acc.last_run { acc.last_run = created; }
+                        }
+                    }
+                }
+            }
+            let mut projects: Vec<serde_json::Value> = Vec::with_capacity(by_proj.len());
+            let mut delivered_count = 0usize;
+            let mut delivered_tokens = 0i64;
+            let mut total_runs = 0usize;
+            for (pid, acc) in &by_proj {
+                let delivered = acc.success > 0;
+                if delivered {
+                    delivered_count += 1;
+                    delivered_tokens += acc.tokens;
+                }
+                total_runs += acc.runs;
+                let primary_model = acc.models.iter().max_by_key(|(_, c)| *c).map(|(m, _)| m.clone());
+                projects.push(serde_json::json!({
+                    "project_id": pid,
+                    "delivered": delivered,
+                    "runs": acc.runs,
+                    "success": acc.success,
+                    "failed": acc.failed,
+                    "awaiting": acc.awaiting,
+                    "running": acc.running,
+                    "tokens": acc.tokens,
+                    "duration_ms": acc.duration_ms,
+                    "primary_model": primary_model,
+                    "first_run": acc.first_run,
+                    "last_run": acc.last_run,
+                }));
+            }
+            projects.sort_by(|a, b| b["last_run"].as_str().unwrap_or("").cmp(a["last_run"].as_str().unwrap_or("")));
+            let total_projects = projects.len();
+            let avg_tokens_per_delivered = if delivered_count > 0 { delivered_tokens as f64 / delivered_count as f64 } else { 0.0 };
+            let avg_runs_per_project = if total_projects > 0 { total_runs as f64 / total_projects as f64 } else { 0.0 };
+            let out = serde_json::json!({
+                "summary": {
+                    "total_projects": total_projects,
+                    "delivered_projects": delivered_count,
+                    "undelivered_projects": total_projects.saturating_sub(delivered_count),
+                    "avg_tokens_per_delivered": avg_tokens_per_delivered,
+                    "avg_runs_per_project": avg_runs_per_project,
+                    "models": global_models,
+                },
+                "projects": projects,
+            });
+            let resp = Response::from_string(out.to_string()).with_header(json_header).with_header(cors_header);
+            req.respond(resp).ok();
+            return;
+        }
+
         if path == "/api/ide/atlas/file" {
             let root = query.get("root").map(|s| s.as_str()).unwrap_or(".");
             let file_path = query.get("path").map(|s| s.as_str()).unwrap_or("");

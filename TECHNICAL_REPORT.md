@@ -29,3 +29,8 @@
   - `run_770f3cfe5cfd` (`GET /api/stats`) : `atlas_query(file)` utilisé, `cargo test` (6/6) et `cargo clippy --all-targets -- -D warnings` verts.
   - `atlas_query(references)` validé sur `IndexStore` (21 références) et `search` (5 références).
 - **Note connue (hors scope)** : en suite complète parallèle/séquentielle de `earnest-ide-core`, `db::connection::tests::prune_old_conversations_deletes_over_90_days` échoue par interaction d'état (`LAST_PRUNE_EPOCH_SECS`) mais passe isolément (`1 passed; 0 failed`).
+
+## Roadmap prioritaire
+- **[P0] Auto-mise à jour au démarrage (`earnest-ide-desktop` & `earnest-desktop`)** :
+  - Vérification non bloquante au lancement (GitHub Releases `latest.json` ou partage `P:\Documents\EARNEST_SUITE\version.json`) comparée à `env!("CARGO_PKG_VERSION")`.
+  - Si une version plus récente existe : bannière/notification non intrusive dans l'UI avec bouton **« Mettre à jour »** (téléchargement de l'installeur + lancement silencieux `/SILENT` / `/CLOSEAPPLICATIONS` et redémarrage).

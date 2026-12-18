@@ -1290,10 +1290,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (prefLspEnabled) prefLspEnabled.checked = data.lsp_enabled !== 'false';
             if (prefLspAutoPrompt) prefLspAutoPrompt.checked = data.lsp_auto_prompt !== 'false';
             loadLspCatalog();
-        } catch (e) { } finally {
-            clearTimeout(timer);
-            if (diagnosticsAbortController === ctrl) diagnosticsAbortController = null;
-        }
+        } catch (e) { }
     }
 
     function renderModelsList() {
@@ -1546,10 +1543,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const res = await fetch(`/api/ide/all_files?root=${encodeURIComponent(state.currentRoot)}`);
             const data = await res.json();
             state.allProjectFiles = (data.files || []).filter(f => !f.is_dir);
-        } catch (e) { } finally {
-            clearTimeout(timer);
-            if (diagnosticsAbortController === ctrl) diagnosticsAbortController = null;
-        }
+        } catch (e) { }
     }
 
     function openQuickOpenPalette() {
@@ -1704,10 +1698,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     }));
                 monaco.editor.setModelMarkers(model, 'earnest-linter', fileMarkers);
             }
-        } catch (e) { } finally {
-            clearTimeout(timer);
-            if (diagnosticsAbortController === ctrl) diagnosticsAbortController = null;
-        }
+        } catch (e) { }
     }
 
     btnGitCommit.addEventListener('click', async () => {
@@ -3696,10 +3687,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     await switchProject(saved);
                 }
             }
-        } catch (e) { } finally {
-            clearTimeout(timer);
-            if (diagnosticsAbortController === ctrl) diagnosticsAbortController = null;
-        }
+        } catch (e) { }
     }
 
     function stackBadgeHtml(stack) {

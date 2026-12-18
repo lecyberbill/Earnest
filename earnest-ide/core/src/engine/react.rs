@@ -60,6 +60,21 @@ use crate::tools::search::{grep_search, list_files};
 use crate::tools::terminal::{execute_terminal, execute_terminal_with_approval};
 use crate::tools::web::{search_web, fetch_web_page};
 use crate::tools::{get_ide_tools_schemas, get_governance_tools_schemas};
+
+fn looks_like_fake_tool_json(content: &str) -> bool {
+    let t = content.trim();
+    if t.is_empty() {
+        return false;
+    }
+    let lower = t.to_ascii_lowercase();
+    lower.contains("tool_use_group")
+        || lower.contains("<tool_call>")
+        || lower.contains("too many tokens per day")
+        || (t.starts_with('{')
+            && (lower.contains("\"name\"") && lower.contains("\"input\"")
+                || lower.contains("\"target_contract_id\"")
+                || lower.contains("\"action\":\"architecture_review\"")))
+}
 use crate::governance::{
     GovernanceMode, PolicyManager, PolicyConfig,
     InvariantsFile, verify_invariants_lock,
@@ -2575,6 +2590,7 @@ impl<'a> ReActEngine<'a> {
             let truncated_in_thought = chat_res.content.trim().is_empty()
                 && chat_res.reasoning_content.as_deref().map(|r| !r.trim().is_empty()).unwrap_or(false);
             let has_code_fence = chat_res.content.contains("```");
+            let fake_tool_json = looks_like_fake_tool_json(&chat_res.content);
             let unfinished_announcement = react_resilience::looks_like_unfinished_thought(&chat_res.content);
             let max_stalls = if self.resolve_architect_pair().is_some() { 3 } else { 5 };
             let normal_stalled = chat_res.tool_calls.is_empty()
@@ -2582,6 +2598,7 @@ impl<'a> ReActEngine<'a> {
                 && empty_tool_nudges < max_stalls
                 && (chat_res.content.matches("```").count() % 2 == 1
                     || truncated_in_thought
+                    || fake_tool_json
                     || unfinished_announcement
                     || (used_any_tool_in_run && !chat_res.content.trim().ends_with('?')));
             let arch_stalled = chat_res.tool_calls.is_empty()
@@ -2590,9 +2607,10 @@ impl<'a> ReActEngine<'a> {
             let constrained_stalled = chat_res.tool_calls.is_empty()
                 && policy.mode == GovernanceMode::Constrained
                 && empty_tool_nudges < max_stalls
-                && ((used_any_tool_in_run
-                    && !chat_res.content.trim().ends_with('?')
-                    && chat_res.content.chars().count() < 200)
+                && (fake_tool_json
+                    || (used_any_tool_in_run
+                        && !chat_res.content.trim().ends_with('?')
+                        && chat_res.content.chars().count() < 200)
                     || (!merged_successfully
                         && (truncated_in_thought
                             || has_code_fence
@@ -2611,8 +2629,12 @@ impl<'a> ReActEngine<'a> {
                     on_trace(&run_id, step_order, "thought", None, &chat_res.content, &active_backend_name);
                     step_order += 1;
                 }
-                if is_final_answer || empty_tool_nudges == 0 {
+                if (is_final_answer || empty_tool_nudges == 0) && !fake_tool_json {
                     messages.push(ChatMessage { role: "assistant".to_string(), content: chat_res.content.clone(), images: None });
+                }
+                if fake_tool_json && messages.len() > 8 {
+                    let keep_tail = messages.len().saturating_sub(4);
+                    messages.drain(2..keep_tail);
                 }
             }
 
@@ -5630,6 +5652,17 @@ mod extended_autonomy_tests {
         .unwrap();
         let _ = std::fs::remove_file(&tmp_path);
         assert_eq!(unknown_action["status"], "error");
+    }
+
+    #[test]
+    fn detects_fake_tool_json_in_text() {
+        assert!(looks_like_fake_tool_json(
+            r#"{"type": "tool_use_group", "name": "read_file", "input": {"path": "src/main.rs"}}"#
+        ));
+        assert!(looks_like_fake_tool_json(
+            r#"{"message":"Too many tokens per day, please come back tomorrow"}"#
+        ));
+        assert!(!looks_like_fake_tool_json("Tout est compilé et testé."));
     }
 
     #[test]

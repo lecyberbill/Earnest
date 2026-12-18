@@ -43,7 +43,9 @@ $bins = @(
     (Join-Path $RepoRoot "earnest-bcpe\target\release\kb.exe"),
     (Join-Path $RepoRoot "earnest-ide\core\target\release\earnest_gov_mcp.exe"),
     (Join-Path $RepoRoot "earnest-ide\core\target\release\earnest.exe"),
-    (Join-Path $RepoRoot "earnest-wf-engine\target\release\wf-mcp.exe")
+    (Join-Path $RepoRoot "earnest-wf-engine\target\release\wf-mcp.exe"),
+    "D:\Projet\earnest-env\target\release\earnest-env.exe",
+    "D:\Projet\earnest-diff-check\target\release\earnest-diff-check.exe"
 )
 
 foreach ($b in $bins) {

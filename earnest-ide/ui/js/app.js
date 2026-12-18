@@ -1078,7 +1078,11 @@ document.addEventListener('DOMContentLoaded', () => {
         summaryEl: document.getElementById('stats-summary-box'),
         listEl: document.getElementById('stats-projects-list'),
         btnRefresh: document.getElementById('btn-refresh-stats'),
+        btnExpand: document.getElementById('btn-expand-stats'),
         excludeDefaultChk: document.getElementById('stats-exclude-default'),
+        modalEl: document.getElementById('stats-full-modal'),
+        modalBodyEl: document.getElementById('stats-modal-body'),
+        btnCloseModal: document.getElementById('btn-close-stats-modal'),
     });
 
     function switchSidebarView(viewName) {

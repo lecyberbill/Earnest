@@ -572,6 +572,49 @@ fn handle_request(mut req: tiny_http::Request) {
             return;
         }
 
+        if path == "/api/ide/stats/project" {
+            let pid = query.get("project_id").map(|s| s.as_str()).unwrap_or("");
+            if pid.is_empty() {
+                let resp = Response::from_string(serde_json::json!({"error": "project_id requis"}).to_string())
+                    .with_status_code(400).with_header(json_header).with_header(cors_header);
+                req.respond(resp).ok();
+                return;
+            }
+            let conn = match get_connection(None) {
+                Ok(c) => c,
+                Err(e) => {
+                    let resp = Response::from_string(serde_json::json!({"error": e.to_string()}).to_string())
+                        .with_status_code(500).with_header(json_header).with_header(cors_header);
+                    req.respond(resp).ok();
+                    return;
+                }
+            };
+            let mut runs = Vec::new();
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT id, COALESCE(status,''), COALESCE(model,''), COALESCE(total_tokens,0), COALESCE(duration_ms,0), COALESCE(created_at,''), substr(COALESCE(prompt,''), 1, 160) FROM runs WHERE project_id = ?1 ORDER BY rowid DESC LIMIT 100"
+            ) {
+                if let Ok(rows) = stmt.query_map([pid], |r| {
+                    Ok(serde_json::json!({
+                        "id": r.get::<_, String>(0)?,
+                        "status": r.get::<_, String>(1)?,
+                        "model": r.get::<_, String>(2)?,
+                        "tokens": r.get::<_, i64>(3)?,
+                        "duration_ms": r.get::<_, i64>(4)?,
+                        "created_at": r.get::<_, String>(5)?,
+                        "prompt": r.get::<_, String>(6)?,
+                    }))
+                }) {
+                    for row in rows.flatten() {
+                        runs.push(row);
+                    }
+                }
+            }
+            let resp = Response::from_string(serde_json::json!({"project_id": pid, "runs": runs}).to_string())
+                .with_header(json_header).with_header(cors_header);
+            req.respond(resp).ok();
+            return;
+        }
+
         if path == "/api/ide/atlas/file" {
             let root = query.get("root").map(|s| s.as_str()).unwrap_or(".");
             let file_path = query.get("path").map(|s| s.as_str()).unwrap_or("");

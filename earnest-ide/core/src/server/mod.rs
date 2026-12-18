@@ -615,6 +615,71 @@ fn handle_request(mut req: tiny_http::Request) {
             return;
         }
 
+        if path == "/api/ide/update/check" {
+            let current = env!("CARGO_PKG_VERSION");
+            let mut latest: Option<String> = None;
+            let mut download_url: Option<String> = None;
+            let mut release_notes = String::new();
+
+            if let Ok(client) = reqwest::blocking::Client::builder()
+                .timeout(std::time::Duration::from_secs(4))
+                .user_agent("earnest-ide")
+                .build()
+            {
+                if let Ok(resp) = client
+                    .get("https://api.github.com/repos/lecyberbill/Earnest/releases/latest")
+                    .send()
+                {
+                    if resp.status().is_success() {
+                        if let Ok(j) = resp.json::<serde_json::Value>() {
+                            if let Some(tag) = j["tag_name"].as_str() {
+                                latest = Some(tag.trim_start_matches('v').to_string());
+                            }
+                            release_notes = j["body"].as_str().unwrap_or("").chars().take(400).collect();
+                            if let Some(assets) = j["assets"].as_array() {
+                                for a in assets {
+                                    let name = a["name"].as_str().unwrap_or("");
+                                    if name.ends_with(".exe") || name.ends_with(".zip") {
+                                        download_url = a["browser_download_url"].as_str().map(str::to_string);
+                                        if name.ends_with(".exe") {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if latest.is_none() {
+                let local_meta = std::path::Path::new(r"P:\Documents\EARNEST_SUITE\version.json");
+                if let Ok(raw) = std::fs::read_to_string(local_meta) {
+                    if let Ok(j) = serde_json::from_str::<serde_json::Value>(&raw) {
+                        latest = j["version"].as_str().map(|s| s.trim_start_matches('v').to_string());
+                        download_url = j["download_url"].as_str().map(str::to_string);
+                        release_notes = j["notes"].as_str().unwrap_or("").to_string();
+                    }
+                }
+            }
+
+            let update_available = latest
+                .as_deref()
+                .map(|l| is_newer_semver(l, current))
+                .unwrap_or(false);
+
+            let out = serde_json::json!({
+                "current_version": current,
+                "latest_version": latest,
+                "update_available": update_available,
+                "download_url": download_url,
+                "release_notes": release_notes,
+            });
+            let resp = Response::from_string(out.to_string()).with_header(json_header).with_header(cors_header);
+            req.respond(resp).ok();
+            return;
+        }
+
         if path == "/api/ide/atlas/file" {
             let root = query.get("root").map(|s| s.as_str()).unwrap_or(".");
             let file_path = query.get("path").map(|s| s.as_str()).unwrap_or("");
@@ -1889,6 +1954,72 @@ Garde l'indentation appropriée.";
             let resp = Response::from_string(out.to_string())
                 .with_header(json_header)
                 .with_header(cors_header);
+            req.respond(resp).ok();
+            return;
+        }
+
+        if path == "/api/ide/update/apply" {
+            let url = payload["download_url"].as_str().unwrap_or("").trim().to_string();
+            let allowed = url.starts_with("https://github.com/lecyberbill/Earnest/")
+                || url.starts_with("https://objects.githubusercontent.com/")
+                || url.starts_with(r"P:\Documents\EARNEST_SUITE\");
+            if !allowed {
+                let resp = Response::from_string(serde_json::json!({"error": "URL de mise à jour non autorisée"}).to_string())
+                    .with_status_code(400).with_header(json_header).with_header(cors_header);
+                req.respond(resp).ok();
+                return;
+            }
+            let tmp_dir = std::env::temp_dir().join("earnest_update");
+            let _ = std::fs::create_dir_all(&tmp_dir);
+            let is_zip = url.to_ascii_lowercase().ends_with(".zip");
+            let dest_file = tmp_dir.join(if is_zip { "Earnest-Suite-Setup.zip" } else { "Earnest-Suite-Setup.exe" });
+
+            if url.starts_with("https://") {
+                let dl_res = reqwest::blocking::Client::builder()
+                    .timeout(std::time::Duration::from_secs(120))
+                    .user_agent("earnest-ide")
+                    .build()
+                    .and_then(|c| c.get(&url).send())
+                    .and_then(|r| r.bytes());
+                match dl_res {
+                    Ok(bytes) => {
+                        if let Err(e) = std::fs::write(&dest_file, &bytes) {
+                            let resp = Response::from_string(serde_json::json!({"error": e.to_string()}).to_string())
+                                .with_status_code(500).with_header(json_header).with_header(cors_header);
+                            req.respond(resp).ok();
+                            return;
+                        }
+                    }
+                    Err(e) => {
+                        let resp = Response::from_string(serde_json::json!({"error": format!("Téléchargement échoué: {}", e)}).to_string())
+                            .with_status_code(502).with_header(json_header).with_header(cors_header);
+                        req.respond(resp).ok();
+                        return;
+                    }
+                }
+            } else if let Err(e) = std::fs::copy(&url, &dest_file) {
+                let resp = Response::from_string(serde_json::json!({"error": e.to_string()}).to_string())
+                    .with_status_code(500).with_header(json_header).with_header(cors_header);
+                req.respond(resp).ok();
+                return;
+            }
+
+            if is_zip {
+                let ps_cmd = format!(
+                    "Expand-Archive -Path '{}' -DestinationPath '{}' -Force; $exe = Get-ChildItem '{}' -Filter '*.exe' -Recurse | Where-Object {{ $_.Name -match 'Setup' }} | Select-Object -First 1; if ($exe) {{ Start-Process $exe.FullName -ArgumentList '/SILENT','/CLOSEAPPLICATIONS','/RESTARTAPPLICATIONS' }}",
+                    dest_file.display(), tmp_dir.display(), tmp_dir.display()
+                );
+                let _ = crate::hidden_command("powershell")
+                    .args(["-NoProfile", "-Command", &ps_cmd])
+                    .spawn();
+            } else {
+                let _ = crate::hidden_command(&dest_file)
+                    .args(["/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"])
+                    .spawn();
+            }
+
+            let resp = Response::from_string(serde_json::json!({"status": "launching", "path": dest_file.display().to_string()}).to_string())
+                .with_header(json_header).with_header(cors_header);
             req.respond(resp).ok();
             return;
         }
@@ -3839,4 +3970,30 @@ fn preview_proc_slot() -> &'static std::sync::Mutex<Option<(u16, std::process::C
     static PREVIEW_PROC: std::sync::OnceLock<std::sync::Mutex<Option<(u16, std::process::Child)>>> =
         std::sync::OnceLock::new();
     PREVIEW_PROC.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+fn is_newer_semver(latest: &str, current: &str) -> bool {
+    let parse = |s: &str| -> (u64, u64, u64) {
+        let clean = s.trim().trim_start_matches('v').split('-').next().unwrap_or("");
+        let mut parts = clean.split('.').map(|p| p.parse::<u64>().unwrap_or(0));
+        (
+            parts.next().unwrap_or(0),
+            parts.next().unwrap_or(0),
+            parts.next().unwrap_or(0),
+        )
+    };
+    parse(latest) > parse(current)
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::is_newer_semver;
+
+    #[test]
+    fn is_newer_semver_compares_versions() {
+        assert!(is_newer_semver("0.2.0", "0.1.0"));
+        assert!(is_newer_semver("v1.0.1", "1.0.0"));
+        assert!(!is_newer_semver("0.1.0", "0.1.0"));
+        assert!(!is_newer_semver("0.1.0", "0.2.0"));
+    }
 }

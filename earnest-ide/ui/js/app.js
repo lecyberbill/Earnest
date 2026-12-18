@@ -1138,6 +1138,39 @@ document.addEventListener('DOMContentLoaded', () => {
     actBtnDiagnostics.addEventListener('click', () => switchSidebarView('diagnostics'));
     if (actBtnAtlas) actBtnAtlas.addEventListener('click', () => switchSidebarView('atlas'));
     if (actBtnStats) actBtnStats.addEventListener('click', () => switchSidebarView('stats'));
+
+    setTimeout(async () => {
+        try {
+            const res = await fetch('/api/ide/update/check');
+            if (!res.ok) return;
+            const u = await res.json();
+            const btnUpd = document.getElementById('btn-update-available');
+            if (btnUpd && u.update_available && u.download_url) {
+                btnUpd.textContent = `⬆️ v${u.latest_version}`;
+                btnUpd.title = `Mise à jour v${u.latest_version} disponible (actuelle: v${u.current_version}). Cliquer pour installer.`;
+                btnUpd.style.display = 'inline-block';
+                btnUpd.addEventListener('click', async () => {
+                    if (!confirm(`Installer la mise à jour v${u.latest_version} ? L'IDE va redémarrer.`)) return;
+                    btnUpd.disabled = true;
+                    btnUpd.textContent = '⏳ Téléchargement…';
+                    try {
+                        const r = await fetch('/api/ide/update/apply', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ download_url: u.download_url }),
+                        });
+                        const d = await r.json();
+                        if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
+                        btnUpd.textContent = '🚀 Installation…';
+                    } catch (e) {
+                        alert(`Erreur mise à jour : ${e.message}`);
+                        btnUpd.disabled = false;
+                        btnUpd.textContent = `⬆️ v${u.latest_version}`;
+                    }
+                });
+            }
+        } catch (_) {}
+    }, 3000);
     const btnOpenKbTab = document.getElementById('btn-open-kb-tab');
     const centralKbView = document.getElementById('central-kb-view');
     const centralGovView = document.getElementById('central-gov-view');

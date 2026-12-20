@@ -25,6 +25,16 @@ export function createStatsPanel({
         return Number(n || 0).toLocaleString('fr-FR');
     }
 
+    function fmtDuration(ms) {
+        const totalSec = Math.max(0, Math.round(Number(ms || 0) / 1000));
+        const h = Math.floor(totalSec / 3600);
+        const m = Math.floor((totalSec % 3600) / 60);
+        const s = totalSec % 60;
+        if (h > 0) return `${h}h ${String(m).padStart(2, '0')}m ${String(s).padStart(2, '0')}s`;
+        if (m > 0) return `${m}m ${String(s).padStart(2, '0')}s`;
+        return `${s}s`;
+    }
+
     function renderSidebar(data) {
         if (!summaryEl || !listEl) return;
         const s = data.summary || {};
@@ -58,7 +68,7 @@ export function createStatsPanel({
         listEl.innerHTML = projects.map((p) => {
             const icon = p.delivered ? '✅' : '⏳';
             const name = p.project_id.split(/[\\/]/).filter(Boolean).pop() || p.project_id;
-            const mins = Math.round((p.duration_ms || 0) / 60000);
+            const dur = fmtDuration(p.duration_ms);
             return `
                 <div class="stats-sidebar-proj" data-pid="${escapeHtml(p.project_id)}" title="${escapeHtml(p.project_id)}" style="cursor:pointer; padding:0.35rem 0.4rem; border-bottom:1px solid rgba(255,255,255,0.05); font-size:0.73rem;">
                     <div style="display:flex; justify-content:space-between; align-items:center; gap:4px;">
@@ -66,7 +76,7 @@ export function createStatsPanel({
                         <span style="font-size:0.66rem; color:var(--text-muted); white-space:nowrap;">${p.runs} runs</span>
                     </div>
                     <div style="display:flex; justify-content:space-between; font-size:0.66rem; color:var(--text-muted); margin-top:2px;">
-                        <span>${fmtNum(p.tokens)} tok · ${mins} min</span>
+                        <span>${fmtNum(p.tokens)} tok · ${dur}</span>
                         <span>${escapeHtml(p.primary_model || '-')}</span>
                     </div>
                 </div>
@@ -91,14 +101,14 @@ export function createStatsPanel({
             const runs = d.runs || [];
             const rows = runs.map((r) => {
                 const stColor = r.status === 'success' ? '#4ade80' : (r.status === 'failed' ? '#f87171' : '#fbbf24');
-                const sec = Math.round((r.duration_ms || 0) / 1000);
+                const dur = fmtDuration(r.duration_ms);
                 return `
                     <tr style="border-bottom:1px solid rgba(255,255,255,0.05);">
                         <td style="padding:5px 6px; font-family:var(--font-mono); font-size:0.7rem; color:#94a3b8;">${escapeHtml(r.id)}</td>
                         <td style="padding:5px 6px; color:${stColor}; font-weight:600; font-size:0.72rem;">${escapeHtml(r.status)}</td>
                         <td style="padding:5px 6px; font-size:0.72rem;">${escapeHtml(r.model)}</td>
                         <td style="padding:5px 6px; text-align:right; font-size:0.72rem;">${fmtNum(r.tokens)}</td>
-                        <td style="padding:5px 6px; text-align:right; font-size:0.72rem;">${sec}s</td>
+                        <td style="padding:5px 6px; text-align:right; font-size:0.72rem;">${dur}</td>
                         <td style="padding:5px 6px; font-size:0.7rem; color:var(--text-muted); max-width:260px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${escapeHtml(r.prompt)}">${escapeHtml(r.prompt)}</td>
                     </tr>
                 `;

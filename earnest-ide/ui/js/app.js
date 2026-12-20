@@ -3107,15 +3107,25 @@ document.addEventListener('DOMContentLoaded', () => {
                                 runModelBadge.textContent = usedModel;
                                 runModelBadge.style.display = 'inline-block';
                             }
+                            const fmtDur = (ms) => {
+                                const t = Math.max(0, Math.round(Number(ms || 0) / 1000));
+                                const h = Math.floor(t / 3600);
+                                const m = Math.floor((t % 3600) / 60);
+                                const s = t % 60;
+                                if (h > 0) return `${h}h ${String(m).padStart(2, '0')}m ${String(s).padStart(2, '0')}s`;
+                                if (m > 0) return `${m}m ${String(s).padStart(2, '0')}s`;
+                                return `${s}s`;
+                            };
+                            const durStr = fmtDur(payload.duration_ms);
                             const locTok = Number(payload.local_tokens || 0);
                             const cldTok = Number(payload.cloud_tokens || 0);
                             let statsText = '';
                             if (locTok > 0 && cldTok > 0) {
-                                statsText = `Durée: ${payload.duration_ms}ms • Locaux (0 €): ${locTok.toLocaleString()} • Cloud: ${cldTok.toLocaleString()}`;
+                                statsText = `Durée: ${durStr} • Locaux (0 €): ${locTok.toLocaleString()} • Cloud: ${cldTok.toLocaleString()}`;
                             } else if (locTok > 0) {
-                                statsText = `Durée: ${payload.duration_ms}ms • Locaux (0 €): ${locTok.toLocaleString()}`;
+                                statsText = `Durée: ${durStr} • Locaux (0 €): ${locTok.toLocaleString()}`;
                             } else {
-                                statsText = `Durée: ${payload.duration_ms}ms • Tokens: ${payload.tokens}`;
+                                statsText = `Durée: ${durStr} • Tokens: ${payload.tokens}`;
                             }
                             const metaText = document.createElement('span');
                             metaText.textContent = usedModel ? `Modèle: ${usedModel} • ${statsText}` : statsText;
@@ -4774,7 +4784,12 @@ document.addEventListener('DOMContentLoaded', () => {
                     ab.appendChild(body);
                     const meta = document.createElement('div');
                     meta.style.cssText = 'font-size:0.66rem; color:var(--text-muted); margin-top:4px;';
-                    meta.textContent = `Durée: ${r.duration_ms || 0}ms • Tokens: ${r.total_tokens || 0}`;
+                    const _durSec = Math.max(0, Math.round(Number(r.duration_ms || 0) / 1000));
+                    const _durH = Math.floor(_durSec / 3600);
+                    const _durM = Math.floor((_durSec % 3600) / 60);
+                    const _durS = _durSec % 60;
+                    const _durStr = _durH > 0 ? `${_durH}h ${String(_durM).padStart(2, '0')}m ${String(_durS).padStart(2, '0')}s` : (_durM > 0 ? `${_durM}m ${String(_durS).padStart(2, '0')}s` : `${_durS}s`);
+                    meta.textContent = `Durée: ${_durStr} • Tokens: ${r.total_tokens || 0}`;
                     ab.appendChild(meta);
                     chatStream.appendChild(ab);
                 }

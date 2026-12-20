@@ -2457,6 +2457,8 @@ impl<'a> ReActEngine<'a> {
         let tools = self.get_tools_for_policy(&policy);
         let mut step_order = 1;
         let mut total_tokens = 0usize;
+        let mut prompt_tokens_acc = 0usize;
+        let mut completion_tokens_acc = 0usize;
         let mut local_tokens = 0usize;
         let mut cloud_tokens = 0usize;
         let mut final_answer = String::new();
@@ -2569,6 +2571,8 @@ impl<'a> ReActEngine<'a> {
             }
             active_backend_name = active_backend;
             total_tokens += chat_res.total_tokens;
+            prompt_tokens_acc += chat_res.prompt_tokens;
+            completion_tokens_acc += chat_res.completion_tokens;
             let active_is_local = self.router.backends.iter()
                 .find(|b| b.name == active_backend_name || b.id == active_backend_name || b.model == active_backend_name)
                 .map(|b| is_local_backend(&b.provider_type, &b.base_url))
@@ -3024,8 +3028,8 @@ impl<'a> ReActEngine<'a> {
                     println!("  ⏸️ [GOUVERNANCE IDE] Interruption (awaiting_approval:{}, {}ms)", action, duration_ms);
                     let saved_interrupt = context_trimmer::truncate_tool_output(&tool_output, 4_000);
                     self.conn.execute(
-                        "UPDATE runs SET status = 'awaiting_approval', completed_at = CURRENT_TIMESTAMP, duration_ms = ?1, total_tokens = ?2, final_answer = ?4, model = CASE WHEN ?5 != '' THEN ?5 ELSE model END WHERE id = ?3",
-                        params![duration_ms as i64, total_tokens as i64, run_id, saved_interrupt, active_backend_name],
+                        "UPDATE runs SET status = 'awaiting_approval', completed_at = CURRENT_TIMESTAMP, duration_ms = ?1, total_tokens = ?2, prompt_tokens = ?6, completion_tokens = ?7, final_answer = ?4, model = CASE WHEN ?5 != '' THEN ?5 ELSE model END WHERE id = ?3",
+                        params![duration_ms as i64, total_tokens as i64, run_id, saved_interrupt, active_backend_name, prompt_tokens_acc as i64, completion_tokens_acc as i64],
                     ).ok();
 
                     return Ok(ReActResult {
@@ -3073,8 +3077,8 @@ impl<'a> ReActEngine<'a> {
         let final_status = if stalled_out { "failed" } else { "success" };
         let saved_answer = context_trimmer::truncate_tool_output(&final_answer, 4_000);
         self.conn.execute(
-            "UPDATE runs SET status = ?6, completed_at = CURRENT_TIMESTAMP, duration_ms = ?1, total_tokens = ?2, final_answer = ?4, model = CASE WHEN ?5 != '' THEN ?5 ELSE model END WHERE id = ?3",
-            params![duration_ms as i64, total_tokens as i64, run_id, saved_answer, active_backend_name, final_status],
+            "UPDATE runs SET status = ?6, completed_at = CURRENT_TIMESTAMP, duration_ms = ?1, total_tokens = ?2, prompt_tokens = ?7, completion_tokens = ?8, final_answer = ?4, model = CASE WHEN ?5 != '' THEN ?5 ELSE model END WHERE id = ?3",
+            params![duration_ms as i64, total_tokens as i64, run_id, saved_answer, active_backend_name, final_status, prompt_tokens_acc as i64, completion_tokens_acc as i64],
         ).ok();
 
         Ok(ReActResult {

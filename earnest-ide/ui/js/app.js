@@ -1152,6 +1152,40 @@ document.addEventListener('DOMContentLoaded', () => {
     if (actBtnAtlas) actBtnAtlas.addEventListener('click', () => switchSidebarView('atlas'));
     if (actBtnStats) actBtnStats.addEventListener('click', () => switchSidebarView('stats'));
 
+    const btnDoctor = document.getElementById('btn-doctor-run');
+    if (btnDoctor) {
+        btnDoctor.addEventListener('click', async () => {
+            const prev = btnDoctor.textContent;
+            btnDoctor.disabled = true;
+            btnDoctor.textContent = '⏳ Doctor...';
+            try {
+                const res = await fetch('/api/ide/doctor');
+                const d = await res.json();
+                const rep = d.report || {};
+                const checks = Array.isArray(rep.checks) ? rep.checks : [];
+                const summary = checks.length > 0
+                    ? checks.map((c) => `${c.status === 'pass' ? '✅' : (c.status === 'skipped' ? '⏭️' : '❌')} ${c.name}: ${c.summary || c.status}`).join('\n')
+                    : (d.error || JSON.stringify(d, null, 2));
+                if (typeof showGovNotice === 'function') {
+                    showGovNotice(
+                        d.status === 'ok' ? '🩺 Doctor : Tout est vert !' : '🩺 Doctor : Points à vérifier',
+                        summary,
+                        d.status === 'ok' ? 'info' : 'warn'
+                    );
+                } else {
+                    alert(summary);
+                }
+            } catch (e) {
+                if (typeof showGovNotice === 'function') {
+                    showGovNotice('🩺 Doctor : Erreur', e?.message || String(e), 'warn');
+                }
+            } finally {
+                btnDoctor.disabled = false;
+                btnDoctor.textContent = prev;
+            }
+        });
+    }
+
     setTimeout(async () => {
         try {
             const res = await fetch('/api/ide/update/check');

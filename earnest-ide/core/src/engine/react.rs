@@ -1267,6 +1267,9 @@ impl<'a> ReActEngine<'a> {
                     (summary.to_string(), Some("finish_task".to_string()))
                 }
             }
+            "mcp_list_tools" => (self.tool_mcp_list_tools(args), None),
+            "mcp_call_tool" => (self.tool_mcp_call_tool(args), None),
+            "earnest_doctor" => (self.tool_earnest_doctor(args), None),
             "register_hook" => (self.tool_register_hook(args), None),
             "list_hooks" => (self.tool_list_hooks(), None),
             "remove_hook" => (self.tool_remove_hook(args), None),
@@ -2021,6 +2024,49 @@ impl<'a> ReActEngine<'a> {
             // Mode 1 (Normal) : Outils classiques ouverts (+ delegate_to_worker en phase cadrage bicéphale)
             GovernanceMode::Normal => {
                 let mut tools = std_tools;
+                tools.push(serde_json::json!({
+                    "type": "function",
+                    "function": {
+                        "name": "earnest_doctor",
+                        "description": "Exécute earnest-doctor sur le workspace pour auditer en une passe les secrets, .env, diff git, clippy, tests et tsc. Retourne un bilan JSON.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "only": { "type": "string", "description": "Liste de checks à exécuter (optionnel, séparés par des virgules)." },
+                                "skip": { "type": "string", "description": "Liste de checks à ignorer (optionnel, séparés par des virgules)." }
+                            }
+                        }
+                    }
+                }));
+                tools.push(serde_json::json!({
+                    "type": "function",
+                    "function": {
+                        "name": "mcp_list_tools",
+                        "description": "Liste les serveurs MCP externes configurés dans l'IDE et leurs outils disponibles (ex: qpyt-image-gen pour générer des images).",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "server_name": { "type": "string", "description": "Nom exact du serveur MCP (optionnel ; si omis, liste tous les serveurs configurés)." }
+                            }
+                        }
+                    }
+                }));
+                tools.push(serde_json::json!({
+                    "type": "function",
+                    "function": {
+                        "name": "mcp_call_tool",
+                        "description": "Appelle un outil sur un serveur MCP externe configuré dans l'IDE (ex: server_name='qpyt-image-gen'). Utilise mcp_list_tools d'abord pour connaître le nom exact de l'outil et ses arguments.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "server_name": { "type": "string", "description": "Nom du serveur MCP configuré." },
+                                "tool_name": { "type": "string", "description": "Nom de l'outil MCP à appeler." },
+                                "arguments": { "type": "object", "description": "Arguments JSON de l'outil." }
+                            },
+                            "required": ["server_name", "tool_name"]
+                        }
+                    }
+                }));
                 if self.is_mode1_bicephale_enabled() {
                     if !get_mode1_delegation_state(self.conn).active {
                         tools.push(serde_json::json!({
@@ -3779,6 +3825,115 @@ impl<'a> ReActEngine<'a> {
             "builtin": ["/recall", "/commands", "/help"],
             "custom": Value::Object(map)
         }).to_string()
+    }
+
+    fn tool_earnest_doctor(&self, args: &Value) -> String {
+        let exe = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("earnest-doctor.exe")))
+            .filter(|p| p.is_file())
+            .unwrap_or_else(|| {
+                let dev = PathBuf::from(r"D:\Projet\earnest-doctor\target\release\earnest-doctor.exe");
+                if dev.is_file() { dev } else { PathBuf::from("earnest-doctor") }
+            });
+        let mut cmd = crate::hidden_command(exe.to_string_lossy().as_ref());
+        cmd.arg("--path").arg(&self.workspace_root).arg("--format").arg("json");
+        if let Some(only) = args["only"].as_str().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            cmd.arg("--only").arg(only);
+        }
+        if let Some(skip) = args["skip"].as_str().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            cmd.arg("--skip").arg(skip);
+        }
+        match cmd.output() {
+            Ok(out) => {
+                let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+                let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+                serde_json::json!({
+                    "status": if out.status.success() { "ok" } else { "fail" },
+                    "exit_code": out.status.code(),
+                    "report": serde_json::from_str::<Value>(&stdout).unwrap_or_else(|_| Value::String(stdout)),
+                    "stderr": stderr
+                }).to_string()
+            }
+            Err(e) => serde_json::json!({"status": "error", "error": format!("Impossible de lancer earnest-doctor: {}", e)}).to_string(),
+        }
+    }
+
+    fn load_configured_mcp_servers(&self) -> Result<Vec<(String, String, Vec<String>)>, String> {
+        let raw: String = self
+            .conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = 'mcp_servers_config'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or_else(|_| "[]".to_string());
+        let arr: Vec<Value> = serde_json::from_str(&raw)
+            .map_err(|e| format!("mcp_servers_config invalide: {}", e))?;
+        let mut out = Vec::new();
+        for item in arr {
+            let name = item["name"].as_str().unwrap_or("").trim().to_string();
+            let command = item["command"].as_str().unwrap_or("").trim().to_string();
+            let args: Vec<String> = item["args"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+                .unwrap_or_default();
+            if !name.is_empty() && !command.is_empty() {
+                out.push((name, command, args));
+            }
+        }
+        Ok(out)
+    }
+
+    fn tool_mcp_list_tools(&self, args: &Value) -> String {
+        let servers = match self.load_configured_mcp_servers() {
+            Ok(s) => s,
+            Err(e) => return serde_json::json!({"status": "error", "error": e}).to_string(),
+        };
+        let filter = args["server_name"].as_str().map(|s| s.trim()).filter(|s| !s.is_empty());
+        let mut results = Vec::new();
+        for (name, command, srv_args) in servers {
+            if let Some(f) = filter {
+                if name != f {
+                    continue;
+                }
+            }
+            let client = crate::mcp::McpClient::new(&command, &srv_args);
+            match client.list_tools() {
+                Ok(tools) => results.push(serde_json::json!({
+                    "server": name,
+                    "status": "ok",
+                    "tools": tools.get("tools").cloned().unwrap_or(tools)
+                })),
+                Err(e) => results.push(serde_json::json!({
+                    "server": name,
+                    "status": "error",
+                    "error": e
+                })),
+            }
+        }
+        serde_json::json!({"status": "ok", "servers": results}).to_string()
+    }
+
+    fn tool_mcp_call_tool(&self, args: &Value) -> String {
+        let server_name = args["server_name"].as_str().unwrap_or("").trim();
+        let tool_name = args["tool_name"].as_str().unwrap_or("").trim();
+        if server_name.is_empty() || tool_name.is_empty() {
+            return serde_json::json!({"status": "error", "error": "server_name et tool_name requis"}).to_string();
+        }
+        let servers = match self.load_configured_mcp_servers() {
+            Ok(s) => s,
+            Err(e) => return serde_json::json!({"status": "error", "error": e}).to_string(),
+        };
+        let Some((_, command, srv_args)) = servers.into_iter().find(|(n, _, _)| n == server_name) else {
+            return serde_json::json!({"status": "error", "error": format!("Serveur MCP '{}' introuvable", server_name)}).to_string();
+        };
+        let tool_args = args.get("arguments").cloned().unwrap_or_else(|| serde_json::json!({}));
+        let client = crate::mcp::McpClient::new(&command, &srv_args);
+        match client.call_tool(tool_name, &tool_args) {
+            Ok(res) => serde_json::json!({"status": "ok", "server": server_name, "tool": tool_name, "result": res}).to_string(),
+            Err(e) => serde_json::json!({"status": "error", "server": server_name, "tool": tool_name, "error": e}).to_string(),
+        }
     }
 
     fn tool_remove_slash_command(&self, args: &Value) -> String {

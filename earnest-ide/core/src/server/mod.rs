@@ -615,6 +615,44 @@ fn handle_request(mut req: tiny_http::Request) {
             return;
         }
 
+        if path == "/api/ide/doctor" {
+            let ws_root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+            let exe = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.join("earnest-doctor.exe")))
+                .filter(|p| p.is_file())
+                .unwrap_or_else(|| {
+                    let dev = std::path::PathBuf::from(r"D:\Projet\earnest-doctor\target\release\earnest-doctor.exe");
+                    if dev.is_file() { dev } else { std::path::PathBuf::from("earnest-doctor") }
+                });
+            let resp = match crate::hidden_command(exe.to_string_lossy().as_ref())
+                .arg("--path")
+                .arg(&ws_root)
+                .arg("--format")
+                .arg("json")
+                .output()
+            {
+                Ok(out) => {
+                    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+                    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+                    let report = serde_json::from_str::<serde_json::Value>(&stdout)
+                        .unwrap_or_else(|_| serde_json::Value::String(stdout));
+                    serde_json::json!({
+                        "status": if out.status.success() { "ok" } else { "fail" },
+                        "exit_code": out.status.code(),
+                        "report": report,
+                        "stderr": stderr
+                    })
+                }
+                Err(e) => serde_json::json!({
+                    "status": "error",
+                    "error": format!("Impossible de lancer earnest-doctor: {}", e)
+                }),
+            };
+            req.respond(Response::from_string(resp.to_string()).with_header(json_header).with_header(cors_header)).ok();
+            return;
+        }
+
         if path == "/api/ide/update/check" {
             let current = env!("CARGO_PKG_VERSION");
             let mut latest: Option<String> = None;

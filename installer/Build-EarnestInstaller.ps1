@@ -46,6 +46,7 @@ $bins = @(
     (Join-Path $RepoRoot "earnest-wf-engine\target\release\wf-mcp.exe"),
     "D:\Projet\earnest-env\target\release\earnest-env.exe",
     "D:\Projet\earnest-diff-check\target\release\earnest-diff-check.exe"
+    "D:\Projet\earnest-doctor\target\release\earnest-doctor.exe"
 )
 
 foreach ($b in $bins) {

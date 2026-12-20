@@ -706,6 +706,28 @@
             background: var(--border-subtle);
             margin: 4px 0;
         }
+
+        /* Isolation du streaming pour éviter les reflows globaux (WebView2) */
+        #agent-chat-stream {
+            contain: layout style paint;
+            overflow-anchor: none;
+        }
+
+        .chat-bubble {
+            min-width: 0;
+        }
+
+        .live-token-stream {
+            max-width: 100%;
+            overflow-wrap: anywhere;
+            word-break: break-word;
+            contain: content;
+            overflow-anchor: none;
+        }
+
+        #tree-root {
+            contain: layout style paint;
+        }
     </style>
 </head>
 

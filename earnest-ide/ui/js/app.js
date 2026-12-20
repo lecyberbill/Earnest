@@ -35,6 +35,14 @@ function renderMermaidInContainer(container) {
 
 function renderSafeMarkdown(rawText) {
     const text = String(rawText || '');
+    // Garde-fou : éviter de construire un DOM monstrueux sur une réponse géante
+    if (text.length > 200000) {
+        const cut = text.slice(0, 200000)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;');
+        return `<pre style="white-space:pre-wrap; word-break:break-word;">${cut}\n… (${text.length - 200000} caractères masqués)</pre>`;
+    }
     const escaped = text.replace(/<\/?(?:think|thought)>/gi, (m) => `&lt;${m.slice(1, -1)}&gt;`);
     if (typeof marked !== 'undefined') return marked.parse(escaped);
     return escaped.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -196,6 +204,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let currentRunAbortController = null;
     let currentStreamReader = null;
     let chatScrollRaf = null;
+    let chatAutoScroll = true;
     const chatArchiveCache = [];
     const MAX_LIVE_CHAT_BUBBLES = 20;
     const MAX_CACHED_CHAT_BUBBLES = 200;
@@ -297,10 +306,12 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function scheduleChatScroll() {
-        if (chatScrollRaf || !chatStream) return;
+        if (chatScrollRaf || !chatStream || !chatAutoScroll) return;
         chatScrollRaf = requestAnimationFrame(() => {
             chatScrollRaf = null;
-            chatStream.scrollTop = chatStream.scrollHeight;
+            if (chatAutoScroll && chatStream) {
+                chatStream.scrollTop = 1e9;
+            }
         });
     }
     function showGovNotice(msg, isError = false) {
@@ -510,6 +521,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const chatStream = document.getElementById('agent-chat-stream');
     if (chatStream) {
         chatStream.addEventListener('scroll', () => {
+            const distanceFromBottom = chatStream.scrollHeight - chatStream.scrollTop - chatStream.clientHeight;
+            chatAutoScroll = distanceFromBottom < 80;
             if (chatStream.scrollTop <= 20 && !isRestoringCache && (chatArchiveCache.length > 0 || !dbRunHistoryExhausted)) {
                 restoreOlderChatBatch(6);
             }
@@ -1900,6 +1913,9 @@ document.addEventListener('DOMContentLoaded', () => {
         } else if (tabName === 'term-2') {
             btnTabTerm2.classList.add('active');
             paneTerm2.classList.add('active');
+            if (!ptyTerminals['term-2'] && typeof Terminal !== 'undefined') {
+                initPtyTerminal('term-2', xtermContainer2);
+            }
             if (ptyTerminals['term-2']) {
                 ptyTerminals['term-2'].fit();
                 ptyTerminals['term-2'].term.focus();
@@ -1923,7 +1939,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let lastIdeLogId = 0;
     let isPollingLogs = false;
     async function pollIdeLogs() {
-        if (!bottomLogsContent || isPollingLogs) return;
+        if (!bottomLogsContent || isPollingLogs || state.activeBottomTab !== 'logs') return;
         isPollingLogs = true;
         try {
             const res = await fetch(`/api/ide/logs?since=${lastIdeLogId}`);
@@ -2087,7 +2103,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     initPtyTerminal('term-1', xtermContainer1);
-    initPtyTerminal('term-2', xtermContainer2);
+    // term-2 est initialisé à la demande (évite une connexion EventSource permanente inutile)
 
     btnToggleBottom.addEventListener('click', () => {
         centerPane.classList.toggle('bottom-panel-closed');
@@ -2308,6 +2324,25 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Explorateur de base récursif (dossiers extensibles / refermables)
     let _treeLoadSeq = 0;
+    let _treeReloadTimer = null;
+    let _treeReloadPending = false;
+    const MAX_TREE_ENTRIES = 1000;
+
+    function scheduleTreeReload(delay = 250) {
+        let agentRunning = false;
+        try { agentRunning = runStateCtrl.getPhase() === 'running'; } catch (_) { }
+        if (agentRunning) {
+            // Ne pas reconstruire l'arborescence sous les doigts de l'utilisateur pendant un run
+            _treeReloadPending = true;
+            return;
+        }
+        if (_treeReloadTimer) clearTimeout(_treeReloadTimer);
+        _treeReloadTimer = setTimeout(() => {
+            _treeReloadTimer = null;
+            loadTree();
+        }, delay);
+    }
+
     async function loadTree() {
         const treeRoot = document.getElementById('tree-root');
         if (!treeRoot) return;
@@ -2317,12 +2352,30 @@ document.addEventListener('DOMContentLoaded', () => {
         if (seq !== _treeLoadSeq) return; // Une requête plus récente est en cours
         if (ok) {
             treeRoot.replaceChildren(frag);
+        } else if (treeRoot.children.length === 0) {
+            treeRoot.textContent = '';
+            const box = document.createElement('div');
+            box.style.cssText = 'padding:12px; color:var(--text-muted); font-size:0.74rem; display:flex; flex-direction:column; gap:6px; align-items:flex-start;';
+            const label = document.createElement('span');
+            label.textContent = 'Arborescence indisponible.';
+            const retry = document.createElement('button');
+            retry.type = 'button';
+            retry.className = 'btn-primary';
+            retry.style.cssText = 'padding:3px 9px; font-size:0.72rem;';
+            retry.textContent = 'Réessayer';
+            retry.addEventListener('click', () => loadTree());
+            box.appendChild(label);
+            box.appendChild(retry);
+            treeRoot.appendChild(box);
         }
     }
 
     async function renderDirectoryNode(containerEl, dirPath, depth) {
         try {
-            const res = await fetch(`/api/ide/tree?root=${encodeURIComponent(dirPath)}`);
+            const timeoutSignal = (typeof AbortSignal !== 'undefined' && AbortSignal.timeout)
+                ? AbortSignal.timeout(8000)
+                : undefined;
+            const res = await fetch(`/api/ide/tree?root=${encodeURIComponent(dirPath)}`, { signal: timeoutSignal });
             if (!res.ok) return false;
             const data = await res.json();
             const entries = data.entries || [];
@@ -2333,20 +2386,29 @@ document.addEventListener('DOMContentLoaded', () => {
                 return a.is_dir ? -1 : 1;
             });
 
-            entries.forEach(entry => {
+            const visibleEntries = entries.length > MAX_TREE_ENTRIES
+                ? entries.slice(0, MAX_TREE_ENTRIES)
+                : entries;
+
+            visibleEntries.forEach(entry => {
                 const nodeWrapper = document.createElement('div');
                 nodeWrapper.className = 'tree-item-group';
 
                 const row = document.createElement('div');
                 row.className = 'tree-node-row';
                 row.style.paddingLeft = `${depth * 14 + 10}px`;
+                row.title = entry.path || entry.name || '';
 
                 const isExpanded = state.expandedDirs.has(entry.path);
 
-                row.innerHTML = `
-                    <span class="tree-icon">${entry.is_dir ? (isExpanded ? '📂' : '📁') : '📄'}</span>
-                    <span style="flex:1; overflow:hidden; text-overflow:ellipsis;">${entry.name}</span>
-                `;
+                const icon = document.createElement('span');
+                icon.className = 'tree-icon';
+                icon.textContent = entry.is_dir ? (isExpanded ? '📂' : '📁') : '📄';
+                const nameEl = document.createElement('span');
+                nameEl.style.cssText = 'flex:1; overflow:hidden; text-overflow:ellipsis;';
+                nameEl.textContent = entry.name;
+                row.appendChild(icon);
+                row.appendChild(nameEl);
 
                 row.addEventListener('contextmenu', (e) => {
                     e.preventDefault();
@@ -2364,15 +2426,16 @@ document.addEventListener('DOMContentLoaded', () => {
                         if (state.expandedDirs.has(entry.path)) {
                             state.expandedDirs.delete(entry.path);
                             childrenContainer.style.display = 'none';
-                            row.querySelector('.tree-icon').textContent = '📁';
+                            icon.textContent = '📁';
                         } else {
                             state.expandedDirs.add(entry.path);
                             childrenContainer.style.display = 'block';
-                            row.querySelector('.tree-icon').textContent = '📂';
+                            icon.textContent = '📂';
                             if (childrenContainer.children.length === 0) {
-                                childrenContainer.innerHTML = '<div style="padding-left:24px; color:var(--text-muted); font-size:0.7rem;">Chargement...</div>';
-                                childrenContainer.innerHTML = '';
                                 await renderDirectoryNode(childrenContainer, entry.path, depth + 1);
+                                if (!childrenContainer.isConnected) {
+                                    loadTree();
+                                }
                             }
                         }
                     });
@@ -2393,6 +2456,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
                 containerEl.appendChild(nodeWrapper);
             });
+
+            if (entries.length > MAX_TREE_ENTRIES) {
+                const more = document.createElement('div');
+                more.style.cssText = `padding:4px 8px 4px ${depth * 14 + 24}px; color:var(--text-muted); font-size:0.7rem;`;
+                more.textContent = `… ${entries.length - MAX_TREE_ENTRIES} entrée(s) supplémentaire(s) non affichée(s)`;
+                containerEl.appendChild(more);
+            }
             return true;
         } catch (e) {
             return false;
@@ -2614,6 +2684,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         // Bulle utilisateur
+        chatAutoScroll = true;
         const userBubble = document.createElement('div');
         userBubble.className = 'chat-bubble user';
         userBubble.style.cssText = `
@@ -2711,6 +2782,94 @@ document.addEventListener('DOMContentLoaded', () => {
         archiveOverflowBubbles();
         scheduleChatScroll();
 
+        currentRunAbortController = new AbortController();
+        let probeEl = document.createElement('div');
+        probeEl.className = 'ide-probe-status';
+        probeEl.style.cssText = 'font-size:0.71rem; color:var(--text-muted); font-family:var(--font-mono, monospace);';
+        probeEl.textContent = '[SONDE] Envoi POST /api/ide/run/stream…';
+        assistantBubble.appendChild(probeEl);
+        scheduleChatScroll();
+
+        // --- Streaming token buffer : 2 spans au maximum, texte borné, flush ~80 ms ---
+        const MAX_LIVE_TOKENS = 6000;
+        const tokState = {
+            think: '',
+            content: '',
+            timer: null,
+            box: null,
+            thinkEl: null,
+            contentEl: null,
+            renderedThink: '',
+            renderedContent: '',
+            hasData: false,
+        };
+        const ensureTokenStreamBox = () => {
+            if (tokState.box) return;
+            const box = document.createElement('div');
+            box.className = 'live-token-stream';
+            box.style.cssText = 'font-size:0.82rem; line-height:1.45; margin:4px 0; padding:6px 8px; background:rgba(255,255,255,0.03); border-radius:4px; max-height:14em; overflow-y:auto; white-space:pre-wrap; overflow-wrap:anywhere; word-break:break-word; contain:content;';
+            const thinkEl = document.createElement('span');
+            thinkEl.className = 'tok-think';
+            thinkEl.style.cssText = 'color:var(--text-muted); font-style:italic;';
+            const contentEl = document.createElement('span');
+            contentEl.className = 'tok-content';
+            contentEl.style.cssText = 'color:var(--text-primary);';
+            box.appendChild(thinkEl);
+            box.appendChild(contentEl);
+            assistantBubble.appendChild(box);
+            tokState.box = box;
+            tokState.thinkEl = thinkEl;
+            tokState.contentEl = contentEl;
+        };
+        const flushTokenStream = () => {
+            tokState.timer = null;
+            if (!tokState.hasData) return;
+            ensureTokenStreamBox();
+            if (tokState.think !== tokState.renderedThink) {
+                tokState.thinkEl.textContent = tokState.think;
+                tokState.renderedThink = tokState.think;
+            }
+            if (tokState.content !== tokState.renderedContent) {
+                tokState.contentEl.textContent = tokState.content;
+                tokState.renderedContent = tokState.content;
+            }
+            if (chatAutoScroll && tokState.box) tokState.box.scrollTop = 1e9;
+            scheduleChatScroll();
+        };
+        const appendToken = (isThink, text) => {
+            if (!text) return;
+            tokState.hasData = true;
+            if (isThink) {
+                tokState.think += text;
+                if (tokState.think.length > MAX_LIVE_TOKENS) {
+                    tokState.think = '… ' + tokState.think.slice(-(MAX_LIVE_TOKENS - 2));
+                }
+            } else {
+                tokState.content += text;
+                if (tokState.content.length > MAX_LIVE_TOKENS) {
+                    tokState.content = '… ' + tokState.content.slice(-(MAX_LIVE_TOKENS - 2));
+                }
+            }
+            if (!tokState.timer) tokState.timer = setTimeout(flushTokenStream, 80);
+        };
+        const discardTokenStream = (removeBox) => {
+            if (tokState.timer) {
+                clearTimeout(tokState.timer);
+                tokState.timer = null;
+            }
+            tokState.think = '';
+            tokState.content = '';
+            tokState.renderedThink = '';
+            tokState.renderedContent = '';
+            tokState.hasData = false;
+            if (removeBox && tokState.box) {
+                tokState.box.remove();
+                tokState.box = null;
+                tokState.thinkEl = null;
+                tokState.contentEl = null;
+            }
+        };
+
         try {
             // P5 : Résolution des @mentions de fichiers dans le prompt
             let enrichedPrompt = text;
@@ -2750,20 +2909,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 try { diagnosticsAbortController.abort(); } catch (_) {}
                 diagnosticsAbortController = null;
             }
-            currentRunAbortController = new AbortController();
-            const probeEl = document.createElement('div');
-            probeEl.className = 'ide-probe-status';
-            probeEl.style.cssText = 'font-size:0.71rem; color:var(--text-muted); font-family:var(--font-mono, monospace);';
-            probeEl.textContent = '[SONDE] Envoi POST /api/ide/run/stream…';
-            assistantBubble.appendChild(probeEl);
-            scheduleChatScroll();
-
-            const streamOrigin = (window.location.hostname === '127.0.0.1')
-                ? `${window.location.protocol}//localhost:${window.location.port || '8090'}`
-                : (window.location.hostname === 'localhost')
-                    ? `${window.location.protocol}//127.0.0.1:${window.location.port || '8090'}`
-                    : '';
-            const streamUrl = `${streamOrigin}/api/ide/run/stream`;
+            const apiBase = window.__EARNEST_IDE_API__ || '';
+            const streamUrl = `${apiBase}/api/ide/run/stream`;
 
             let fetchTimer = null;
             const res = await Promise.race([
@@ -2784,7 +2931,7 @@ document.addEventListener('DOMContentLoaded', () => {
             ]).finally(() => {
                 if (fetchTimer) clearTimeout(fetchTimer);
             });
-            if (probeEl.isConnected) {
+            if (probeEl && probeEl.isConnected) {
                 probeEl.textContent = `[SONDE] Flux SSE ouvert (HTTP ${res.status}), attente du moteur…`;
             }
 
@@ -2797,6 +2944,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const decoder = new TextDecoder('utf-8');
             let buffer = '';
             let streamEnded = false;
+            let lastYieldAt = performance.now();
             const SSE_READ_TIMEOUT_MS = 25000;
 
             while (true) {
@@ -2816,23 +2964,47 @@ document.addEventListener('DOMContentLoaded', () => {
                     buffer += decoder.decode();
                 }
 
+                // Normaliser les fins de ligne (proxys/serveurs en \r\n) et borner la mémoire
+                if (buffer.indexOf('\r') !== -1) {
+                    buffer = buffer.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+                }
+                if (buffer.length > 4 * 1024 * 1024) {
+                    buffer = buffer.slice(-1024 * 1024);
+                }
+
                 const lines = buffer.split('\n\n');
                 if (done) {
                     buffer = '';
                 } else {
-                    buffer = lines.pop(); // Conserver le reliquat
+                    buffer = lines.pop() || ''; // Conserver le reliquat
                 }
 
                 for (const chunk of lines) {
+                    // Laisser respirer la boucle d'événements (rendu, clics, fetch de l'arbre)
+                    if (performance.now() - lastYieldAt > 12) {
+                        await new Promise((resolve) => setTimeout(resolve, 0));
+                        lastYieldAt = performance.now();
+                    }
                     if (!chunk || !chunk.trim()) continue;
-                    const eventLine = chunk.split('\n').find(l => l.startsWith('event: '));
-                    const eventType = eventLine ? eventLine.replace('event: ', '').trim() : '';
-                    const dataLine = chunk.split('\n').find(l => l.startsWith('data: '));
-                    if (!dataLine) continue;
+                    const rawLines = chunk.split('\n');
+                    let eventType = '';
+                    const dataParts = [];
+                    for (const rawLine of rawLines) {
+                        if (rawLine.startsWith('event:')) {
+                            eventType = rawLine.slice(6).trim();
+                        } else if (rawLine.startsWith('data:')) {
+                            let part = rawLine.slice(5);
+                            if (part.startsWith(' ')) part = part.slice(1);
+                            dataParts.push(part);
+                        }
+                    }
+                    if (dataParts.length === 0) continue;
                     try {
-                        const payload = JSON.parse(dataLine.replace('data: ', ''));
-                        const pEl = assistantBubble.querySelector('.ide-probe-status');
-                        if (pEl && eventType !== 'init') pEl.remove();
+                        const payload = JSON.parse(dataParts.join('\n'));
+                        if (probeEl && eventType !== 'init') {
+                            probeEl.remove();
+                            probeEl = null;
+                        }
                         if (eventType === 'heartbeat') {
                             let hb = assistantBubble.querySelector('.ide-live-heartbeat');
                             if (!hb) {
@@ -2864,7 +3036,7 @@ document.addEventListener('DOMContentLoaded', () => {
                             ).join('');
                             const planTitle = window.t ? window.t('run.plan_title') : '📋 Plan d\'exécution';
                             planBox.innerHTML = `<div style="display:flex;justify-content:space-between;font-weight:600;margin-bottom:4px;"><span>${escapeHtml(planTitle)}</span><span>${payload.done_count || 0}/${payload.total_count || 0}</span></div>${rows}${payload.note ? `<div style="margin-top:4px;color:var(--text-muted);font-size:0.72rem;">${escapeHtml(payload.note)}</div>` : ''}`;
-                            chatStream.scrollTop = chatStream.scrollHeight;
+                            scheduleChatScroll();
                             continue;
                         }
                         if (eventType === 'ask_user') {
@@ -2898,10 +3070,10 @@ document.addEventListener('DOMContentLoaded', () => {
                             askBox.querySelector('.ide-ask-send').addEventListener('click', () => submitAns());
                             askBox.querySelector('.ide-ask-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submitAns(); } });
                             assistantBubble.appendChild(askBox);
-                            chatStream.scrollTop = chatStream.scrollHeight;
+                            scheduleChatScroll();
                             continue;
                         }
-                        if (payload.backend) {
+                        if (payload.backend && payload.backend !== lastBackendName) {
                             lastBackendName = payload.backend;
                             const modelBadge = document.getElementById('status-active-model');
                             if (modelBadge) modelBadge.textContent = `Modèle : ${payload.backend}`;
@@ -2911,64 +3083,17 @@ document.addEventListener('DOMContentLoaded', () => {
                             }
                         }
 
-                        // Streaming token en temps réel (thinking + content) — throttlé (~100 ms) + buffer JS pour garder WebView2 fluide
+                        // Streaming token : simple accumulation JS + flush DOM ~80 ms (texte borné)
                         if (payload.step_type === 'token') {
-                            if (!assistantBubble._tokQueue) assistantBubble._tokQueue = [];
-                            assistantBubble._tokQueue.push({ isThink: payload.tool_name === 'thinking', text: payload.payload || '' });
-                            if (!assistantBubble._tokTimer) {
-                                assistantBubble._tokTimer = setTimeout(() => {
-                                    assistantBubble._tokTimer = null;
-                                    const batch = assistantBubble._tokQueue.splice(0);
-                                    if (!batch.length) return;
-                                    // Fusionner les tokens consécutifs de même type en JS avant de toucher au DOM
-                                    const groups = [];
-                                    for (const item of batch) {
-                                        const last = groups[groups.length - 1];
-                                        if (last && last.isThink === item.isThink) {
-                                            last.text += item.text;
-                                        } else {
-                                            groups.push({ isThink: item.isThink, text: item.text });
-                                        }
-                                    }
-                                    let streamBox = assistantBubble.querySelector('.live-token-stream');
-                                    if (!streamBox) {
-                                        streamBox = document.createElement('div');
-                                        streamBox.className = 'live-token-stream';
-                                        streamBox.style.cssText = 'font-size:0.82rem; line-height:1.45; margin:4px 0; padding:6px 8px; background:rgba(255,255,255,0.03); border-radius:4px; max-height:14em; overflow-y:auto; white-space:pre-wrap;';
-                                        assistantBubble.appendChild(streamBox);
-                                    }
-                                    for (const grp of groups) {
-                                        const targetClass = grp.isThink ? 'tok-think' : 'tok-content';
-                                        let span = streamBox.lastElementChild;
-                                        if (!span || !span.classList.contains(targetClass)) {
-                                            span = document.createElement('span');
-                                            span.className = targetClass;
-                                            span.style.cssText = grp.isThink ? 'color:var(--text-muted); font-style:italic;' : 'color:var(--text-primary);';
-                                            span._buf = '';
-                                            streamBox.appendChild(span);
-                                        }
-                                        span._buf = (span._buf || '') + grp.text;
-                                        if (span._buf.length > 4000) {
-                                            span._buf = '… ' + span._buf.slice(-3500);
-                                        }
-                                        span.textContent = span._buf;
-                                    }
-                                    streamBox.scrollTop = streamBox.scrollHeight;
-                                }, 100);
-                            }
+                            appendToken(payload.tool_name === 'thinking', payload.payload || '');
+                            continue;
                         }
 
                         // Événement d'exécution d'outil ou étape de pensée
                         if (payload.step_type === 'thought') {
-                            if (assistantBubble._tokTimer) {
-                                clearTimeout(assistantBubble._tokTimer);
-                                assistantBubble._tokTimer = null;
-                            }
-                            if (assistantBubble._tokQueue) assistantBubble._tokQueue.length = 0;
+                            discardTokenStream(true);
                             const oldHb = assistantBubble.querySelector('.ide-live-heartbeat');
                             if (oldHb) oldHb.remove();
-                            const oldStream = assistantBubble.querySelector('.live-token-stream');
-                            if (oldStream) oldStream.remove();
                             const thoughtDiv = document.createElement('div');
                             thoughtDiv.classList.add('thought-block');
                             thoughtDiv.style.color = 'var(--text-muted)';
@@ -3002,10 +3127,9 @@ document.addEventListener('DOMContentLoaded', () => {
                             }
                             appendStepNode(thoughtDiv);
                         } else if (payload.step_type === 'tool_call' || payload.step_type === 'action') {
+                            discardTokenStream(true);
                             const oldHb = assistantBubble.querySelector('.ide-live-heartbeat');
                             if (oldHb) oldHb.remove();
-                            const oldStream = assistantBubble.querySelector('.live-token-stream');
-                            if (oldStream) oldStream.remove();
                             const actionDiv = document.createElement('div');
                             actionDiv.style.cssText = 'color:#fde68a; font-weight:500; font-size:0.8rem; padding:4px 8px; background:rgba(253,230,138,0.06); border-left:2px solid rgba(253,230,138,0.35); border-radius:3px;';
                             const rawAction = `⚙️ Outil : ${payload.tool_name} (${payload.payload || ''})`;
@@ -3040,12 +3164,12 @@ document.addEventListener('DOMContentLoaded', () => {
                                     scheduleChatScroll();
                                 }
                                 if (outObj.merged_to_workspace) {
-                                    if (typeof loadTree === 'function') loadTree();
+                                    if (typeof scheduleTreeReload === 'function') scheduleTreeReload();
                                     refreshGovernanceStatus().catch(() => {});
                                 }
                                 if (outObj.status === 'awaiting_approval') {
                                     if (outObj.action === 'architecture_review') {
-                                        if (typeof loadTree === 'function') loadTree();
+                                        if (typeof scheduleTreeReload === 'function') scheduleTreeReload();
                                         openGovernanceApproval({
                                             type: 'architecture_review',
                                             summary: outObj.summary,
@@ -3083,10 +3207,9 @@ document.addEventListener('DOMContentLoaded', () => {
                             } catch (_) { }
                         } else if (eventType === 'completed' || payload.status === 'completed' || payload.status === 'success' || (payload.status && payload.status.startsWith('awaiting_approval'))) {
                             // Réponse finale terminée ou interrompue pour approbation
+                            discardTokenStream(true);
                             const oldHb = assistantBubble.querySelector('.ide-live-heartbeat');
                             if (oldHb) oldHb.remove();
-                            const oldStream = assistantBubble.querySelector('.live-token-stream');
-                            if (oldStream) oldStream.remove();
                             const finalAnswer = document.createElement('div');
                             finalAnswer.className = 'markdown-body';
                             finalAnswer.style.color = 'var(--text-primary)';
@@ -3162,7 +3285,7 @@ document.addEventListener('DOMContentLoaded', () => {
                             // Actualiser les vues au cas où des fichiers ont été modifiés
                             refreshGitStatus();
                             refreshDiagnostics();
-                            loadTree();
+                            scheduleTreeReload(120);
                             if (typeof refreshGovernanceStatus === 'function') refreshGovernanceStatus();
                         } else if (eventType === 'error' || payload.error) {
                             const oldHb = assistantBubble.querySelector('.ide-live-heartbeat');
@@ -3186,8 +3309,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (currentRunAbortController) {
                     try { currentRunAbortController.abort(); } catch (_) {}
                 }
-                const pEl = assistantBubble.querySelector('.ide-probe-status');
-                if (pEl) pEl.remove();
+                const pEl = probeEl;
+                if (pEl) {
+                    pEl.remove();
+                    probeEl = null;
+                }
                 const timeoutDiv = document.createElement('div');
                 timeoutDiv.style.cssText = 'color:var(--accent-rose); font-size:0.78rem; margin-top:0.4rem;';
                 timeoutDiv.textContent = '❌ Timeout connexion /api/ide/run/stream (10s) — le serveur ou le pool HTTP WebView2 ne répond pas.';
@@ -3213,16 +3339,25 @@ document.addEventListener('DOMContentLoaded', () => {
                 assistantBubble.innerHTML = `<div style="color:var(--accent-rose);">❌ Erreur d'exécution Copilote: ${escapeHtml(err.message)}</div>`;
             }
         } finally {
-            if (assistantBubble._tokTimer) {
-                clearTimeout(assistantBubble._tokTimer);
-                assistantBubble._tokTimer = null;
+            if (tokState.timer) {
+                clearTimeout(tokState.timer);
+                tokState.timer = null;
             }
-            if (assistantBubble._tokQueue) assistantBubble._tokQueue.length = 0;
-            currentStreamReader = null;
+            if (tokState.hasData) {
+                try { flushTokenStream(); } catch (_) { }
+            }
+            if (currentStreamReader) {
+                try { currentStreamReader.cancel().catch(() => { }); } catch (_) { }
+                currentStreamReader = null;
+            }
             currentRunAbortController = null;
             clearInterval(hbTimer);
             hbEl.remove();
             runStateCtrl.setPhase('idle');
+            if (_treeReloadPending) {
+                _treeReloadPending = false;
+                scheduleTreeReload(120);
+            }
         }
     }
 

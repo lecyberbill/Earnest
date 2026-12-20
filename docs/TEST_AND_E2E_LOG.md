@@ -219,6 +219,17 @@ This log documents the real end-to-end runs executed on **Operation Center** (`e
 
 ---
 
+### Run 15 — IDE UI Anti-Freeze during Token Streaming & Explorer Tree Resilience (`2026-12-20`)
+- **Root causes fixed (`earnest-ide/ui/js/app.js`, `earnest-ide/ui/index.html`)**:
+  - **SSE event-loop starvation**: buffered events were processed in one microtask chain without yielding, freezing clicks/fetches (file tree, logs, diagnostics) and making the SSE stream look disconnected. The loop is now time-sliced (`performance.now()` budget ~12 ms, `await setTimeout(0)`), normalizes `\r\n`, supports multi-line `data:` fields, caps the residual buffer at 4 MB, and cancels the `ReadableStream` reader in `finally`.
+  - **Token DOM churn**: replaced the unbounded per-token span/queue DOM updates with a single `.live-token-stream` box holding two fixed spans (`tok-think` / `tok-content`), text capped at 6,000 chars, flushed every ~80 ms; removed per-token `querySelector` probes and model-badge writes (only updated when the backend changes).
+  - **Layout thrash**: auto-scroll is now conditional (`chatAutoScroll`, only when the user is near the bottom) and write-only (`scrollTop = 1e9`); added CSS containment on `#agent-chat-stream`, `#tree-root` and `.live-token-stream` plus `overflow-wrap:anywhere`.
+  - **Connection pressure**: stream URL now uses `window.__EARNEST_IDE_API__` (fixes Tauri dev port mismatch), the second PTY `EventSource` is lazy-initialized, and `pollIdeLogs` only polls while the Logs tab is active.
+  - **Explorer tree**: safe DOM construction (no unescaped `innerHTML`), 1,000-entry cap per directory with overflow notice, 8 s fetch timeout + retry button, tree reload deferred while an agent run is active, and expansion recovery if the tree is replaced mid-load.
+- **Verified**: `node --input-type=module --check` on `earnest-ide/ui/js/app.js` exits `0`; no Rust server change required (assets are served from `earnest-ide/ui` on disk first; rebuild/restart Tauri binaries when using the embedded copies).
+
+---
+
 ## 2. Supporting Cargo, Node & Release Build Suites
 
 | Crate / Target | Test / Build Result | Notes |

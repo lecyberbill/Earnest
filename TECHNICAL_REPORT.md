@@ -1,9 +1,13 @@
 # TECHNICAL_REPORT — Relais de session (`Hernest` / `earnest-ide`)
 
-**Date :** 2026-12-14  
-**Dernier commit code :** `0b0aa4c` (`origin/master`)
+**Date :** 2026-12-20<br>
+**Dernier commit code :** `e258c54` (`origin/master`, avant ce correctif)
 
 ## État actuel
+- **Correctif anti-freeze UI streaming (`earnest-ide/ui`)** :
+  - `js/app.js` : boucle SSE time-slicée (~12 ms), parsing `\r\n` et `data:` multi-lignes, buffer borné à 4 Mo, `reader.cancel()` dans `finally` ; streaming token borné (2 spans, 6 000 chars, flush 80 ms) sans requête DOM par token ; auto-scroll conditionnel ; URL de flux via `window.__EARNEST_IDE_API__` ; 2e PTY `EventSource` lazy ; `pollIdeLogs` actif uniquement sur l'onglet Logs.
+  - Arborescence : construction DOM sûre (noms échappés), cap 1 000 entrées/dossier, timeout de fetch 8 s + bouton Réessayer, rechargement différé pendant un run, récupération d'expansion si l'arbre est remplacé.
+  - `index.html` : containment CSS (`#agent-chat-stream`, `#tree-root`, `.live-token-stream`) et `overflow-wrap:anywhere`.
 - **Atlas Code LSP intégré dans `earnest-ide`** (commits `afd380d`, `b380c97`, `0b0aa4c`) :
   - **Backend (`earnest-ide/core`)** :
     - `src/lsp/client.rs` : `hierarchicalDocumentSymbolSupport: true`, `LspManager::document_symbols`, `LspManager::references`, `detect_lang_for_path`, `lsp_kind_label`, `normalize_lsp_symbols`, `infer_identifier_col` (saute les mots-clés de déclaration quand `column <= 1`) et retry à froid (`started_at < 6s`) sur `references`.
@@ -21,6 +25,7 @@
 - Les correctifs effectués dans `D:\Projet\earnest-atlas` (`src/lsp/client.rs`, `src/index/symbols.rs`, `src/cli.rs`, `tests/mock_lsp.rs`) restent dans le dépôt séparé `D:\Projet\earnest-atlas`.
 
 ## Derniers résultats de tests vérifiés
+- `node --input-type=module --check` sur `earnest-ide\ui\js\app.js` : exit `0` (correctif anti-freeze streaming tokens + arborescence).
 - `node --check earnest-ide\ui\js\features\atlas-panel.js` & `app.js` : exit `0`.
 - `cargo test --manifest-path earnest-ide\core\Cargo.toml infer_identifier_col_skips_declaration_keywords` : `1 passed; 0 failed`.
 - `cargo test --manifest-path earnest-ide\core\Cargo.toml atlas_query_schema_and_explicit_errors` : `1 passed; 0 failed`.

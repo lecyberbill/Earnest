@@ -1167,11 +1167,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     ? checks.map((c) => `${c.status === 'pass' ? '✅' : (c.status === 'skipped' ? '⏭️' : '❌')} ${c.name}: ${c.summary || c.status}`).join('\n')
                     : (d.error || JSON.stringify(d, null, 2));
                 if (typeof showGovNotice === 'function') {
-                    showGovNotice(
-                        d.status === 'ok' ? '🩺 Doctor : Tout est vert !' : '🩺 Doctor : Points à vérifier',
-                        summary,
-                        d.status === 'ok' ? 'info' : 'warn'
-                    );
+                    const title = d.status === 'ok' ? '🩺 Doctor : Tout est vert !' : '🩺 Doctor : Points à vérifier';
+                    showGovNotice(`${title}\n${summary}`, d.status !== 'ok');
                 } else {
                     alert(summary);
                 }

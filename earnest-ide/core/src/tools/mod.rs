@@ -51,6 +51,15 @@ pub fn resolve_kb_db_path() -> std::path::PathBuf {
             candidates.push(std::path::PathBuf::from(t));
         }
     }
+    if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
+        candidates.push(
+            std::path::PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("agent-manager")
+                .join("kb.db"),
+        );
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join("kb.db"));

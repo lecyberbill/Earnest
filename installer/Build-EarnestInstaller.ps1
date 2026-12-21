@@ -47,6 +47,7 @@ $bins = @(
     "D:\Projet\earnest-env\target\release\earnest-env.exe",
     "D:\Projet\earnest-diff-check\target\release\earnest-diff-check.exe"
     "D:\Projet\earnest-doctor\target\release\earnest-doctor.exe"
+    "D:\Projet\earnest-deliveries\target\release\earnest-deliveries.exe"
 )
 
 foreach ($b in $bins) {

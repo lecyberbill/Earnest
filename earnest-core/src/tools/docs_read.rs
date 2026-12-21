@@ -461,6 +461,7 @@ mod tests {
                         subtitle: None,
                         bullets: vec!["Alpha".to_string()],
                         table: None,
+                        chart: None,
                         notes: None,
                     },
                     earnest_office::PptxSlide {
@@ -468,6 +469,7 @@ mod tests {
                         subtitle: None,
                         bullets: vec![],
                         table: None,
+                        chart: None,
                         notes: None,
                     },
                 ],

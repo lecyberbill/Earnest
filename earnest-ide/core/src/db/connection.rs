@@ -154,6 +154,14 @@ pub fn get_connection(path_opt: Option<&Path>) -> Result<Connection> {
     )?;
     conn.execute_batch(SCHEMA_SQL)?;
     migrate_db(&conn);
+    let _ = conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_projects_root_path ON projects(root_path);
+         CREATE VIEW IF NOT EXISTS v_runs_with_projects AS
+         SELECT r.*, p.id AS project_uuid, p.name AS project_name
+         FROM runs r
+         LEFT JOIN projects p
+           ON LOWER(REPLACE(p.root_path, '\\', '/')) = LOWER(REPLACE(r.project_id, '\\', '/'));"
+    );
     maybe_prune_old_conversations(&conn);
     Ok(conn)
 }
@@ -242,6 +250,7 @@ mod tests {
             "INSERT INTO chat_sessions (id, title, project_id, updated_at) VALUES ('new_s', 'new', 'p1', datetime('now', '-5 days'))",
             [],
         ).unwrap();
+        super::LAST_PRUNE_EPOCH_SECS.store(0, std::sync::atomic::Ordering::Relaxed);
         super::maybe_prune_old_conversations(&conn);
 
         let runs_left: i64 = conn

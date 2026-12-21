@@ -249,3 +249,11 @@ This log documents the real end-to-end runs executed on **Operation Center** (`e
 | `ui/js/components/run-console.js` | **`node --check` exit 0** | `#ask-user-banner`, `#plan-panel` auto-finalization, dynamic `#effort-selector` |
 | `src-tauri` (`earnest-desktop`) | **`cargo build --release` OK** (`31.93 s`) | Includes `resvg` SVG/PNG/JPEG in `create_docx`/`create_pdf`, dynamic `Effort`, `preserve_thinking` |
 | `earnest-ide/src-tauri` (`earnest-ide-desktop`) | **`cargo build --release` OK** (`34.90 s`) | Includes SSE heartbeat, `ANTI-STALL`, Rust auto-stage on missing `mod`, Mode 3 local `.ide/steps/` sharding, `shadow_target` orphan cleanup, `loadTree()` `DocumentFragment` fix |
+
+---
+
+## 5. Dual-Head Showcase — `gb-core` (`run_3338b1ec1d9c`, `2026-12-21`)
+- **Workspace**: `D:\Projet\gb-core` (`#![forbid(unsafe_code)]`, edition 2021, `minifb 0.27` + `cpal 0.15`)
+- **Worker Model**: `provider_a98aa77b` (`muse-glimmer-1.5:latest`, local `0 €`, `3,972,984` tokens, **`12m 24s`**)
+- **Scenario**: Mid-flight contract rejection by user requesting addition of 4-channel Game Boy APU (`src/apu.rs` + `cpal 0.15` + `--no-audio` + unit tests).
+- **Result**: Full Game Boy (DMG) emulator (`joypad.rs`, `timer.rs`, `apu.rs`, `mmu.rs`, `ppu.rs`, `cpu.rs`, `gb.rs`, `lib.rs`) merged via shadow worktree and verified green (`C1–C20`).

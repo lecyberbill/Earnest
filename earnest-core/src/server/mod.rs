@@ -89,6 +89,46 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+/// Nom du binaire `earnest-deliveries` (`.exe` sous Windows).
+pub fn deliveries_binary_name() -> &'static str {
+    if cfg!(windows) { "earnest-deliveries.exe" } else { "earnest-deliveries" }
+}
+
+/// Résout `earnest-deliveries` : d'abord à côté de l'exe courant, sinon via `PATH`
+/// (représenté ici par le nom nu, laissé à la recherche du système).
+pub fn resolve_deliveries_binary() -> std::path::PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let candidate = dir.join(deliveries_binary_name());
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    std::path::PathBuf::from(deliveries_binary_name())
+}
+
+/// Valide et retourne le JSON brut de `earnest-deliveries audit --format json`.
+pub fn parse_audit_json(stdout: &[u8]) -> Result<Value, String> {
+    let text = std::str::from_utf8(stdout).map_err(|e| format!("sortie non UTF-8 : {e}"))?;
+    serde_json::from_str(text.trim())
+        .map_err(|e| format!("JSON d'audit invalide : {e}"))
+}
+
+/// Exécute `earnest-deliveries audit --format json` et retourne son JSON parsé.
+pub fn run_deliveries_audit() -> Result<Value, (u16, String)> {
+    let bin = resolve_deliveries_binary();
+    let output = crate::hidden_command(&bin)
+        .args(["audit", "--format", "json"])
+        .output()
+        .map_err(|e| (502u16, format!("earnest-deliveries introuvable ({}): {e}", bin.display())))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err((502, format!("earnest-deliveries audit a échoué ({}): {}", output.status, stderr.trim())));
+    }
+    parse_audit_json(&output.stdout).map_err(|e| (502, e))
+}
+
 fn handle_request(mut req: tiny_http::Request) {
     let raw_url = req.url().to_string();
     let (path, query) = parse_query(&raw_url);
@@ -785,6 +825,19 @@ fn handle_request(mut req: tiny_http::Request) {
             });
 
             let resp = Response::from_string(json.to_string())
+                .with_header(json_header)
+                .with_header(cors_header);
+            req.respond(resp).ok();
+            return;
+        }
+
+        if path == "/api/audit" {
+            let (status, body) = match run_deliveries_audit() {
+                Ok(value) => (200u16, value.to_string()),
+                Err((status, msg)) => (status, serde_json::json!({ "error": msg }).to_string()),
+            };
+            let resp = Response::from_string(body)
+                .with_status_code(status)
                 .with_header(json_header)
                 .with_header(cors_header);
             req.respond(resp).ok();
@@ -1703,7 +1756,27 @@ fn handle_request(mut req: tiny_http::Request) {
         }
 
         if path == "/api/run/stream" {
-            let prompt = body["prompt"].as_str().unwrap_or("").to_string();
+            let mut prompt = body["prompt"].as_str().unwrap_or("").to_string();
+            if let (Some(att_name), Some(att_data)) = (
+                body["attachment"]["name"].as_str(),
+                body["attachment"]["data"].as_str(),
+            ) {
+                let safe_name: String = att_name
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_' { c } else { '_' })
+                    .collect();
+                if !safe_name.is_empty() {
+                    let b64 = att_data.split_once(',').map(|(_, b)| b).unwrap_or(att_data);
+                    if let Some(bytes) = decode_base64_simple(b64.trim()) {
+                        let att_dir = std::env::temp_dir().join("earnest_attachments");
+                        let _ = std::fs::create_dir_all(&att_dir);
+                        let att_path = att_dir.join(&safe_name);
+                        if std::fs::write(&att_path, &bytes).is_ok() {
+                            prompt = format!("[Fichier joint : {}]\n\n{}", att_path.display(), prompt);
+                        }
+                    }
+                }
+            }
             let project_id = body["project_id"].as_str().unwrap_or("default_workspace").to_string();
             let think_effort = body["think_effort"].as_str().unwrap_or("off").to_string();
             let backend_choice = body["backend"].as_str().unwrap_or("auto").to_string();
@@ -2039,5 +2112,53 @@ fn handle_request(mut req: tiny_http::Request) {
                 .with_header(cors_header);
             req.respond(resp).ok();
         }
+    }
+}
+
+fn decode_base64_simple(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in input.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            b'\r' | b'\n' | b' ' | b'\t' => continue,
+            _ => return None,
+        };
+        buf = (buf << 6) | (val as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn parse_audit_json_ok() {
+        let out = br#"{"total_runs": 849, "total_duration_ms": 206584025, "total_tokens": 455938697, "orphan_runs_direct": 849}"#;
+        let v = parse_audit_json(out).unwrap();
+        assert_eq!(v["total_runs"], 849);
+    }
+    #[test]
+    fn parse_audit_json_rejects_invalid() {
+        assert!(parse_audit_json(b"not json").is_err());
+        assert!(parse_audit_json(b"not-json").is_err());
+    }
+    #[test]
+    fn binary_name_windows_suffix() {
+        #[cfg(windows)]
+        assert_eq!(deliveries_binary_name(), "earnest-deliveries.exe");
+        #[cfg(not(windows))]
+        assert_eq!(deliveries_binary_name(), "earnest-deliveries");
     }
 }

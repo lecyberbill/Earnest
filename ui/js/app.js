@@ -116,3 +116,37 @@ document.addEventListener('DOMContentLoaded', () => {
     switchView('run');
 });
 
+
+document.addEventListener('DOMContentLoaded', () => {
+    const btnAudit = document.getElementById('btn-audit-db');
+    const summaryEl = document.getElementById('audit-db-summary');
+    if (!btnAudit || !summaryEl) return;
+    btnAudit.addEventListener('click', async () => {
+        const prev = btnAudit.textContent;
+        btnAudit.disabled = true;
+        btnAudit.textContent = '⏳ Audit...';
+        summaryEl.textContent = '';
+        try {
+            const res = await fetch('/api/audit');
+            const d = await res.json();
+            if (!res.ok || d.error) {
+                summaryEl.style.color = '#f87171';
+                summaryEl.textContent = `Erreur: ${d.error || res.status}`;
+                return;
+            }
+            const g = d.global || d;
+            const runs = g.total_runs ?? 0;
+            const tok = Number(g.total_tokens || 0).toLocaleString('fr-FR');
+            const dur = g.duration || g.duration_formatted || '-';
+            const orph = d.health?.orphan_runs_via_view ?? d.orphan_runs_via_view ?? '-';
+            summaryEl.style.color = '#4ade80';
+            summaryEl.textContent = `${runs} runs · ${tok} tok · ${dur} · orphelins vue: ${orph}`;
+        } catch (e) {
+            summaryEl.style.color = '#f87171';
+            summaryEl.textContent = `Erreur: ${e?.message || e}`;
+        } finally {
+            btnAudit.disabled = false;
+            btnAudit.textContent = prev;
+        }
+    });
+});

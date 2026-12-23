@@ -1157,7 +1157,7 @@ document.addEventListener('DOMContentLoaded', () => {
         btnNewFeature.addEventListener('click', async () => {
             btnNewFeature.disabled = true;
             try {
-                await fetch('/api/ide/feature/reset', { method: 'POST' });
+                await fetch('/api/ide/feature/reset');
                 if (typeof copilotHistoryByRoot === 'object' && copilotHistoryByRoot) {
                     const rootKey = (typeof currentRoot !== 'undefined' && currentRoot) ? currentRoot : 'default';
                     copilotHistoryByRoot[rootKey] = [];

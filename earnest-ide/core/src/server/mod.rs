@@ -616,7 +616,12 @@ fn handle_request(mut req: tiny_http::Request) {
         }
 
         if path == "/api/ide/feature/reset" {
-            let ws_root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+            let ws_root = query
+                .get("workspace")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")));
             let ide_dir = ws_root.join(".ide");
             for f in [
                 "ARCHITECTURE_ROADMAP.md",
@@ -640,7 +645,12 @@ fn handle_request(mut req: tiny_http::Request) {
         }
 
         if path == "/api/ide/doctor" {
-            let ws_root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+            let ws_root = query
+                .get("workspace")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")));
             let exe = std::env::current_exe()
                 .ok()
                 .and_then(|p| p.parent().map(|d| d.join("earnest-doctor.exe")))

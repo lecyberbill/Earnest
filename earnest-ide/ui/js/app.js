@@ -1157,13 +1157,16 @@ document.addEventListener('DOMContentLoaded', () => {
         btnNewFeature.addEventListener('click', async () => {
             btnNewFeature.disabled = true;
             try {
-                await fetch('/api/ide/feature/reset');
+                const wsParam = (typeof currentRoot !== 'undefined' && currentRoot) ? `?workspace=${encodeURIComponent(currentRoot)}` : '';
+                await fetch(`/api/ide/feature/reset${wsParam}`);
                 if (typeof copilotHistoryByRoot === 'object' && copilotHistoryByRoot) {
                     const rootKey = (typeof currentRoot !== 'undefined' && currentRoot) ? currentRoot : 'default';
                     copilotHistoryByRoot[rootKey] = [];
                 }
                 const chatStream = document.getElementById('chat-stream');
                 if (chatStream) chatStream.innerHTML = '';
+                if (typeof loadTree === 'function') await loadTree();
+                if (typeof refreshInvariants === 'function') await refreshInvariants();
                 const modeArchBtn = document.querySelector('[data-mode="architecture"]');
                 if (modeArchBtn) modeArchBtn.click();
                 if (typeof showGovNotice === 'function') {
@@ -1186,7 +1189,8 @@ document.addEventListener('DOMContentLoaded', () => {
             btnDoctor.disabled = true;
             btnDoctor.textContent = '⏳ Doctor...';
             try {
-                const res = await fetch('/api/ide/doctor');
+                const wsParam = (typeof currentRoot !== 'undefined' && currentRoot) ? `?workspace=${encodeURIComponent(currentRoot)}` : '';
+                const res = await fetch(`/api/ide/doctor${wsParam}`);
                 const d = await res.json();
                 const rep = d.report || {};
                 const checks = Array.isArray(rep.checks) ? rep.checks : [];

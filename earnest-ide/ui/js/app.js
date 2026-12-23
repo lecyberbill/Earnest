@@ -1152,6 +1152,33 @@ document.addEventListener('DOMContentLoaded', () => {
     if (actBtnAtlas) actBtnAtlas.addEventListener('click', () => switchSidebarView('atlas'));
     if (actBtnStats) actBtnStats.addEventListener('click', () => switchSidebarView('stats'));
 
+    const btnNewFeature = document.getElementById('btn-new-feature');
+    if (btnNewFeature) {
+        btnNewFeature.addEventListener('click', async () => {
+            btnNewFeature.disabled = true;
+            try {
+                await fetch('/api/ide/feature/reset', { method: 'POST' });
+                if (typeof copilotHistoryByRoot === 'object' && copilotHistoryByRoot) {
+                    const rootKey = (typeof currentRoot !== 'undefined' && currentRoot) ? currentRoot : 'default';
+                    copilotHistoryByRoot[rootKey] = [];
+                }
+                const chatStream = document.getElementById('chat-stream');
+                if (chatStream) chatStream.innerHTML = '';
+                const modeArchBtn = document.querySelector('[data-mode="architecture"]');
+                if (modeArchBtn) modeArchBtn.click();
+                if (typeof showGovNotice === 'function') {
+                    showGovNotice('🆕 Nouvelle Feature prête (Mode 3 Archi) — anciens contrats purgés.', false);
+                }
+            } catch (e) {
+                if (typeof showGovNotice === 'function') {
+                    showGovNotice(`Erreur reset feature: ${e?.message || e}`, true);
+                }
+            } finally {
+                btnNewFeature.disabled = false;
+            }
+        });
+    }
+
     const btnDoctor = document.getElementById('btn-doctor-run');
     if (btnDoctor) {
         btnDoctor.addEventListener('click', async () => {

@@ -615,6 +615,30 @@ fn handle_request(mut req: tiny_http::Request) {
             return;
         }
 
+        if path == "/api/ide/feature/reset" {
+            let ws_root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+            let ide_dir = ws_root.join(".ide");
+            for f in [
+                "ARCHITECTURE_ROADMAP.md",
+                "invariants.json",
+                "invariants.lock",
+                "invariants.sha256",
+                "passed_contracts.json",
+            ] {
+                let p = ide_dir.join(f);
+                if p.exists() {
+                    let _ = std::fs::remove_file(&p);
+                }
+            }
+            let steps_dir = ide_dir.join("steps");
+            if steps_dir.is_dir() {
+                let _ = std::fs::remove_dir_all(&steps_dir);
+            }
+            let resp = serde_json::json!({ "status": "ok" });
+            req.respond(Response::from_string(resp.to_string()).with_header(json_header).with_header(cors_header)).ok();
+            return;
+        }
+
         if path == "/api/ide/doctor" {
             let ws_root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
             let exe = std::env::current_exe()

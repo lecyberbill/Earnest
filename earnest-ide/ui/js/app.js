@@ -1157,10 +1157,10 @@ document.addEventListener('DOMContentLoaded', () => {
         btnNewFeature.addEventListener('click', async () => {
             btnNewFeature.disabled = true;
             try {
-                const wsParam = (typeof currentRoot !== 'undefined' && currentRoot) ? `?workspace=${encodeURIComponent(currentRoot)}` : '';
+                const wsParam = (state && state.currentRoot) ? `?workspace=${encodeURIComponent(state.currentRoot)}` : '';
                 await fetch(`/api/ide/feature/reset${wsParam}`);
                 if (typeof copilotHistoryByRoot === 'object' && copilotHistoryByRoot) {
-                    const rootKey = (typeof currentRoot !== 'undefined' && currentRoot) ? currentRoot : 'default';
+                    const rootKey = (state && state.currentRoot) ? state.currentRoot : 'default';
                     copilotHistoryByRoot[rootKey] = [];
                 }
                 const chatStream = document.getElementById('chat-stream');
@@ -1189,7 +1189,7 @@ document.addEventListener('DOMContentLoaded', () => {
             btnDoctor.disabled = true;
             btnDoctor.textContent = '⏳ Doctor...';
             try {
-                const wsParam = (typeof currentRoot !== 'undefined' && currentRoot) ? `?workspace=${encodeURIComponent(currentRoot)}` : '';
+                const wsParam = (state && state.currentRoot) ? `?workspace=${encodeURIComponent(state.currentRoot)}` : '';
                 const res = await fetch(`/api/ide/doctor${wsParam}`);
                 const d = await res.json();
                 const rep = d.report || {};

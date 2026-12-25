@@ -1842,7 +1842,12 @@ impl<'a> ReActEngine<'a> {
                     }
                 }
                 let start_line = args["start_line"].as_u64().map(|v| v as usize);
-                let end_line = args["end_line"].as_u64().map(|v| v as usize);
+                let mut end_line = args["end_line"].as_u64().map(|v| v as usize);
+                if policy.mode == GovernanceMode::Architecture {
+                    let s = start_line.unwrap_or(1).max(1);
+                    let max_end = s.saturating_add(149);
+                    end_line = Some(end_line.map(|e| e.min(max_end)).unwrap_or(max_end));
+                }
                 match read_file(resolved.to_str().unwrap_or(path), start_line, end_line) {
                     Ok(mut res) => {
                         if let Some(obj) = res.as_object_mut() {
@@ -2323,7 +2328,7 @@ impl<'a> ReActEngine<'a> {
             GovernanceMode::Normal if mode1_bi => "MODE 1 BICÉPHALE (PHASE 1 — CADRAGE / VIBE CODING) : Tu es l'Architecte. Échange librement avec l'utilisateur pour explorer le code, lever les ambiguïtés (`ask_user_question` si besoin) et border l'objectif. Ne fais PAS encore de gros chantiers d'implémentation toi-même : dès que l'utilisateur valide le plan (ou te demande de déléguer), appelle `delegate_to_worker(brief, target_files, verification_cmd)` pour passer la main au Worker local.".to_string(),
             GovernanceMode::Normal => "MODE 1 (NORMAL) : Tu as un accès libre aux outils de développement usuels. Garde ta réflexion (thinking) très courte (quelques lignes max, JAMAIS de brouillons de code complets dedans) et passe immédiatement à l'action avec 'write_file' / 'edit_file' fichier par fichier, puis vérifie avec 'terminal_exec'.".to_string(),
             GovernanceMode::Architecture => {
-                let mut base = "MODE 3 (ARCHITECTURE / SPEC-FIRST) : Garde ta réflexion (thinking) très courte et factuelle. Interdiction FORMELLE d'écrire ou modifier du code source directement. Conçois uniquement l'architecture et formalise les contrats d'invariants ('add_invariant' avec id, title, statement, target_file, test_query) puis demande la validation humaine via 'request_architecture_review'. IMPORTANT : dans `request_architecture_review(summary)`, rédige une FEUILLE DE ROUTE EXÉCUTABLE et auto-suffisante pour un petit modèle en Mode 2 (fichiers exacts à créer, packages/versions exacts vérifiés via web_search/web_fetch si besoin, signatures/endpoints exacts, étapes ordonnées et commandes de test) afin qu'il n'ait qu'à dérouler sans poser aucune question. ANTI-CONTOURNEMENT CONTRATS : ne pose jamais d'assertion conditionnelle (`if (!flag) assert(...)`) sans valider la légitimité du flag, et privilégie des oracles indépendants ou des comptes exacts sur cas limites.".to_string();
+                let mut base = "MODE 3 (ARCHITECTURE / SPEC-FIRST) : Garde ta réflexion (thinking) très courte et factuelle. Interdiction FORMELLE d'écrire ou modifier du code source directement. Conçois uniquement l'architecture et formalise les contrats d'invariants ('add_invariant' avec id, title, statement, target_file, test_query) puis demande la validation humaine via 'request_architecture_review'. IMPORTANT : dans `request_architecture_review(summary)`, rédige une FEUILLE DE ROUTE EXÉCUTABLE et auto-suffisante pour un petit modèle en Mode 2 (fichiers exacts à créer, packages/versions exacts vérifiés via web_search/web_fetch si besoin, signatures/endpoints exacts, étapes ordonnées et commandes de test) afin qu'il n'ait qu'à dérouler sans poser aucune question. ANTI-CONTOURNEMENT CONTRATS : ne pose jamais d'assertion conditionnelle (`if (!flag) assert(...)`) sans valider la légitimité du flag, et privilégie des oracles indépendants ou des comptes exacts sur cas limites. ÉCONOMIE DE TOKENS : localise avec grep_search/atlas_query puis lis par tranches de ≤150 lignes (jamais un fichier entier). PRIORITÉ ABSOLUE : réponds uniquement à la demande utilisateur actuelle en ignorant les anciennes briques terminées.".to_string();
                 if self.is_real_worker_local() {
                     base.push_str(" WORKER LOCAL DÉTECTÉ : découpe clairement la feuille de route par sections `## Étape N — ...` (1 module/fichier par section, en posant `src/lib.rs` / points d'entrée en dernier ou en rappelant `stage_only: true` jusqu'à complétion) ; elles seront automatiquement extraites en fiches `.ide/steps/step_XX.md` pour que le Worker local reste focalisé étape par étape.");
                 }

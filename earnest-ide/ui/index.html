@@ -1471,7 +1471,7 @@
                             <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.4rem; border-bottom: 1px solid rgba(255,255,255,0.06); padding-bottom: 0.35rem;">
                                 <div style="display: flex; align-items: center; gap: 0.35rem; min-width: 0; flex: 1;">
                                     <select id="chat-model-select" title="Active Model"
-                                        style="max-width: 170px; background: #0b0f19; border: 1px solid var(--border-subtle); color: #e2e8f0; font-size: 0.7rem; padding: 2px 6px; border-radius: 4px; font-family: var(--font-mono); text-overflow: ellipsis;"></select>
+                                        style="min-width: 140px; max-width: 220px; background: #0b0f19; border: 1px solid var(--border-subtle); color: #e2e8f0; font-size: 0.7rem; padding: 2px 6px; border-radius: 4px; font-family: var(--font-mono); text-overflow: ellipsis;"></select>
                                     <button id="chat-dual-head-badge" type="button"
                                         title="Modèles pilotés par LLM Choose (cliquer pour modifier)"
                                         style="display: none; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.35); color: #bae6fd; font-size: 0.68rem; padding: 2px 8px; border-radius: 4px; font-family: var(--font-mono); cursor: pointer;"></button>
@@ -1481,10 +1481,11 @@
                                         <option value="low">Low</option>
                                         <option value="medium" selected>Medium</option>
                                         <option value="high">High</option>
+                                        <option value="xhigh">Xhigh</option>
                                     </select>
                                     <button id="btn-llm-choose" class="icon-btn"
                                         title="Choisir les modèles Architecture et Réalisation (Mode 3→2 & Mode 1 Bicéphale)"
-                                        style="padding: 2px 8px; font-size: 0.7rem; border-radius: 4px; border: 1px solid rgba(56, 189, 248, 0.45); color: #38bdf8; background: rgba(56, 189, 248, 0.08); white-space: nowrap;">LLM Choose</button>
+                                        style="padding: 2px 8px; font-size: 0.7rem; border-radius: 4px; border: 1px solid rgba(56, 189, 248, 0.45); color: #38bdf8; background: rgba(56, 189, 248, 0.08); white-space: nowrap;">Dual</button>
                                     <button id="btn-mode1-delegate" class="icon-btn"
                                         data-i18n="gov.btn_delegate_worker"
                                         title="Basculer du cadrage Architecte vers l'exécution autonome sur le Worker local"

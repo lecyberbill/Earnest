@@ -4007,7 +4007,9 @@ fn sync_dual_head_active_model(
             if crate::engine::react::get_mode1_delegation_state(conn).active {
                 real
             } else {
-                arch
+                // Respect the model explicitly selected by the user in #chat-model-select
+                // during Mode 1 framing instead of silently overriding it with `arch`.
+                return None;
             }
         }
     };

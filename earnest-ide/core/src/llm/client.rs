@@ -385,38 +385,7 @@ impl LLMClient {
             "stream_options": { "include_usage": true }
         });
 
-        let normalized_effort = match think_effort {
-            "low" | "medium" | "high" => Some(think_effort),
-            "on" | "true" => Some("low"),
-            _ => None,
-        };
-        if url_low.contains("deepseek") || model_low.contains("deepseek") {
-            let effort_low = think_effort.to_lowercase();
-            if matches!(effort_low.as_str(), "off" | "none" | "false" | "low" | "") {
-                body["thinking"] = serde_json::json!({ "type": "disabled" });
-            } else {
-                body["thinking"] = serde_json::json!({ "type": "enabled" });
-                body.as_object_mut().map(|o| o.remove("temperature"));
-            }
-            let ds_max_tokens: u64 = std::env::var("EARNEST_DEEPSEEK_MAX_TOKENS")
-                .ok()
-                .and_then(|v| v.parse::<u64>().ok())
-                .filter(|&v| v >= 1024)
-                .unwrap_or(65536);
-            body["max_tokens"] = serde_json::json!(ds_max_tokens);
-        } else if let Some(eff) = normalized_effort {
-            if model_low.starts_with("o1")
-                || model_low.starts_with("o3")
-                || model_low.starts_with("o4")
-                || model_low.starts_with("gpt-5")
-                || model_low.contains("grok-3-mini")
-                || url_low.contains("generativelanguage.googleapis.com")
-            {
-                body["reasoning_effort"] = serde_json::json!(eff);
-            } else if url_low.contains("openrouter.ai") {
-                body["reasoning"] = serde_json::json!({ "effort": eff });
-            }
-        }
+        apply_openai_reasoning_effort(&mut body, &url_low, think_effort);
 
         if let Some(t) = tools {
             if !t.is_empty() {
@@ -730,6 +699,48 @@ mod tests {
         assert!(s.contains("name=\"expires_after[seconds]\""));
         assert!(s.contains("86400"));
         assert!(s.ends_with("--B123--\r\n"));
+    }
+
+    #[test]
+    fn openai_reasoning_effort_serializes_when_enabled_and_omits_when_off() {
+        for lvl in ["low", "medium", "high", "xhigh"] {
+            let mut body = serde_json::json!({ "model": "glimmer_1_5" });
+            super::apply_openai_reasoning_effort(&mut body, "http://192.168.1.165:8000/v1", lvl);
+            assert_eq!(body["reasoning_effort"], serde_json::json!(lvl));
+        }
+        let mut off_body = serde_json::json!({ "model": "glimmer_1_5" });
+        super::apply_openai_reasoning_effort(&mut off_body, "http://192.168.1.165:8000/v1", "off");
+        assert!(off_body.get("reasoning_effort").is_none());
+    }
+}
+
+fn apply_openai_reasoning_effort(body: &mut serde_json::Value, url_low: &str, think_effort: &str) {
+    let normalized_effort = match think_effort {
+        "low" | "medium" | "high" | "xhigh" => Some(think_effort),
+        "on" | "true" => Some("low"),
+        _ => None,
+    };
+    let model_low = body["model"].as_str().unwrap_or("").to_lowercase();
+    if url_low.contains("deepseek") || model_low.contains("deepseek") {
+        let effort_low = think_effort.to_lowercase();
+        if matches!(effort_low.as_str(), "off" | "none" | "false" | "low" | "") {
+            body["thinking"] = serde_json::json!({ "type": "disabled" });
+        } else {
+            body["thinking"] = serde_json::json!({ "type": "enabled" });
+            body.as_object_mut().map(|o| o.remove("temperature"));
+        }
+        let ds_max_tokens: u64 = std::env::var("EARNEST_DEEPSEEK_MAX_TOKENS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|&v| v >= 1024)
+            .unwrap_or(65536);
+        body["max_tokens"] = serde_json::json!(ds_max_tokens);
+    } else if let Some(eff) = normalized_effort {
+        if url_low.contains("openrouter.ai") {
+            body["reasoning"] = serde_json::json!({ "effort": eff });
+        } else {
+            body["reasoning_effort"] = serde_json::json!(eff);
+        }
     }
 }
 

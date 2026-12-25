@@ -3731,6 +3731,16 @@ fn probe_model_capabilities(provider_type: &str, base_url: &str, model: &str) ->
         60_000usize
     };
 
+    if provider_type != "ollama" && !base_url.contains("deepseek") {
+        values = vec![
+            "off".to_string(),
+            "low".to_string(),
+            "medium".to_string(),
+            "high".to_string(),
+            "xhigh".to_string(),
+        ];
+    }
+
     if provider_type == "ollama" {
         let show_url = format!("{}/api/show", base_url.trim_end_matches('/'));
         let client = reqwest::blocking::Client::builder()

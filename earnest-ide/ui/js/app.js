@@ -1152,6 +1152,32 @@ document.addEventListener('DOMContentLoaded', () => {
     if (actBtnAtlas) actBtnAtlas.addEventListener('click', () => switchSidebarView('atlas'));
     if (actBtnStats) actBtnStats.addEventListener('click', () => switchSidebarView('stats'));
 
+    if (sessionStorage.getItem('earnest_ask_mode_after_reset') === '1') {
+        sessionStorage.removeItem('earnest_ask_mode_after_reset');
+        const overlay = document.createElement('div');
+        overlay.style.cssText = 'position:fixed;inset:0;background:rgba(2,6,23,0.78);z-index:9999;display:flex;align-items:center;justify-content:center;';
+        overlay.innerHTML = `
+            <div style="background:#0f172a;border:1px solid var(--border-subtle);border-radius:8px;padding:1.25rem;max-width:400px;width:90%;box-shadow:0 12px 32px rgba(0,0,0,0.6);">
+                <div style="font-weight:700;font-size:0.95rem;color:#e2e8f0;margin-bottom:0.5rem;">🆕 Nouvelle Feature — Dossier .ide supprimé</div>
+                <div style="font-size:0.8rem;color:#94a3b8;margin-bottom:1rem;">Dans quel mode voulez-vous poursuivre ?</div>
+                <div style="display:flex;flex-direction:column;gap:0.5rem;">
+                    <button data-pick-mode="architecture" style="padding:0.55rem 0.8rem;border-radius:6px;border:1px solid #38bdf8;background:rgba(56,189,248,0.14);color:#e0f2fe;cursor:pointer;text-align:left;font-weight:600;">🏛️ Mode 3 : Archi (Spec-First)</button>
+                    <button data-pick-mode="constrained" style="padding:0.55rem 0.8rem;border-radius:6px;border:1px solid var(--border-subtle);background:rgba(255,255,255,0.04);color:#e2e8f0;cursor:pointer;text-align:left;">🔒 Mode 2 : Contraint (Invariants)</button>
+                    <button data-pick-mode="normal" style="padding:0.55rem 0.8rem;border-radius:6px;border:1px solid var(--border-subtle);background:rgba(255,255,255,0.04);color:#e2e8f0;cursor:pointer;text-align:left;">⚡ Mode 1 : Libre</button>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(overlay);
+        overlay.querySelectorAll('[data-pick-mode]').forEach((b) => {
+            b.addEventListener('click', () => {
+                const m = b.getAttribute('data-pick-mode');
+                const btn = document.querySelector(`[data-mode="${m}"]`);
+                if (btn) btn.click();
+                overlay.remove();
+            });
+        });
+    }
+
     const btnNewFeature = document.getElementById('btn-new-feature');
     if (btnNewFeature) {
         btnNewFeature.addEventListener('click', async () => {
@@ -1165,18 +1191,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
                 const chatStream = document.getElementById('chat-stream');
                 if (chatStream) chatStream.innerHTML = '';
-                if (typeof loadTree === 'function') await loadTree();
-                if (typeof refreshInvariants === 'function') await refreshInvariants();
-                const modeArchBtn = document.querySelector('[data-mode="architecture"]');
-                if (modeArchBtn) modeArchBtn.click();
-                if (typeof showGovNotice === 'function') {
-                    showGovNotice('🆕 Nouvelle Feature prête (Mode 3 Archi) — anciens contrats purgés.', false);
-                }
+                sessionStorage.setItem('earnest_ask_mode_after_reset', '1');
+                window.location.reload();
             } catch (e) {
                 if (typeof showGovNotice === 'function') {
                     showGovNotice(`Erreur reset feature: ${e?.message || e}`, true);
                 }
-            } finally {
                 btnNewFeature.disabled = false;
             }
         });

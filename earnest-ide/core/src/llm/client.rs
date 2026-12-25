@@ -116,7 +116,7 @@ impl LLMClient {
         let ping_url = if self.provider_type == "ollama" {
             format!("{}/api/tags", self.base_url)
         } else {
-            format!("{}/v1/models", self.base_url)
+            openai_v1_url(&self.base_url, "/models")
         };
 
         let mut req = self.client.get(&ping_url);
@@ -346,7 +346,7 @@ impl LLMClient {
         think_effort: &str,
         on_token: &mut dyn FnMut(&str, &str),
     ) -> Result<ChatResponse, String> {
-        let url = format!("{}/v1/chat/completions", self.base_url);
+        let url = openai_v1_url(&self.base_url, "/chat/completions");
         let url_low = self.base_url.to_lowercase();
         let model_low = self.model.to_lowercase();
         let is_deepseek = url_low.contains("deepseek") || model_low.contains("deepseek");
@@ -702,6 +702,22 @@ mod tests {
     }
 
     #[test]
+    fn openai_v1_url_avoids_double_v1() {
+        assert_eq!(
+            super::openai_v1_url("http://192.168.1.165:8000/v1", "/chat/completions"),
+            "http://192.168.1.165:8000/v1/chat/completions"
+        );
+        assert_eq!(
+            super::openai_v1_url("http://192.168.1.165:8000/v1/", "/models"),
+            "http://192.168.1.165:8000/v1/models"
+        );
+        assert_eq!(
+            super::openai_v1_url("https://api.deepseek.com", "/chat/completions"),
+            "https://api.deepseek.com/v1/chat/completions"
+        );
+    }
+
+    #[test]
     fn openai_reasoning_effort_serializes_when_enabled_and_omits_when_off() {
         for lvl in ["low", "medium", "high", "xhigh"] {
             let mut body = serde_json::json!({ "model": "glimmer_1_5" });
@@ -711,6 +727,15 @@ mod tests {
         let mut off_body = serde_json::json!({ "model": "glimmer_1_5" });
         super::apply_openai_reasoning_effort(&mut off_body, "http://192.168.1.165:8000/v1", "off");
         assert!(off_body.get("reasoning_effort").is_none());
+    }
+}
+
+fn openai_v1_url(base_url: &str, suffix: &str) -> String {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    if trimmed.ends_with("/v1") {
+        format!("{trimmed}{suffix}")
+    } else {
+        format!("{trimmed}/v1{suffix}")
     }
 }
 

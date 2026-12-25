@@ -1169,10 +1169,16 @@ document.addEventListener('DOMContentLoaded', () => {
         `;
         document.body.appendChild(overlay);
         overlay.querySelectorAll('[data-pick-mode]').forEach((b) => {
-            b.addEventListener('click', () => {
+            b.addEventListener('click', async () => {
                 const m = b.getAttribute('data-pick-mode');
-                const btn = document.querySelector(`[data-mode="${m}"]`);
-                if (btn) btn.click();
+                try {
+                    await fetch('/api/ide/governance/mode', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ root: (state && state.currentRoot) || '.', mode: m }),
+                    });
+                    if (typeof refreshGovernanceStatus === 'function') await refreshGovernanceStatus();
+                } catch (_) {}
                 overlay.remove();
             });
         });

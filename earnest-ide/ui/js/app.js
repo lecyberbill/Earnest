@@ -1191,13 +1191,14 @@ document.addEventListener('DOMContentLoaded', () => {
             try {
                 const wsParam = (state && state.currentRoot) ? `?workspace=${encodeURIComponent(state.currentRoot)}` : '';
                 await fetch(`/api/ide/feature/reset${wsParam}`);
-                if (typeof copilotHistoryByRoot === 'object' && copilotHistoryByRoot) {
-                    const rootKey = (state && state.currentRoot) ? state.currentRoot : 'default';
-                    copilotHistoryByRoot[rootKey] = [];
+                if (state && state.copilotHistoryByRoot) {
+                    const rootKey = state.currentRoot || 'default';
+                    state.copilotHistoryByRoot[rootKey] = [];
                 }
                 const chatStream = document.getElementById('chat-stream');
                 if (chatStream) chatStream.innerHTML = '';
                 sessionStorage.setItem('earnest_ask_mode_after_reset', '1');
+                sessionStorage.setItem('earnest_skip_history_once', '1');
                 window.location.reload();
             } catch (e) {
                 if (typeof showGovNotice === 'function') {
@@ -4973,6 +4974,10 @@ document.addEventListener('DOMContentLoaded', () => {
     startFileWatcher({ state, updateDiffModels, intervalMs: 4000 });
 
     async function restoreRecentChatHistory() {
+        if (sessionStorage.getItem('earnest_skip_history_once') === '1') {
+            sessionStorage.removeItem('earnest_skip_history_once');
+            return;
+        }
         if (!chatStream || chatStream.children.length > 0) return;
         const proj = state.currentRoot || 'earnest_ide_workspace';
         try {

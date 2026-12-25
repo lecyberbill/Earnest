@@ -1172,7 +1172,7 @@ document.addEventListener('DOMContentLoaded', () => {
             b.addEventListener('click', async () => {
                 const m = b.getAttribute('data-pick-mode');
                 try {
-                    await fetch('/api/ide/governance/mode', {
+                    await fetch('/api/ide/governance/set_mode', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ root: (state && state.currentRoot) || '.', mode: m }),

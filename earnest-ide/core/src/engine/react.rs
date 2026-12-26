@@ -2459,20 +2459,43 @@ impl<'a> ReActEngine<'a> {
             ChatMessage { role: "system".to_string(), content: system_prompt, images: None },
         ];
 
-        // Injection de l'historique multi-tours récent (5 derniers runs réussis du projet)
+        // Injection de l'historique multi-tours récent UNIQUEMENT hors Mode 3 (Architecture)
+        // et uniquement pour les runs postérieurs au dernier reset Feature (`🆕 Feature`).
+        // En Mode 3, une spec part toujours d'une page vierge (code réel sur disque uniquement),
+        // afin d'éviter toute contamination par d'anciennes briques ou la compaction rolling-memory.
         let mut has_history = false;
-        if let Ok(mut stmt) = self.conn.prepare(
-            "SELECT prompt, final_answer FROM runs WHERE project_id = ?1 AND status IN ('success', 'awaiting_approval') AND final_answer IS NOT NULL AND final_answer != '' ORDER BY rowid DESC LIMIT 12"
-        ) {
-            if let Ok(rows) = stmt.query_map(params![self.project_id], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            }) {
-                let mut history: Vec<(String, String)> = rows.filter_map(|r| r.ok()).collect();
-                history.reverse();
-                has_history = !history.is_empty();
-                for (prev_prompt, prev_answer) in history {
-                    messages.push(ChatMessage { role: "user".to_string(), content: prev_prompt, images: None });
-                    messages.push(ChatMessage { role: "assistant".to_string(), content: prev_answer, images: None });
+        if policy.mode != GovernanceMode::Architecture {
+            let reset_key = format!("feature_reset_at:{}", self.project_id);
+            let reset_at: String = self
+                .conn
+                .query_row(
+                    "SELECT value FROM app_settings WHERE key = ?1",
+                    params![reset_key],
+                    |row| row.get(0),
+                )
+                .unwrap_or_default();
+            let hist_sql = if reset_at.is_empty() {
+                "SELECT prompt, final_answer FROM runs WHERE project_id = ?1 AND status IN ('success', 'awaiting_approval') AND final_answer IS NOT NULL AND final_answer != '' ORDER BY rowid DESC LIMIT 3"
+            } else {
+                "SELECT prompt, final_answer FROM runs WHERE project_id = ?1 AND status IN ('success', 'awaiting_approval') AND final_answer IS NOT NULL AND final_answer != '' AND created_at >= ?2 ORDER BY rowid DESC LIMIT 3"
+            };
+            if let Ok(mut stmt) = self.conn.prepare(hist_sql) {
+                let mapper = |row: &rusqlite::Row<'_>| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                };
+                let rows_res = if reset_at.is_empty() {
+                    stmt.query_map(params![self.project_id], mapper)
+                } else {
+                    stmt.query_map(params![self.project_id, reset_at], mapper)
+                };
+                if let Ok(rows) = rows_res {
+                    let mut history: Vec<(String, String)> = rows.filter_map(|r| r.ok()).collect();
+                    history.reverse();
+                    has_history = !history.is_empty();
+                    for (prev_prompt, prev_answer) in history {
+                        messages.push(ChatMessage { role: "user".to_string(), content: prev_prompt, images: None });
+                        messages.push(ChatMessage { role: "assistant".to_string(), content: prev_answer, images: None });
+                    }
                 }
             }
         }

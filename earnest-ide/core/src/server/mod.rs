@@ -626,6 +626,14 @@ fn handle_request(mut req: tiny_http::Request) {
             if ide_dir.exists() {
                 let _ = std::fs::remove_dir_all(&ide_dir);
             }
+            if let Ok(conn) = get_connection(None) {
+                let ws_str = ws_root.to_string_lossy().to_string();
+                let reset_key = format!("feature_reset_at:{}", ws_str);
+                let _ = conn.execute(
+                    "INSERT INTO app_settings (key, value, is_secret, updated_at) VALUES (?1, CURRENT_TIMESTAMP, 0, CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP",
+                    rusqlite::params![reset_key],
+                );
+            }
             let resp = serde_json::json!({ "status": "ok" });
             req.respond(Response::from_string(resp.to_string()).with_header(json_header).with_header(cors_header)).ok();
             return;

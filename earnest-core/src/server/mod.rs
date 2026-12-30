@@ -900,7 +900,7 @@ fn handle_request(mut req: tiny_http::Request) {
             if !wdir.join(bin_name).exists() || (cfg!(windows) && (!wdir.join("ggml.dll").exists() || !wdir.join("ggml-cuda.dll").exists())) {
                 let zip_path = wdir.join("whisper-bin-x64.zip");
                 let ps_cmd = format!(
-                    "$ErrorActionPreference='Stop'; try {{ curl.exe -L -f -s -S 'https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-win-cuda-12.4.0-x64.zip' -o '{}'; if ($LASTEXITCODE -ne 0) {{ throw 'Echec curl zip CUDA' }}; Expand-Archive -Path '{}' -DestinationPath '{}' -Force; Remove-Item '{}' -Force; Get-ChildItem -Path '{}' -Recurse -Include 'whisper-server.exe','whisper-cli.exe','*.dll' | ForEach-Object {{ Move-Item $_.FullName -Destination '{}' -Force -ErrorAction SilentlyContinue }} }} catch {{ $_.Exception.Message | Out-File -FilePath '{}' -Encoding utf8 }}",
+                    "$ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; try {{ Invoke-WebRequest -Uri 'https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-win-cuda-12.4.0-x64.zip' -OutFile '{}' -UseBasicParsing; Expand-Archive -Path '{}' -DestinationPath '{}' -Force; Remove-Item '{}' -Force; Get-ChildItem -Path '{}' -Recurse -Include 'whisper-server.exe','whisper-cli.exe','*.dll' | ForEach-Object {{ Move-Item $_.FullName -Destination '{}' -Force -ErrorAction SilentlyContinue }} }} catch {{ $_.Exception.Message | Out-File -FilePath '{}' -Encoding utf8 }}",
                     zip_path.display(), zip_path.display(), wdir.display(), zip_path.display(), wdir.display(), wdir.display(), wdir.join("install_error.txt").display()
                 );
                 let mut cmd = std::process::Command::new("powershell");
@@ -915,7 +915,7 @@ fn handle_request(mut req: tiny_http::Request) {
             if !wdir.join("ggml-large-v3-turbo-q5_0.bin").exists() {
                 let model_path = wdir.join("ggml-large-v3-turbo-q5_0.bin");
                 let ps_cmd = format!(
-                    "$ErrorActionPreference='Stop'; try {{ curl.exe -L -f -s -S 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin' -o '{}'; if ($LASTEXITCODE -ne 0) {{ throw 'Echec curl modele' }} }} catch {{ $_.Exception.Message | Out-File -FilePath '{}' -Encoding utf8 }}",
+                    "$ErrorActionPreference='Stop'; [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; try {{ Invoke-WebRequest -Uri 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin' -OutFile '{}' -UseBasicParsing }} catch {{ $_.Exception.Message | Out-File -FilePath '{}' -Encoding utf8 }}",
                     model_path.display(), wdir.join("install_error.txt").display()
                 );
                 let mut cmd = std::process::Command::new("powershell");

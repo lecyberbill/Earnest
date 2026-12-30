@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Compile tous les binaires Release de la suite Earnest et assemble un pack d'installation
     pret a distribuer (dossier + archive ZIP + installeur .exe auto-extractible via iexpress).

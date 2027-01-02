@@ -1313,10 +1313,43 @@ impl<'a> ReActEngine<'a> {
                     }).to_string(), None);
                 }
                 let path = args["path"].as_str().unwrap_or("");
-                let resolved = if Path::new(path).is_absolute() {
-                    PathBuf::from(path)
+                let (resolved, shadow_rel_opt) = if policy.mode == GovernanceMode::Constrained {
+                    if let Err(e) = verify_invariants_lock(&self.workspace_root, &policy.invariants_file, &policy.lock_file) {
+                        return (serde_json::json!({
+                            "status": "INTEGRITY_VIOLATION",
+                            "error": format!("Arrêt immédiat : Violation de l'intégrité cryptographique du scellement d'invariants : {}", e)
+                        }).to_string(), None);
+                    }
+                    let clean_rel = match ShadowRunner::normalize_rel_path(&self.workspace_root, path) {
+                        Ok(r) if !r.is_empty() => r,
+                        Ok(_) => return (serde_json::json!({"status": "error", "error": "Chemin 'path' vide."}).to_string(), None),
+                        Err(e) => return (serde_json::json!({"status": "error", "error": e}).to_string(), None),
+                    };
+                    if clean_rel.starts_with(".ide/") || matches!(clean_rel.as_str(), "invariants.json" | "invariants.lock") {
+                        return (serde_json::json!({"status": "error", "error": format!("Modification interdite en Mode 2 : '{}'", clean_rel)}).to_string(), None);
+                    }
+                    let shadow_rel = self.effective_shadow_path(policy);
+                    let runner = ShadowRunner::new(&self.workspace_root, &shadow_rel, policy.shadow_env.timeout_ms);
+                    if let Err(e) = runner.prepare_shadow_worktree() {
+                        return (serde_json::json!({"status": "error", "error": format!("Initialisation shadow worktree: {}", e)}).to_string(), None);
+                    }
+                    if shadow_rel.starts_with(".ide/shadows/") {
+                        let active_file = self.workspace_root.join(".ide").join("active_shadow");
+                        if let Some(p) = active_file.parent() { let _ = std::fs::create_dir_all(p); }
+                        let _ = std::fs::write(&active_file, &shadow_rel);
+                    }
+                    let dst = self.workspace_root.join(&shadow_rel).join(&clean_rel);
+                    if let Some(parent) = dst.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    (dst, Some(clean_rel))
                 } else {
-                    self.workspace_root.join(path)
+                    let dst = if Path::new(path).is_absolute() {
+                        PathBuf::from(path)
+                    } else {
+                        self.workspace_root.join(path)
+                    };
+                    (dst, None)
                 };
                 let target = args["target"].as_str().unwrap_or("");
                 let replacement = args["replacement"].as_str().unwrap_or("");
@@ -1344,7 +1377,16 @@ impl<'a> ReActEngine<'a> {
                     edit_file(resolved.to_str().unwrap_or(path), target, replacement)
                 };
                 match result {
-                    Ok(res) => (res.to_string(), None),
+                    Ok(mut res) => {
+                        if let Some(clean_rel) = shadow_rel_opt {
+                            if let Some(obj) = res.as_object_mut() {
+                                obj.insert("sandbox".to_string(), serde_json::json!("shadow"));
+                                obj.insert("path".to_string(), serde_json::json!(clean_rel));
+                                obj.insert("note".to_string(), serde_json::json!("Modifié dans le shadow worktree (isolé). Valide et fusionne avec shadow_check / shadow_validate_and_merge."));
+                            }
+                        }
+                        (res.to_string(), None)
+                    }
                     Err(e) => (serde_json::json!({"status": "error", "error": e}).to_string(), None),
                 }
             }
@@ -1356,10 +1398,43 @@ impl<'a> ReActEngine<'a> {
                     }).to_string(), None);
                 }
                 let path = args["path"].as_str().unwrap_or("");
-                let resolved = if Path::new(path).is_absolute() {
-                    PathBuf::from(path)
+                let (resolved, shadow_rel_opt) = if policy.mode == GovernanceMode::Constrained {
+                    if let Err(e) = verify_invariants_lock(&self.workspace_root, &policy.invariants_file, &policy.lock_file) {
+                        return (serde_json::json!({
+                            "status": "INTEGRITY_VIOLATION",
+                            "error": format!("Arrêt immédiat : Violation de l'intégrité cryptographique du scellement d'invariants : {}", e)
+                        }).to_string(), None);
+                    }
+                    let clean_rel = match ShadowRunner::normalize_rel_path(&self.workspace_root, path) {
+                        Ok(r) if !r.is_empty() => r,
+                        Ok(_) => return (serde_json::json!({"status": "error", "error": "Chemin 'path' vide."}).to_string(), None),
+                        Err(e) => return (serde_json::json!({"status": "error", "error": e}).to_string(), None),
+                    };
+                    if clean_rel.starts_with(".ide/") || matches!(clean_rel.as_str(), "invariants.json" | "invariants.lock") {
+                        return (serde_json::json!({"status": "error", "error": format!("Écriture interdite en Mode 2 : '{}'", clean_rel)}).to_string(), None);
+                    }
+                    let shadow_rel = self.effective_shadow_path(policy);
+                    let runner = ShadowRunner::new(&self.workspace_root, &shadow_rel, policy.shadow_env.timeout_ms);
+                    if let Err(e) = runner.prepare_shadow_worktree() {
+                        return (serde_json::json!({"status": "error", "error": format!("Initialisation shadow worktree: {}", e)}).to_string(), None);
+                    }
+                    if shadow_rel.starts_with(".ide/shadows/") {
+                        let active_file = self.workspace_root.join(".ide").join("active_shadow");
+                        if let Some(p) = active_file.parent() { let _ = std::fs::create_dir_all(p); }
+                        let _ = std::fs::write(&active_file, &shadow_rel);
+                    }
+                    let dst = self.workspace_root.join(&shadow_rel).join(&clean_rel);
+                    if let Some(parent) = dst.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    (dst, Some(clean_rel))
                 } else {
-                    self.workspace_root.join(path)
+                    let dst = if Path::new(path).is_absolute() {
+                        PathBuf::from(path)
+                    } else {
+                        self.workspace_root.join(path)
+                    };
+                    (dst, None)
                 };
                 let content = args["content"].as_str().unwrap_or("");
                 let final_content = if args["append"].as_bool().unwrap_or(false) {
@@ -1374,7 +1449,16 @@ impl<'a> ReActEngine<'a> {
                     content.to_string()
                 };
                 match write_file(resolved.to_str().unwrap_or(path), &final_content) {
-                    Ok(res) => (res.to_string(), None),
+                    Ok(mut res) => {
+                        if let Some(clean_rel) = shadow_rel_opt {
+                            if let Some(obj) = res.as_object_mut() {
+                                obj.insert("sandbox".to_string(), serde_json::json!("shadow"));
+                                obj.insert("path".to_string(), serde_json::json!(clean_rel));
+                                obj.insert("note".to_string(), serde_json::json!("Écrit dans le shadow worktree (isolé). Valide et fusionne avec shadow_check / shadow_validate_and_merge."));
+                            }
+                        }
+                        (res.to_string(), None)
+                    }
                     Err(e) => (serde_json::json!({"status": "error", "error": e}).to_string(), None),
                 }
             }
@@ -2126,7 +2210,7 @@ impl<'a> ReActEngine<'a> {
 
             // Mode 2 (Contraint / Invariants & Shadow Sandbox)
             GovernanceMode::Constrained => {
-                let allowed_std = ["read_file", "list_files", "find_files", "grep_search", "workspace_map", "atlas_query", "finish_task", "web_search", "fact_check", "web_fetch", "read_pdf", "read_docx", "read_image", "eval_expr", "browser_open", "browser_click", "browser_type", "browser_scroll", "browser_wait", "browser_eval", "browser_screenshot", "browser_close", "update_plan", "ask_user", "ask_user_question", "store_memory", "recall_memory", "recall_recent_runs", "kb_list_products", "kb_search", "kb_propose", "register_hook", "list_hooks", "remove_hook", "register_slash_command", "list_slash_commands", "remove_slash_command", "spawn_subagent", "spawn_subagents_batch", "delegate_worker_batch"];
+                let allowed_std = ["read_file", "write_file", "edit_file", "list_files", "find_files", "grep_search", "workspace_map", "atlas_query", "finish_task", "web_search", "fact_check", "web_fetch", "read_pdf", "read_docx", "read_image", "eval_expr", "browser_open", "browser_click", "browser_type", "browser_scroll", "browser_wait", "browser_eval", "browser_screenshot", "browser_close", "update_plan", "ask_user", "ask_user_question", "store_memory", "recall_memory", "recall_recent_runs", "kb_list_products", "kb_search", "kb_propose", "register_hook", "list_hooks", "remove_hook", "register_slash_command", "list_slash_commands", "remove_slash_command", "spawn_subagent", "spawn_subagents_batch", "delegate_worker_batch"];
                 let allowed_gov = ["write_code", "shadow_check", "shadow_copy", "shadow_validate_and_merge", "query_invariants", "request_contract_mutation", "ask_architect", "symbol_search"];
 
                 let mut tools: Vec<Value> = std_tools.into_iter()

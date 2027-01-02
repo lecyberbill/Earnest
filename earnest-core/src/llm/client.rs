@@ -197,7 +197,7 @@ impl LLMClient {
         let ping_url = if self.provider_type == "ollama" {
             format!("{}/api/tags", self.base_url)
         } else {
-            format!("{}/v1/models", self.base_url)
+            openai_v1_url(&self.base_url, "/models")
         };
 
         let mut req = self.client.get(&ping_url);
@@ -369,7 +369,7 @@ impl LLMClient {
         tools: Option<&[Value]>,
         think_effort: &str,
     ) -> Result<ChatResponse, String> {
-        let url = format!("{}/v1/chat/completions", self.base_url);
+        let url = openai_v1_url(&self.base_url, "/chat/completions");
         let effort_low = think_effort.to_lowercase();
         let enable_think = !matches!(effort_low.as_str(), "off" | "none" | "false" | "");
         let openai_messages: Vec<Value> = messages
@@ -637,6 +637,32 @@ mod tests {
             normalize_base_url("https://api.example.com/v1"),
             "https://api.example.com/v1"
         );
+    }
+
+    #[test]
+    fn openai_v1_url_avoids_double_v1() {
+        assert_eq!(
+            super::openai_v1_url("http://192.168.1.165:8000", "/models"),
+            "http://192.168.1.165:8000/v1/models"
+        );
+        assert_eq!(
+            super::openai_v1_url("http://192.168.1.165:8000/v1", "/models"),
+            "http://192.168.1.165:8000/v1/models"
+        );
+        assert_eq!(
+            super::openai_v1_url("http://192.168.1.165:8000/v1/", "/chat/completions"),
+            "http://192.168.1.165:8000/v1/chat/completions"
+        );
+    }
+}
+
+pub(crate) fn openai_v1_url(base_url: &str, suffix: &str) -> String {
+    let b = base_url.trim().trim_end_matches('/');
+    let s = if suffix.starts_with('/') { suffix } else { "" };
+    if b.ends_with("/v1") || b.contains("/v1/") {
+        format!("{b}{s}")
+    } else {
+        format!("{b}/v1{s}")
     }
 }
 

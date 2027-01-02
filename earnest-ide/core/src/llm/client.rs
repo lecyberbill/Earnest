@@ -719,7 +719,7 @@ mod tests {
 
     #[test]
     fn openai_reasoning_effort_serializes_when_enabled_and_omits_when_off() {
-        for lvl in ["low", "medium", "high", "xhigh"] {
+        for lvl in ["low", "medium", "high", "xhigh", "max"] {
             let mut body = serde_json::json!({ "model": "glimmer_1_5" });
             super::apply_openai_reasoning_effort(&mut body, "http://192.168.1.165:8000/v1", lvl);
             assert_eq!(body["reasoning_effort"], serde_json::json!(lvl));
@@ -741,7 +741,7 @@ fn openai_v1_url(base_url: &str, suffix: &str) -> String {
 
 fn apply_openai_reasoning_effort(body: &mut serde_json::Value, url_low: &str, think_effort: &str) {
     let normalized_effort = match think_effort {
-        "low" | "medium" | "high" | "xhigh" => Some(think_effort),
+        "low" | "medium" | "high" | "xhigh" | "max" => Some(think_effort),
         "on" | "true" => Some("low"),
         _ => None,
     };

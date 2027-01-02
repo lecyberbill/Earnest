@@ -259,7 +259,12 @@ fn handle_request(mut req: tiny_http::Request) {
                         let ping_url = if provider_type == "ollama" {
                             format!("{}/api/tags", base_url.trim_end_matches('/'))
                         } else {
-                            format!("{}/v1/models", base_url.trim_end_matches('/'))
+                            let b = base_url.trim().trim_end_matches('/');
+                            if b.ends_with("/v1") || b.contains("/v1/") {
+                                format!("{b}/models")
+                            } else {
+                                format!("{b}/v1/models")
+                            }
                         };
                         let mut req = ping_client.get(&ping_url);
                         if let Some(ref k) = api_key {
@@ -1764,6 +1769,79 @@ Garde l'indentation appropriée.";
                 "default_thinking": default_thinking,
                 "context_chars": context_chars
             }).to_string())
+                .with_header(json_header)
+                .with_header(cors_header);
+            req.respond(resp).ok();
+            return;
+        }
+
+        if path == "/api/ide/model_providers/test" || path == "/api/model_providers/test" {
+            let conn = get_connection(None).unwrap();
+            let p_id = payload["id"].as_str().unwrap_or("");
+            let row = conn.query_row(
+                "SELECT provider_type, base_url, api_key FROM model_providers WHERE id = ?",
+                [p_id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?)),
+            );
+            let body = match row {
+                Ok((provider_type, base_url, api_key)) => {
+                    let ping_url = if provider_type == "ollama" {
+                        format!("{}/api/tags", base_url.trim().trim_end_matches('/'))
+                    } else {
+                        let b = base_url.trim().trim_end_matches('/');
+                        if b.ends_with("/v1") || b.contains("/v1/") {
+                            format!("{b}/models")
+                        } else {
+                            format!("{b}/v1/models")
+                        }
+                    };
+                    let start = std::time::Instant::now();
+                    let client = match reqwest::blocking::Client::builder()
+                        .timeout(std::time::Duration::from_secs(5))
+                        .build()
+                    {
+                        Ok(c) => c,
+                        Err(e) => {
+                            let resp = Response::from_string(
+                                serde_json::json!({"status": "error", "error": format!("Client HTTP invalide : {e}"), "url": ping_url}).to_string(),
+                            )
+                            .with_status_code(500)
+                            .with_header(json_header)
+                            .with_header(cors_header);
+                            req.respond(resp).ok();
+                            return;
+                        }
+                    };
+                    let mut http_req = client.get(&ping_url);
+                    if let Some(ref k) = api_key {
+                        if !k.trim().is_empty() {
+                            http_req = http_req.header("Authorization", format!("Bearer {}", k));
+                        }
+                    }
+                    match http_req.send() {
+                        Ok(res) if res.status().is_success() => serde_json::json!({
+                            "status": "ok",
+                            "latency_ms": start.elapsed().as_millis(),
+                            "url": ping_url
+                        }),
+                        Ok(res) => serde_json::json!({
+                            "status": "error",
+                            "error": format!("Statut HTTP non valide : {}", res.status()),
+                            "url": ping_url
+                        }),
+                        Err(e) => serde_json::json!({
+                            "status": "error",
+                            "error": e.to_string(),
+                            "url": ping_url
+                        }),
+                    }
+                }
+                Err(e) => serde_json::json!({
+                    "status": "error",
+                    "error": format!("Provider '{}' introuvable : {e}", p_id)
+                }),
+            };
+            let resp = Response::from_string(body.to_string())
                 .with_header(json_header)
                 .with_header(cors_header);
             req.respond(resp).ok();
@@ -3746,6 +3824,7 @@ fn probe_model_capabilities(provider_type: &str, base_url: &str, model: &str) ->
             "medium".to_string(),
             "high".to_string(),
             "xhigh".to_string(),
+            "max".to_string(),
         ];
     }
 

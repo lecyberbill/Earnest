@@ -277,7 +277,7 @@ fn fetch_models_list(http: &reqwest::blocking::Client, b: &BackendConfig) -> Vec
             }
         }
     } else {
-        let mut req = http.get(format!("{}/v1/models", base));
+        let mut req = http.get(super::client::openai_v1_url(base, "/models"));
         if let Some(ref key) = b.api_key {
             req = req.header("Authorization", format!("Bearer {}", key));
         }

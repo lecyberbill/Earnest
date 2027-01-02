@@ -239,6 +239,14 @@ impl ShadowRunner {
                 raw, root_clean
             ));
         }
+        if rel.chars().any(|c| matches!(c, '\0' | '\r' | '\n' | '"' | '<' | '>' | '|' | '*' | '?'))
+            || (cfg!(target_os = "windows") && rel.contains(':'))
+        {
+            return Err(format!(
+                "Chemin cible invalide (caractères interdits ou fragments JSON collés dans target_file) : '{}'. Envoie les champs JSON séparés : target_file, patch, stage_only.",
+                raw.chars().take(120).collect::<String>()
+            ));
+        }
         Ok(rel)
     }
 
@@ -1371,6 +1379,20 @@ mod tests {
         assert_eq!(
             super::ShadowRunner::normalize_rel_path(ws, "D:\\Projet\\idml_yaml\\.ide\\shadows\\run_6bc5d6c87199\\src\\xml.rs").unwrap(),
             "src/xml.rs"
+        );
+    }
+
+    #[test]
+    fn normalize_rel_path_rejects_json_polluted_target_file() {
+        let ws = std::path::Path::new("D:/Projet/test_vib");
+        let bad = r#"Cargo.toml", "patch" type="string" ="[workspace]\nmembers = [\"rast-2d\"]\n" stage_only=true"#;
+        let err = super::ShadowRunner::normalize_rel_path(ws, bad).unwrap_err();
+        assert!(err.contains("invalide"), "unexpected error: {err}");
+        let bad_nl = "rast-2d/Cargo.toml\nstage_only=true";
+        assert!(super::ShadowRunner::normalize_rel_path(ws, bad_nl).is_err());
+        assert_eq!(
+            super::ShadowRunner::normalize_rel_path(ws, "rast-2d/Cargo.toml").unwrap(),
+            "rast-2d/Cargo.toml"
         );
     }
 }

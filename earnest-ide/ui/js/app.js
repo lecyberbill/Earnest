@@ -1474,41 +1474,86 @@ document.addEventListener('DOMContentLoaded', () => {
                 chatModelSelect.appendChild(cOpt);
             }
 
-            // Carte du modèle dans la liste
+            // Carte du modèle style Multi-Model Hub (Cockpit)
             const card = document.createElement('div');
+            const isOnline = !!m.is_online;
+            const statusColor = !m.is_enabled ? 'var(--text-muted)' : (isOnline ? 'var(--accent-emerald)' : 'var(--accent-amber)');
+            const statusLabel = !m.is_enabled ? '○ Disconnected' : (isOnline ? '● Active / Online' : '● Enabled');
+            const protoBadgeBg = m.provider_type === 'ollama' ? 'rgba(245, 158, 11, 0.16)' : 'rgba(56, 189, 248, 0.16)';
+            const protoBadgeColor = m.provider_type === 'ollama' ? 'var(--accent-amber)' : 'var(--accent-cyan)';
             card.style.cssText = `
-                background: ${m.is_enabled ? 'rgba(30, 41, 59, 0.7)' : 'rgba(15, 23, 42, 0.4)'};
-                border: 1px solid ${m.is_enabled ? 'var(--border-subtle)' : 'rgba(255,255,255,0.05)'};
-                border-radius: 4px;
-                padding: 0.5rem 0.6rem;
+                background: ${m.is_enabled ? 'rgba(20, 29, 48, 0.88)' : 'rgba(15, 23, 42, 0.5)'};
+                border: 1px solid ${m.is_enabled ? 'rgba(56, 189, 248, 0.35)' : 'rgba(255,255,255,0.08)'};
+                border-radius: 8px;
+                padding: 0.75rem 0.85rem;
                 display: flex;
                 flex-direction: column;
-                gap: 0.25rem;
-                font-size: 0.72rem;
+                gap: 0.45rem;
+                font-size: 0.74rem;
             `;
 
-            const keyBadge = m.has_key ? '<span style="color:var(--accent-emerald); font-size:0.65rem;">🔑 Clé active</span>' : '<span style="color:var(--text-muted); font-size:0.65rem;">Pas de clé</span>';
+            const keyBadge = m.has_key
+                ? '<span style="color:var(--accent-emerald); font-size:0.68rem;">🔑 Clé active</span>'
+                : '<span style="color:var(--text-muted); font-size:0.68rem;">Local / sans clé</span>';
 
             card.innerHTML = `
-                <div style="display:flex; justify-content:space-between; align-items:center;">
-                    <span style="font-weight:700; color:${m.is_enabled ? 'var(--text-primary)' : 'var(--text-muted)'};">${escapeHtml(m.name)}</span>
-                    <div style="display:flex; gap:4px; align-items:center;">
-                        <button class="icon-btn btn-toggle-m" title="${m.is_enabled ? 'Désactiver' : 'Activer'}" style="font-size:0.68rem; color:${m.is_enabled ? 'var(--accent-emerald)' : 'var(--text-muted)'};">
-                            ${m.is_enabled ? '● Actif' : '○ Inactif'}
-                        </button>
-                        <button class="icon-btn btn-probe-m" title="Sonder le dialecte d'appel d'outils" style="font-size:0.68rem;">🔍</button>
-                        <button class="icon-btn btn-edit-m" title="Modifier" style="font-size:0.68rem;">✏️</button>
-                        <button class="icon-btn btn-del-m" title="Supprimer" style="font-size:0.68rem; color:var(--accent-rose);">✕</button>
-                    </div>
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem;">
+                    <span style="font-weight:700; font-size:0.86rem; color:${m.is_enabled ? 'var(--text-primary)' : 'var(--text-muted)'}; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(m.name)}</span>
+                    <span style="text-transform:uppercase; font-size:0.65rem; font-weight:700; padding:2px 7px; border-radius:4px; background:${protoBadgeBg}; color:${protoBadgeColor}; flex-shrink:0;">${escapeHtml(m.provider_type)}</span>
                 </div>
-                <div style="color:var(--text-secondary); font-size:0.68rem; word-break:break-all;">
-                    ${escapeHtml(m.base_url)} • <span style="color:var(--accent-cyan);">${escapeHtml(m.model || 'default')}</span>
+                <div style="color:var(--text-secondary); font-size:0.71rem; display:flex; flex-direction:column; gap:2px;">
+                    <div>Model: <span style="color:var(--accent-amber); font-weight:600;">${escapeHtml(m.model || 'default')}</span></div>
+                    <div style="color:var(--text-muted); word-break:break-all;">${escapeHtml(m.base_url)}</div>
                 </div>
-                <div style="display:flex; justify-content:space-between; align-items:center; margin-top:2px;">
-                    <span style="text-transform:uppercase; font-size:0.65rem; color:var(--accent-amber);">${escapeHtml(m.provider_type)}</span>
+                <div style="display:flex; justify-content:space-between; align-items:center; padding-top:2px;">
+                    <span style="font-size:0.7rem; font-weight:600; color:${statusColor};">${statusLabel}</span>
                     ${keyBadge}
                 </div>
+                <div class="model-test-status" style="display:none; font-size:0.68rem; padding:3px 6px; border-radius:4px; background:rgba(15,23,42,0.75); word-break:break-word;"></div>
+                <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin-top:2px; padding-top:0.45rem; border-top:1px solid rgba(255,255,255,0.06);">
+                    <button class="icon-btn btn-test-m" title="Tester la connexion (ping HTTP)" style="padding:3px 8px; font-size:0.7rem; border:1px solid rgba(56,189,248,0.45); border-radius:4px; color:var(--accent-cyan);">Tester</button>
+                    <button class="icon-btn btn-probe-m" title="Sonder le dialecte d'appel d'outils" style="padding:3px 8px; font-size:0.7rem; border:1px solid rgba(148,163,184,0.3); border-radius:4px; color:var(--text-secondary);">Sonder</button>
+                    <button class="icon-btn btn-edit-m" title="Modifier" style="padding:3px 8px; font-size:0.7rem; border:1px solid rgba(129,140,248,0.45); border-radius:4px; color:#a5b4fc;">Edit</button>
+                    <button class="icon-btn btn-toggle-m" title="${m.is_enabled ? 'Désactiver' : 'Activer'}" style="padding:3px 8px; font-size:0.7rem; border:1px solid ${m.is_enabled ? 'rgba(244,63,94,0.45)' : 'rgba(16,185,129,0.45)'}; border-radius:4px; color:${m.is_enabled ? 'var(--accent-rose)' : 'var(--accent-emerald)'}; margin-left:auto;">
+                        ${m.is_enabled ? 'Disconnect' : 'Connect'}
+                    </button>
+                    <button class="icon-btn btn-del-m" title="Supprimer" style="padding:3px 6px; font-size:0.72rem; color:var(--text-muted);">🗑</button>
+                </div>
             `;
+
+            // Tester la connexion réelle (/api/ide/model_providers/test)
+            const btnTest = card.querySelector('.btn-test-m');
+            const testStatus = card.querySelector('.model-test-status');
+            if (btnTest && testStatus) {
+                btnTest.addEventListener('click', async () => {
+                    btnTest.disabled = true;
+                    btnTest.textContent = '…';
+                    testStatus.style.display = 'block';
+                    testStatus.style.color = 'var(--text-secondary)';
+                    testStatus.textContent = 'Ping en cours...';
+                    try {
+                        const res = await fetch('/api/ide/model_providers/test', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ id: m.id })
+                        });
+                        const data = await res.json();
+                        if (data.status === 'ok') {
+                            testStatus.style.color = 'var(--accent-emerald)';
+                            testStatus.textContent = `✓ OK · ${data.latency_ms} ms (${data.url})`;
+                        } else {
+                            testStatus.style.color = 'var(--accent-rose)';
+                            testStatus.textContent = `✕ ${data.error || 'erreur inconnue'}`;
+                        }
+                    } catch (e) {
+                        testStatus.style.color = 'var(--accent-rose)';
+                        testStatus.textContent = `✕ Erreur réseau : ${e.message}`;
+                    } finally {
+                        btnTest.disabled = false;
+                        btnTest.textContent = 'Tester';
+                    }
+                });
+            }
 
             // Toggle actif/inactif
             card.querySelector('.btn-toggle-m').addEventListener('click', async () => {
@@ -1525,7 +1570,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (btnProbe) {
                 btnProbe.addEventListener('click', async () => {
                     btnProbe.disabled = true;
-                    btnProbe.textContent = '⏳';
+                    btnProbe.textContent = '…';
                     try {
                         const res = await fetch('/api/ide/models/probe_dialect', {
                             method: 'POST',
@@ -1544,7 +1589,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         alert(`Erreur réseau sonde dialecte : ${e.message}`);
                     } finally {
                         btnProbe.disabled = false;
-                        btnProbe.textContent = '🔍';
+                        btnProbe.textContent = 'Sonder';
                     }
                 });
             }

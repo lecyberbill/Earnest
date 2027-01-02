@@ -2549,6 +2549,7 @@ impl<'a> ReActEngine<'a> {
             loop_detector::Config::new(24, 3, 5, 2).unwrap_or_default(),
         );
         let mut empty_tool_nudges: usize = 0;
+        let mut consecutive_malformed_write_code: usize = 0;
         let mut arch_supervisions: usize = 0;
         let mut merged_successfully = false;
         let mut staged_in_run = false;
@@ -3000,7 +3001,22 @@ impl<'a> ReActEngine<'a> {
                     tool_cache.invalidate_path(&policy.invariants_file);
                     tool_cache.invalidate_path("invariants.json");
                 } else if matches!(fn_name.as_str(), "write_code" | "edit_file" | "write_file" | "shadow_copy" | "shadow_validate_and_merge" | "shadow_check") {
-                    loop_detector.reset_progress();
+                    if !is_tool_error {
+                        loop_detector.reset_progress();
+                        consecutive_malformed_write_code = 0;
+                    } else if fn_name == "write_code"
+                        && raw_output.contains("caractères interdits ou fragments JSON collés")
+                    {
+                        consecutive_malformed_write_code += 1;
+                        if consecutive_malformed_write_code >= 3 {
+                            final_answer = "⚠️ Arrêt : 3 appels `write_code` malformés consécutifs (fragments JSON/quotes collés dans `target_file`). Relance dans un `New` chat avec `Effort: Low`/`Off`, ou change temporairement de Worker.".to_string();
+                            self.record_trace(&run_id, step_order, "answer", None, &final_answer);
+                            on_trace(&run_id, step_order, "answer", None, &final_answer, &active_backend_name);
+                            break 'react_loop;
+                        }
+                    } else {
+                        consecutive_malformed_write_code = 0;
+                    }
                     if matches!(fn_name.as_str(), "write_file" | "edit_file") && !is_tool_error {
                         if let Some(p) = fn_args["path"].as_str() {
                             if !wrote_files_mode1.iter().any(|x| x == p) {
